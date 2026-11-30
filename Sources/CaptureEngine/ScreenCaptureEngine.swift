@@ -335,9 +335,14 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
 
         let handler = StreamOutputHandler(engine: self, displayID: streamID)
         let scStream = SCStream(filter: filter, configuration: streamConfig, delegate: handler)
-        try scStream.addStreamOutput(handler, type: .screen, sampleHandlerQueue: .global(qos: .userInteractive))
+        // Serial queues, one per output: frames arrive in order, and each one no longer
+        // lands on a freshly woken thread of the global concurrent pool (the thread churn
+        // that dominated an idle-screen profile while streaming).
+        let screenQueue = DispatchQueue(label: "com.remotedesktop.capture.screen", qos: .userInteractive)
+        try scStream.addStreamOutput(handler, type: .screen, sampleHandlerQueue: screenQueue)
         if #available(macOS 13.0, *), capturesAudio {
-            try scStream.addStreamOutput(handler, type: .audio, sampleHandlerQueue: .global(qos: .userInteractive))
+            let audioQueue = DispatchQueue(label: "com.remotedesktop.capture.audio", qos: .userInteractive)
+            try scStream.addStreamOutput(handler, type: .audio, sampleHandlerQueue: audioQueue)
         }
 
         installStream(scStream, handler: handler)

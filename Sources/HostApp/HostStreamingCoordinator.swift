@@ -104,7 +104,9 @@ final class HostStreamingCoordinator: ObservableObject {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self else { return }
                 let diag = webRTCSessionManager.streamDiagnostics
-                await MainActor.run { self.streamDiagnostics = diag }
+                // @Published fires on every assignment; skip unchanged samples so an idle
+                // host doesn't re-render its observers twice a second.
+                await MainActor.run { if self.streamDiagnostics != diag { self.streamDiagnostics = diag } }
             }
         }
 

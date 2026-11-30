@@ -504,15 +504,19 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                 self.onConnectionEstablished()
             case .failed(let error):
                 self.logger.error("Accepted connection failed: \(error.localizedDescription)")
-                let hadActiveConnection = self.lock.withLock { () -> Bool in
+                let (hadActiveConnection, isActive) = self.lock.withLock { () -> (Bool, Bool) in
                     if self.pendingAcceptedConnection === newConn {
                         self.pendingAcceptedConnection = nil
                     }
-                    return self.connection != nil
+                    return (self.connection != nil, self.connection === newConn)
                 }
                 if !hadActiveConnection {
                     self.transitionState(.failed)
                 }
+                // A failed connection that never became the active one is referenced only
+                // by this handler, which Network.framework releases on cancel. Cancel it so
+                // it and its socket are freed. The active one keeps its existing handling.
+                if !isActive { newConn.cancel() }
             case .cancelled:
                 let shouldClose = self.lock.withLock { () -> Bool in
                     if self.pendingAcceptedConnection === newConn {

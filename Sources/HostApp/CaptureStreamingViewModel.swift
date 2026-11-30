@@ -82,7 +82,8 @@ final class CaptureStreamingViewModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s
                 guard let self else { return }
-                self.diagnostics = captureEngine.diagnostics
+                let latest = captureEngine.diagnostics
+                if self.diagnostics != latest { self.diagnostics = latest }  // @Published fires even on equal values
             }
         }
     }

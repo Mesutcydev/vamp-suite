@@ -346,6 +346,10 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 if self.pendingServerConnection === conn { self.pendingServerConnection = nil }
                 self.verifiedMessageCounts[ObjectIdentifier(conn)] = nil
                 self.lock.unlock()
+                // Network.framework releases this handler — which captures `conn` —
+                // only once the connection is cancelled. A failed one left as is
+                // stayed alive with its socket for the rest of the app's life.
+                conn.cancel()
             case .cancelled:
                 self.lock.lock()
                 if self.serverConnection === conn {
@@ -464,6 +468,10 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 } else {
                     if let error { self.logger.warning("Signaling receive ended: \(error.localizedDescription)") }
                     else { self.logger.info("Signaling connection closed by peer") }
+                    // Release it: the .cancelled handler clears it as the live or
+                    // parked connection. Without this, a peer that hung up left the
+                    // host "connected" and leaked the connection and its socket.
+                    conn.cancel()
                 }
                 return
             }
