@@ -75,6 +75,12 @@ review notes and do not claim that a TestFlight upload confirms Store approval.
 Signed store archives require the publisher's team supplied at build time;
 never hard-code a team or credential. See `AppStore-Metadata-Vamp.md` and
 `scripts/archive-vamp-app-store.sh` for the release path.
+TestFlight betas of Control iOS use the `iOSRemoteTestFlight` scheme with the
+`TestFlight` configuration (`VAMP_DISTRIBUTION_CHANNEL: testflight`): store-signed,
+store branding and store feature gates, but Vamp Pro is NOT enforced there — only
+the shipped App Store edition (`app-store` channel) sells Pro. Verify beta
+archives with `scripts/verify-vamp-store-bundle.py control-ios <app> --channel
+testflight --require-distribution-profile`.
 
 ## Build
 

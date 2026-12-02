@@ -14,8 +14,9 @@ final class StreamingUnlockStore: ObservableObject {
         #endif
     }
 
-    /// Only store builds sell Pro. Website and sideload builds stay unlimited, as their Open Source copy says.
-    static var isEnforced: Bool { VampProductIdentity.isStoreDistribution }
+    /// Only the shipped App Store edition sells Pro. TestFlight betas and website/sideload
+    /// builds stay unlimited, as their Open Source copy says.
+    static var isEnforced: Bool { VampProductIdentity.enforcesProUnlock }
 
     @Published private(set) var product: Product?
     @Published private(set) var isPurchased = false

@@ -165,6 +165,7 @@ RemoteDesktopToolApps.xcodeproj/xcshareddata/xcschemes/*
 !RemoteDesktopToolApps.xcodeproj/xcshareddata/xcschemes/MacHost.xcscheme
 !RemoteDesktopToolApps.xcodeproj/xcshareddata/xcschemes/iOSRemote.xcscheme
 !RemoteDesktopToolApps.xcodeproj/xcshareddata/xcschemes/iOSRemoteAppStore.xcscheme
+!RemoteDesktopToolApps.xcodeproj/xcshareddata/xcschemes/iOSRemoteTestFlight.xcscheme
 !RemoteDesktopToolApps.xcodeproj/xcshareddata/xcschemes/VampMiniHost.xcscheme
 !RemoteDesktopToolApps.xcodeproj/xcshareddata/xcschemes/VampSyncAppStore.xcscheme
 

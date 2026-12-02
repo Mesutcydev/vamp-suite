@@ -1959,6 +1959,63 @@
 			};
 			name = Debug;
 		};
+		199FC16FCDB8AE3ADFD66C1F /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 37;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = TestFlight;
+		};
 		29BE50AB932F5FDED2B11648 /* AppStore */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1985,6 +2042,59 @@
 				VAMP_DISTRIBUTION_CHANNEL = website;
 			};
 			name = AppStore;
+		};
+		2C4D1327A6D40F811487B9AB /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Configuration/VampTerminalHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
+				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Configuration/VampTerminalHost-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 3.2.0;
+				OTHER_LDFLAGS = "$(inherited) -framework AppIntents";
+				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.terminalhost;
+				PRODUCT_NAME = "Vamp Terminal Host";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_TERMINAL_HOST;
+			};
+			name = TestFlight;
+		};
+		340F4D776A4BA6DB110D1C52 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = VampSyncIcon;
+				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 92;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Configuration/VampSync-AppStore-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 4.0.0;
+				OTHER_LDFLAGS = "$(inherited) -framework AppIntents";
+				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
+				PRODUCT_NAME = "Vamp Sync";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST VAMP_APP_STORE";
+				VAMP_DISTRIBUTION_CHANNEL = "app-store";
+			};
+			name = TestFlight;
 		};
 		3AA7810B7F85A1741E32AF05 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -2063,6 +2173,29 @@
 			};
 			name = Release;
 		};
+		658DFC7196FC0C64CC860E98 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Configuration/VampTerminal.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Configuration/VampTerminal-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.terminal;
+				PRODUCT_NAME = "Vamp Terminal";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = TestFlight;
+		};
 		68B9990B4FB3AB4FA201122A /* AppStore */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -2087,6 +2220,28 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_TERMINAL_HOST;
 			};
 			name = AppStore;
+		};
+		6BFF89204920FC5EA7F14C42 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 61;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 4.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
+				PRODUCT_NAME = iOSRemoteLiveActivity;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = TestFlight;
 		};
 		7A8380723B886EA9BE597EAA /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -2120,7 +2275,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 61;
+				CURRENT_PROJECT_VERSION = 62;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2353,6 +2508,33 @@
 			};
 			name = Release;
 		};
+		CF8CF732EB6E476B15C10079 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = VampSyncIcon;
+				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 92;
+				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Configuration/VampMiniHost-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 4.0.0;
+				OTHER_LDFLAGS = "$(inherited) -framework AppIntents";
+				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
+				PRODUCT_NAME = "Vamp Sync";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_MINI_HOST;
+				VAMP_DISTRIBUTION_CHANNEL = website;
+			};
+			name = TestFlight;
+		};
 		D372442CF60A1C5CC5666F35 /* AppStore */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -2404,6 +2586,34 @@
 			};
 			name = Release;
 		};
+		E9631A511EA9DFE02749AC64 /* TestFlight */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = ControlIcon;
+				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 62;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LAUNCH_SCREEN_IN_BUNDLE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 4.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
+				PRODUCT_NAME = "Vamp Control iOS";
+				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_CONTROL_APP VAMP_APP_STORE";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VAMP_DISTRIBUTION_CHANNEL = testflight;
+			};
+			name = TestFlight;
+		};
 		E9E9A5044EB43E0EBD2E7F48 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -2438,7 +2648,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 61;
+				CURRENT_PROJECT_VERSION = 62;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2466,7 +2676,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 61;
+				CURRENT_PROJECT_VERSION = 62;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2517,6 +2727,7 @@
 				D372442CF60A1C5CC5666F35 /* AppStore */,
 				05002FA19E1B50C3ECE82BD0 /* Debug */,
 				A08BF1804A53AC0317A52D21 /* Release */,
+				658DFC7196FC0C64CC860E98 /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;
@@ -2527,6 +2738,7 @@
 				BB3495E2A06C3EF3B24C48C2 /* AppStore */,
 				FCE40505769C2C372C7A1D68 /* Debug */,
 				480485A83A00D0B4F805499B /* Release */,
+				6BFF89204920FC5EA7F14C42 /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;
@@ -2537,6 +2749,7 @@
 				8F23EE832191B376BBCA9087 /* AppStore */,
 				0EFB6E30C99B0BA681543E6C /* Debug */,
 				BB54274F71828750B4503934 /* Release */,
+				199FC16FCDB8AE3ADFD66C1F /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;
@@ -2547,6 +2760,7 @@
 				AECF4C2774071D8DFF732F1F /* AppStore */,
 				3EBA44A7C4EE9E482098C79A /* Debug */,
 				E6E9C0DDC1410654ED285D73 /* Release */,
+				340F4D776A4BA6DB110D1C52 /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;
@@ -2557,6 +2771,7 @@
 				EAC415CDB0532E57B4DE94A2 /* AppStore */,
 				EC6DF30230B4BFFF9B7EF39D /* Debug */,
 				8370B8CE1C16DA266D627CC3 /* Release */,
+				E9631A511EA9DFE02749AC64 /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;
@@ -2567,6 +2782,7 @@
 				68B9990B4FB3AB4FA201122A /* AppStore */,
 				A98907AD4AECE625DF858D3A /* Debug */,
 				7A8380723B886EA9BE597EAA /* Release */,
+				2C4D1327A6D40F811487B9AB /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;
@@ -2577,6 +2793,7 @@
 				29BE50AB932F5FDED2B11648 /* AppStore */,
 				E9E9A5044EB43E0EBD2E7F48 /* Debug */,
 				3AA7810B7F85A1741E32AF05 /* Release */,
+				CF8CF732EB6E476B15C10079 /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = AppStore;

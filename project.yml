@@ -4,6 +4,10 @@ configs:
   Debug: debug
   Release: release
   AppStore: release
+  # TestFlight beta delivery: same store signing/entitlements/feature gates as AppStore,
+  # but VAMP_DISTRIBUTION_CHANNEL=testflight so Vamp Pro is not enforced (the shipped
+  # App Store edition keeps the paywall).
+  TestFlight: release
 
 options:
   minimumXcodeGenVersion: 2.45.0
@@ -181,7 +185,7 @@ targets:
     settings:
       base:
         MARKETING_VERSION: 4.0.0
-        CURRENT_PROJECT_VERSION: 61
+        CURRENT_PROJECT_VERSION: 62
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
         # The App Store build sets app-store; it is the only build that sells Vamp Pro.
@@ -200,6 +204,12 @@ targets:
       configs:
         AppStore:
           VAMP_DISTRIBUTION_CHANNEL: app-store
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_CONTROL_APP VAMP_APP_STORE"
+          CODE_SIGN_ENTITLEMENTS: Configuration/ClientiOS-AppStore.entitlements
+          PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)"
+        TestFlight:
+          # Store-signed beta: identical gates and entitlements, Pro not enforced.
+          VAMP_DISTRIBUTION_CHANNEL: testflight
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_CONTROL_APP VAMP_APP_STORE"
           CODE_SIGN_ENTITLEMENTS: Configuration/ClientiOS-AppStore.entitlements
           PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)"
@@ -437,6 +447,14 @@ schemes:
         iOSRemoteApp: all
     archive:
       config: AppStore
+
+  # TestFlight beta delivery of Vamp Control (channel testflight, no Pro paywall).
+  iOSRemoteTestFlight:
+    build:
+      targets:
+        iOSRemoteApp: all
+    archive:
+      config: TestFlight
 
   # The scheme AGENTS.md and CI already build. It did not exist.
   VampMiniHost:

@@ -13,6 +13,9 @@ parser.add_argument('product', choices=['sync', 'stream', 'control', 'control-io
 parser.add_argument('app', type=Path)
 parser.add_argument('--require-distribution-profile', action='store_true',
                     help='Validate the embedded App Store profile and signing identity before delivery/TestFlight.')
+parser.add_argument('--channel', default='app-store',
+                    help="Expected VampDistributionChannel: 'app-store' for release delivery, "
+                         "'testflight' for TestFlight beta archives (Pro is not enforced there).")
 args = parser.parse_args()
 is_mac = args.product in ('sync', 'control')
 contents = args.app / 'Contents' if is_mac else args.app
@@ -25,7 +28,8 @@ assert info['CFBundleIdentifier'] == expected, 'Wrong app identity'
 assert info['CFBundleDisplayName'] == {
     'sync': 'Vamp Sync', 'stream': 'App Stream', 'control': 'Vamp Control', 'control-ios': 'Vamp Control'
 }[args.product], 'Wrong store display name'
-assert info['VampDistributionChannel'] == 'app-store', 'Website distribution accidentally archived'
+assert info['VampDistributionChannel'] == args.channel, \
+    f"Wrong distribution channel: {info['VampDistributionChannel']!r}, expected {args.channel!r}"
 assert all(info.get(key) for key in ['CFBundleShortVersionString', 'CFBundleVersion']), 'Missing version'
 resources = contents / 'Resources' if is_mac else contents
 assert (resources / 'PrivacyInfo.xcprivacy').is_file(), 'Missing privacy manifest'
