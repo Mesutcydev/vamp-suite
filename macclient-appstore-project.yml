@@ -18,6 +18,9 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_APP_STORE"
         # Store bundles carry no Sparkle updater configuration (see verify-vamp-store-bundle.py).
         INFOPLIST_FILE: MacClient/Resources/MacClient-AppStore-Info.plist
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS: MacClient/Resources/MacClient.entitlements
 
 schemes:
   MacClientAppStore:
