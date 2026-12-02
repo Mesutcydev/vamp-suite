@@ -495,27 +495,23 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 if let payload {
                     do {
                         let decodedMessage = try self.coder.decode(payload)
-                        var normalizedMessage = decodedMessage
-                        if self.enforceSignedMessages, let senderPublicKey = decodedMessage.senderPublicKey {
-                            let derivedFingerprint = CryptoIdentityService.fingerprint(of: senderPublicKey)
-                            if let claimed = decodedMessage.envelope.sender.publicKeyFingerprint,
-                               !claimed.isEmpty,
-                               claimed != derivedFingerprint {
-                                self.logger.warning("Incoming signaling fingerprint mismatch; normalizing to key-derived fingerprint")
-                            }
-                            normalizedMessage.envelope.sender.publicKeyFingerprint = derivedFingerprint
-                        }
-                        // Enforce minimum protocol version
+                        // Enforce minimum protocol version and verify signature against the
+                        // exact wire payload BEFORE normalizing any sender metadata fields.
                         if decodedMessage.minimumProtocolVersion > RemoteDesktopConstants.protocolVersion {
                             self.logger.warning("Rejected message requiring protocol v\(decodedMessage.minimumProtocolVersion), we support v\(RemoteDesktopConstants.protocolVersion)")
-                        } else if !self.verifySignalingMessage(normalizedMessage) {
+                        } else if !self.verifySignalingMessage(decodedMessage) {
                             self.logger.warning("Rejected signaling message due to signature verification failure")
-                        } else if !self.shouldAcceptMessage(normalizedMessage) {
+                        } else if !self.shouldAcceptMessage(decodedMessage) {
                             self.logger.warning("Rejected signaling message due to replay/timestamp validation")
                         } else if !self.admitVerifiedMessage(on: conn) {
                             self.logger.warning("Signaling connection exceeded its message allowance; closing it")
                             conn.cancel()
                         } else {
+                            var normalizedMessage = decodedMessage
+                            if self.enforceSignedMessages, let senderPublicKey = decodedMessage.senderPublicKey {
+                                let derivedFingerprint = CryptoIdentityService.fingerprint(of: senderPublicKey)
+                                normalizedMessage.envelope.sender.publicKeyFingerprint = derivedFingerprint
+                            }
                             // Clear this peer's connection budget only once the host has
                             // actually trusted it. A healthy client's reconnect attempts must
                             // not be permanently blocked by the sockets its own earlier

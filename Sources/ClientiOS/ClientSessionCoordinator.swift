@@ -1329,6 +1329,7 @@ final class ClientSessionCoordinator: ObservableObject {
         // before the Task body executes.  This prevents a race where the host sends an
         // answer before the Task has had a chance to run on @MainActor.
         let messageStream = signalingService.receiveMessages()
+        let listenStartedAt = Date()
         signalingListenTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1349,7 +1350,12 @@ final class ClientSessionCoordinator: ObservableObject {
                 if self.activeSessionID == sessionID,
                    (self.phase == .negotiating || self.phase == .signalingConnected) {
                     self.phase = .error
-                    self.errorMessage = "Approval timed out. Click Vamp Sync in the Mac's menu bar, approve this device, then connect again."
+                    let elapsed = Date().timeIntervalSince(listenStartedAt)
+                    if elapsed >= 15 {
+                        self.errorMessage = "Approval timed out. Click Vamp Sync in the Mac's menu bar, approve this device, then connect again."
+                    } else {
+                        self.errorMessage = "The Mac closed the connection before it finished connecting. Check Vamp Sync in the Mac's menu bar (or wait a minute if you retried several times), then try again."
+                    }
                 }
             }
         }

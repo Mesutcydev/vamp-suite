@@ -65,7 +65,13 @@ public actor PeerTrustGate {
                 }
                 // Trusted — verify fingerprint matches (certificate pinning hook)
                 if existing.fingerprint == fingerprint {
-                    try await store.updateLastSeen(peerID: peerID)
+                    // Updating lastSeenAt is non-critical metadata; a transient write failure
+                    // (e.g. low disk space) must never lock out an already-trusted device.
+                    do {
+                        try await store.updateLastSeen(peerID: peerID)
+                    } catch {
+                        logger.warning("evaluate: failed to update lastSeenAt for trusted peer \(peerID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
                     return .trusted
                 }
                 logger.error("Fingerprint change for peer \(peerID.uuidString, privacy: .public) — refusing automatic re-pair")
@@ -85,16 +91,20 @@ public actor PeerTrustGate {
                 // fingerprint is cryptographically bound to the key. Surface it so a
                 // silent identifier/name rebind is at least auditable.
                 logger.notice("Trusted peer rebind: fingerprint matches existing peer \(existing.id.uuidString, privacy: .public) under new id \(peerID.uuidString, privacy: .public) name=\(displayName, privacy: .public)")
-                try await store.trustPeer(
-                    TrustedPeer(
-                        id: peerID,
-                        displayName: displayName,
-                        fingerprint: fingerprint,
-                        trustedAt: existing.trustedAt,
-                        lastSeenAt: Date(),
-                        isRevoked: false
+                do {
+                    try await store.trustPeer(
+                        TrustedPeer(
+                            id: peerID,
+                            displayName: displayName,
+                            fingerprint: fingerprint,
+                            trustedAt: existing.trustedAt,
+                            lastSeenAt: Date(),
+                            isRevoked: false
+                        )
                     )
-                )
+                } catch {
+                    logger.warning("evaluate: failed to persist trusted peer rebind for \(peerID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
                 return .trusted
             }
             return .requiresApproval(peerID: peerID, displayName: displayName, fingerprint: fingerprint)
