@@ -770,19 +770,27 @@ struct MacRemoteSessionView: View {
 
     private var reconnectOverlay: some View {
         let status = reconnectCoordinator.reconnectStatus
+        let isActivelyRetrying = reconnectCoordinator.isReconnecting || coordinator.isReconnectInProgress
+        let detailError = status.lastError ?? coordinator.errorMessage
         // No full-frame scrim — keep the last remote frame at full brightness.
         return VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.large)
-            Text("Connection lost — reconnecting…")
+            if isActivelyRetrying {
+                ProgressView()
+                    .controlSize(.large)
+            } else {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Text(isActivelyRetrying ? "Connection lost — reconnecting…" : "Connection lost")
                 .font(.headline)
                 .foregroundStyle(.primary)
-            if status.maxAttempts > 0, status.attempt > 0 {
+            if isActivelyRetrying, status.maxAttempts > 0, status.attempt > 0 {
                 Text("Attempt \(status.attempt) of \(status.maxAttempts)")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if let error = status.lastError {
+            if let error = detailError {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(.secondary)

@@ -33,6 +33,9 @@ final class ClientReconnectCoordinator: ObservableObject {
     private var connectionObserverTask: Task<Void, Never>?
     private var dataChannelObserverTask: Task<Void, Never>?
     private var hasSeenConnectedState = false
+    /// ReconnectManager holds its delegate weakly, so the coordinator owns it strongly.
+    /// (ClientReconnectDelegate holds a weak reference back to this coordinator.)
+    private var reconnectDelegate: ClientReconnectDelegate?
 
     /// Internal accessors for the delegate to use.
     var sessionManager: any WebRTCSessionManaging { _webRTCSessionManager }
@@ -58,7 +61,9 @@ final class ClientReconnectCoordinator: ObservableObject {
         self.reconnectManager = ReconnectManager(configuration: backoffConfiguration)
         self.reconnectStatus = ReconnectStatus(maxAttempts: backoffConfiguration.maxAttempts)
 
-        reconnectManager.setDelegate(ClientReconnectDelegate(coordinator: self))
+        let delegate = ClientReconnectDelegate(coordinator: self)
+        self.reconnectDelegate = delegate
+        reconnectManager.setDelegate(delegate)
     }
 
     // MARK: - Session State Preservation
@@ -72,7 +77,7 @@ final class ClientReconnectCoordinator: ObservableObject {
 
     func startObserving() {
         stopObserving()
-        hasSeenConnectedState = false
+        hasSeenConnectedState = (_webRTCSessionManager.connectionState == .connected)
         connectionObserverTask = Task { [weak self] in
             guard let self else { return }
             for await state in self._webRTCSessionManager.connectionStateUpdates() {
@@ -108,9 +113,14 @@ final class ClientReconnectCoordinator: ObservableObject {
         switch state {
         case .connected:
             hasSeenConnectedState = true
-            reconnectManager.connectionRestored()
-            isReconnecting = false
             blockedPermissions = nil
+            // If an active performReconnect attempt is running inside ReconnectManager's
+            // retryTask, let it finish returning cleanly instead of cancelling its Task
+            // mid-flight; ReconnectManager calls connectionRestored() right after return.
+            if reconnectManager.status.phase != .reconnecting {
+                reconnectManager.connectionRestored()
+                isReconnecting = false
+            }
         case .disconnected, .failed:
             if hasSeenConnectedState, reconnectStatus.phase == .connected {
                 isReconnecting = true
@@ -164,8 +174,10 @@ final class ClientReconnectCoordinator: ObservableObject {
     var onRequestSessionDisconnect: (() -> Void)?
 
     func retryNow() {
-        reconnectManager.reset()
-        reconnectManager.connectionLost(reason: "Manual retry", hostName: lastHostName)
+        isReconnecting = true
+        blockedPermissions = nil
+        reconnectManager.retryNow(reason: "Manual retry", hostName: lastHostName)
+        updateStatus()
     }
 
     func cancelReconnect() {
@@ -208,12 +220,18 @@ private final class ClientReconnectDelegate: ReconnectDelegate, @unchecked Senda
         await MainActor.run {
             coordinator?.isReconnecting = false
             coordinator?.blockedPermissions = nil
+            if let coordinator {
+                coordinator.reconnectStatus = coordinator.reconnectManager.status
+            }
         }
     }
 
     func reconnectDidGiveUp(after attempts: Int) async {
         await MainActor.run {
             coordinator?.isReconnecting = false
+            if let coordinator {
+                coordinator.reconnectStatus = coordinator.reconnectManager.status
+            }
             coordinator?.onRequestSessionDisconnect?()
         }
     }

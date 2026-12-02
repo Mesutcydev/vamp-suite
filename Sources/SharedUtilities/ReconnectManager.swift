@@ -98,7 +98,22 @@ public final class ReconnectManager: ObservableObject {
         status.lastError = reason
         if let hostName { status.lastConnectedHostName = hostName }
         Task { await delegate?.reconnectPhaseDidChange(.evaluating, attempt: 0) }
-        startRetryLoop()
+        startRetryLoop(immediateFirstAttempt: false)
+    }
+
+    /// Cancels any pending backoff wait and immediately starts a fresh reconnect attempt
+    /// (0-second delay on attempt 1, then normal exponential backoff on subsequent attempts).
+    public func retryNow(reason: String? = "Manual retry", hostName: String? = nil) {
+        retryTask?.cancel()
+        retryTask = nil
+        backoff.reset()
+        status.phase = .reconnecting
+        status.attempt = 1
+        status.nextRetryDelay = nil
+        status.lastError = reason
+        if let hostName { status.lastConnectedHostName = hostName }
+        Task { await delegate?.reconnectPhaseDidChange(.reconnecting, attempt: 1) }
+        startRetryLoop(immediateFirstAttempt: true)
     }
 
     /// Call when the connection is restored externally (e.g., by the session itself).
@@ -135,38 +150,51 @@ public final class ReconnectManager: ObservableObject {
 
     // MARK: - Retry Loop
 
-    private func startRetryLoop() {
+    private func startRetryLoop(immediateFirstAttempt: Bool) {
         retryTask?.cancel()
         retryTask = Task { [weak self] in
             guard let self else { return }
+            var skipNextDelay = immediateFirstAttempt
 
             while !Task.isCancelled && !self.backoff.isExhausted {
-                // Wait for backoff delay
-                let delay = self.backoff.currentDelay
-                self.status.phase = .waitingToRetry
-                self.status.nextRetryDelay = delay
-                self.status.attempt = self.backoff.attempt
-                await self.delegate?.reconnectPhaseDidChange(.waitingToRetry, attempt: self.backoff.attempt)
+                if skipNextDelay {
+                    skipNextDelay = false
+                } else {
+                    // Wait for backoff delay
+                    let delay = self.backoff.currentDelay
+                    self.status.phase = .waitingToRetry
+                    self.status.nextRetryDelay = delay
+                    self.status.attempt = self.backoff.attempt
+                    await self.delegate?.reconnectPhaseDidChange(.waitingToRetry, attempt: self.backoff.attempt)
 
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                } catch {
-                    return // Cancelled
+                    do {
+                        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    } catch {
+                        return // Cancelled
+                    }
+
+                    guard !Task.isCancelled else { return }
                 }
 
-                guard !Task.isCancelled else { return }
-
                 // Attempt reconnect
+                let attemptNumber = self.backoff.attempt + 1
                 self.status.phase = .reconnecting
-                self.status.attempt = self.backoff.attempt + 1
-                await self.delegate?.reconnectPhaseDidChange(.reconnecting, attempt: self.backoff.attempt + 1)
+                self.status.attempt = attemptNumber
+                self.status.nextRetryDelay = nil
+                guard let delegate = self.delegate else {
+                    self.status.phase = .gaveUp
+                    self.status.lastError = "Reconnect delegate unavailable"
+                    return
+                }
+                await delegate.reconnectPhaseDidChange(.reconnecting, attempt: attemptNumber)
 
                 do {
-                    try await self.delegate?.performReconnect(attempt: self.backoff.attempt + 1)
+                    try await delegate.performReconnect(attempt: attemptNumber)
                     // Success
                     self.connectionRestored()
                     return
                 } catch {
+                    if Task.isCancelled { return }
                     self.backoff.recordFailure()
                     self.status.lastError = error.localizedDescription
                 }

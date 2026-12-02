@@ -1156,6 +1156,7 @@ final class ClientSessionCoordinator: ObservableObject {
                 throw RemoteDesktopError.connectionFailed("Reconnect transport ended before it connected.")
             }
         }
+        autoReconnectSuppressed = false
     }
 
     private func beginReconnectOperation() {

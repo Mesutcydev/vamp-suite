@@ -1,11 +1,13 @@
 import CryptoKit
 import Foundation
 import XCTest
+@testable import ClientiOS
 @testable import Discovery
 @testable import InputControl
 @testable import Permissions
 @testable import SharedModels
 @testable import SharedProtocol
+@testable import SharedUtilities
 @testable import TransportWebRTC
 
 final class AuditRegressionTests: XCTestCase {
@@ -89,5 +91,60 @@ final class AuditRegressionTests: XCTestCase {
         let signed = try XCTUnwrap(env.authenticated(using: validToken, counter: 1))
         XCTAssertTrue(signed.hasValidAuthentication(sessionTokenHex: validToken))
         XCTAssertFalse(signed.hasValidAuthentication(sessionTokenHex: String(repeating: "cd", count: 32)))
+    }
+
+    @MainActor
+    func testClientReconnectCoordinatorRetainsDelegateAndRetriesImmediately() async {
+        let webRTC = InProcessWebRTCSessionManager(name: "test-client")
+        let signaling = InProcessSessionSignaling(role: .client, peerID: UUID(), displayName: "Test Mac")
+        let layoutVM = DisplayLayoutViewModel()
+        let coordinator = ClientReconnectCoordinator(
+            webRTCSessionManager: webRTC,
+            signalingService: signaling,
+            displayLayoutViewModel: layoutVM,
+            isMacClient: true,
+            backoffConfiguration: ReconnectBackoff.Configuration(
+                baseDelay: 5.0,
+                maxDelay: 10.0,
+                multiplier: 2.0,
+                jitterFraction: 0,
+                maxAttempts: 3
+            )
+        )
+
+        let expectation = expectation(description: "onPerformReconnect invoked immediately on retryNow")
+        var callCount = 0
+        coordinator.onPerformReconnect = {
+            callCount += 1
+            expectation.fulfill()
+        }
+
+        coordinator.retryNow()
+        XCTAssertTrue(coordinator.isReconnecting)
+
+        // Must fire immediately without waiting for the 5.0s baseDelay backoff.
+        await fulfillment(of: [expectation], timeout: 1.0)
+        // Allow ReconnectManager's connectionRestored -> reconnectDidSucceed MainActor hop to complete.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(callCount, 1)
+        XCTAssertFalse(coordinator.isReconnecting)
+        XCTAssertEqual(coordinator.reconnectStatus.phase, .connected)
+    }
+
+    @MainActor
+    func testReconnectManagerDoesNotFakeSuccessWhenDelegateIsNil() async {
+        let manager = ReconnectManager(
+            configuration: ReconnectBackoff.Configuration(
+                baseDelay: 0.01,
+                maxDelay: 0.01,
+                multiplier: 1.0,
+                jitterFraction: 0,
+                maxAttempts: 2
+            )
+        )
+        manager.retryNow(reason: "Test")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(manager.status.phase, .gaveUp)
     }
 }
