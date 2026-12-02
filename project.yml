@@ -184,7 +184,7 @@ targets:
           - audio
     settings:
       base:
-        MARKETING_VERSION: 4.0.0
+        MARKETING_VERSION: 4.0.1
         CURRENT_PROJECT_VERSION: 62
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
@@ -254,8 +254,8 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        MARKETING_VERSION: 4.0.0
-        CURRENT_PROJECT_VERSION: 61
+        MARKETING_VERSION: 4.0.1
+        CURRENT_PROJECT_VERSION: 62
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios.liveactivity
         PRODUCT_NAME: iOSRemoteLiveActivity
         INFOPLIST_FILE: Configuration/ClientiOSLiveActivity-Info.plist
