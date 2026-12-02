@@ -196,6 +196,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.0.1",
+          "buildVersion": "63",
+          "marketingVersion": "4.0.1 (63)",
+          "date": "2026-12-02",
+          "localizedDescription": "Fixes keyboard and toolbar overlaps across Desktop, App Windows, Companion, and Terminal Mode; fixes App Lock re-lock loops, Terminal Mode reconnect sync, and Bluetooth keyboard focus gating; moves audio decoding and thumbnails off the main thread for smoother 60–120 fps streaming; completes translations across all 18 languages.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-63/VampControl-iOS-4.0.1-build-63-altstore-unsigned.ipa",
+          "size": 10246076,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "4.0.0",
           "buildVersion": "61",
           "marketingVersion": "4.0.0 (61)",
