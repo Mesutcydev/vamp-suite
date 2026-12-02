@@ -116,7 +116,14 @@ final class VideoFrameDecoder: @unchecked Sendable {
         lock.lock()
         decodeGeneration &+= 1
         lock.unlock()
-        teardownSession()
+        // Serialize VTDecompressionSessionWaitForAsynchronousFrames/Invalidate onto
+        // `decodeQueue` so stopDecoding() neither stalls the main thread nor races
+        // with an in-flight decode(frame) block. Subsequent decodeAsync() calls also
+        // target `decodeQueue`, so teardown is guaranteed to complete strictly before
+        // any frames from the next session decode.
+        decodeQueue.async { [weak self] in
+            self?.teardownSession()
+        }
     }
 
     func decodeAsync(_ frame: VideoFrameData) {
@@ -563,9 +570,13 @@ final class VideoFrameDecoder: @unchecked Sendable {
 /// Receives decoded pixel buffers and provides them to the SwiftUI layer.
 @MainActor
 final class VideoRendererViewModel: ObservableObject {
-    @Published private(set) var latestPixelBuffer: CVPixelBuffer?
+    /// Most recent decoded frame for screenshots, thumbnails, and initial replay when a
+    /// new display view mounts. Deliberately NOT `@Published`: display views subscribe to
+    /// `framePublisher` directly so 60–120 fps frames never trigger SwiftUI body diffs.
+    private(set) var latestPixelBuffer: CVPixelBuffer?
+    @Published private(set) var hasDecodedFrame = false
     @Published private(set) var frameSize: DesktopSize?
-    @Published private(set) var framesDecoded: UInt64 = 0
+    private(set) var framesDecoded: UInt64 = 0
     @Published private(set) var isReceiving = false
     @Published private(set) var codecName: String = "--"
 
@@ -624,6 +635,9 @@ final class VideoRendererViewModel: ObservableObject {
                 self.lastDecodedAt = ProcessInfo.processInfo.systemUptime
                 self.latestPixelBuffer = pixelBuffer
                 self.framesDecoded = self.decoder.decodedFrames
+                if !self.hasDecodedFrame {
+                    self.hasDecodedFrame = true
+                }
                 if !self.hasLoggedFirstRender {
                     self.hasLoggedFirstRender = true
                     self.logger.info("Renderer: first decoded frame presented to UI")
@@ -632,6 +646,7 @@ final class VideoRendererViewModel: ObservableObject {
         }
         lastDecodedAt = nil
         latestPixelBuffer = nil
+        hasDecodedFrame = false
         frameSize = nil
         framesDecoded = 0
         isReceiving = false
@@ -656,8 +671,14 @@ final class VideoRendererViewModel: ObservableObject {
                     self.isReceiving = true
                     self.logger.info("Renderer: first frame received gen=\(generation) \(frame.width)×\(frame.height) codec=\(frame.codec.rawValue) keyframe=\(frame.isKeyframe)")
                 }
-                self.frameSize = DesktopSize(width: Double(frame.width), height: Double(frame.height))
-                self.codecName = frame.codec == .hevc ? "HEVC" : "H.264"
+                let newSize = DesktopSize(width: Double(frame.width), height: Double(frame.height))
+                if self.frameSize != newSize {
+                    self.frameSize = newSize
+                }
+                let newCodec = frame.codec == .hevc ? "HEVC" : "H.264"
+                if self.codecName != newCodec {
+                    self.codecName = newCodec
+                }
                 self.decoder.decodeAsync(frame)
             }
             guard self.receiveGeneration == generation else { return }
@@ -696,6 +717,7 @@ final class VideoRendererViewModel: ObservableObject {
         isReceiving = false
         lastDecodedAt = nil
         latestPixelBuffer = nil
+        hasDecodedFrame = false
         frameSize = nil
         framesDecoded = 0
         codecName = "--"
@@ -908,6 +930,7 @@ final class RemotePictureInPictureController: NSObject, ObservableObject {
 
     private weak var attachedLayer: AVSampleBufferDisplayLayer?
     private var controller: AVPictureInPictureController?
+    private var possibleObservation: NSKeyValueObservation?
 
     func attach(to layer: AVSampleBufferDisplayLayer) {
         guard attachedLayer !== layer || controller == nil else {
@@ -926,6 +949,12 @@ final class RemotePictureInPictureController: NSObject, ObservableObject {
         next.delegate = self
         next.canStartPictureInPictureAutomaticallyFromInline = true
         controller = next
+        possibleObservation?.invalidate()
+        possibleObservation = next.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.refreshPossibility()
+            }
+        }
         refreshPossibility()
     }
 
@@ -999,13 +1028,34 @@ extension RemotePictureInPictureController: @preconcurrency AVPictureInPictureSa
 /// macOS counterpart using NSViewRepresentable.
 struct VideoFrameRendererViewMac: NSViewRepresentable {
     let pixelBuffer: CVPixelBuffer?
+    var renderer: VideoRendererViewModel? = nil
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> VideoDisplayNSView {
-        VideoDisplayNSView()
+        let view = VideoDisplayNSView()
+        if let renderer {
+            context.coordinator.cancellable = renderer.framePublisher
+                .sink { [weak view] buffer in view?.display(pixelBuffer: buffer) }
+            if let latest = renderer.latestPixelBuffer { view.display(pixelBuffer: latest) }
+        }
+        return view
     }
 
     func updateNSView(_ nsView: VideoDisplayNSView, context: Context) {
-        nsView.display(pixelBuffer: pixelBuffer)
+        if renderer == nil {
+            nsView.display(pixelBuffer: pixelBuffer)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: VideoDisplayNSView, coordinator: Coordinator) {
+        coordinator.cancellable?.cancel()
+        coordinator.cancellable = nil
+        nsView.display(pixelBuffer: nil)
+    }
+
+    final class Coordinator {
+        var cancellable: AnyCancellable?
     }
 }
 
@@ -1129,12 +1179,12 @@ struct DisplayThumbnailView: View {
             #if canImport(UIKit) && !os(macOS)
             VideoFrameRendererView(pixelBuffer: renderer.latestPixelBuffer, renderer: renderer)
             #elseif os(macOS)
-            VideoFrameRendererViewMac(pixelBuffer: renderer.latestPixelBuffer)
+            VideoFrameRendererViewMac(pixelBuffer: renderer.latestPixelBuffer, renderer: renderer)
             #endif
             // No frames yet → this display isn't arriving (host not streaming it, e.g. an older
             // host without multi-display support, or it's still starting). Show that rather than
             // a confusing black box.
-            if renderer.latestPixelBuffer == nil {
+            if !renderer.hasDecodedFrame {
                 VStack(spacing: 4) {
                     ProgressView().controlSize(.small)
                     Text("waiting for display…")
@@ -1195,6 +1245,7 @@ extension VideoRendererViewModel {
         context?.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
         CVPixelBufferUnlockBaseAddress(buffer, [])
         latestPixelBuffer = buffer
+        hasDecodedFrame = true
         frameSize = DesktopSize(width: Double(cg.width), height: Double(cg.height))
         // A stream sends frames continuously; a display view made later (a fold, a new layout)
         // waits for the next one. Keep resending the sample so every view gets a picture.

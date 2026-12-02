@@ -229,6 +229,8 @@ final class RemoteStreamNSView: NSView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         displayLayer.contentsScale = window?.backingScaleFactor ?? 2
+        notifyGeometry()
+        refreshActualSizeLayout()
     }
 
     override func viewDidMoveToWindow() {
@@ -241,13 +243,23 @@ final class RemoteStreamNSView: NSView {
                          NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
                 focusObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
+                        guard let self else { return }
                         if name == NSWindow.willBeginSheetNotification {
-                            self?.arrowKeyMonitor.releasePressedKeys()
-                            self?.releaseHeldModifiers()
-                            self?.reportKeyboardFocus(focused: false)
+                            self.arrowKeyMonitor.releasePressedKeys()
+                            self.releaseHeldModifiers()
+                            self.setLocalCursorHidden(false)
+                            self.reportKeyboardFocus(focused: false)
+                        } else if name == NSWindow.didEndSheetNotification {
+                            if self.isInputEnabled, self.window?.isKeyWindow == true {
+                                self.window?.makeFirstResponder(self)
+                            }
+                            self.reportKeyboardFocus()
                         } else {
-                            if name == NSWindow.didResignKeyNotification { self?.releaseHeldModifiers() }
-                            self?.reportKeyboardFocus()
+                            if name == NSWindow.didResignKeyNotification {
+                                self.releaseHeldModifiers()
+                                self.setLocalCursorHidden(false)
+                            }
+                            self.reportKeyboardFocus()
                         }
                     }
                 })
@@ -319,59 +331,13 @@ final class RemoteStreamNSView: NSView {
 
     func display(pixelBuffer: CVPixelBuffer?) {
         guard let pixelBuffer else {
-            VideoLayerPresenter.updateDynamicRange(for: nil, on: displayLayer)
-            displayLayer.flushAndRemoveImage()
+            VideoLayerPresenter.clear(displayLayer)
             formatDescription = nil
             return
         }
 
-        // A session can legitimately fall back from HDR10 to SDR. EDR must follow
-        // the actual decoded buffer, not the user's quality preset or the first
-        // frame that happened to create this view.
-        VideoLayerPresenter.updateDynamicRange(for: pixelBuffer, on: displayLayer)
         if displayMode == .actualSize { refreshActualSizeLayout() }
-
-        // `flush()` does not clear a failed layer; `flushAndRemoveImage()` does.
-        if displayLayer.status == .failed {
-            displayLayer.flushAndRemoveImage()
-            formatDescription = nil
-        }
-
-        if formatDescription == nil ||
-            !CMVideoFormatDescriptionMatchesImageBuffer(formatDescription!, imageBuffer: pixelBuffer) {
-            var fmt: CMVideoFormatDescription?
-            CMVideoFormatDescriptionCreateForImageBuffer(
-                allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &fmt)
-            formatDescription = fmt
-        }
-        guard let formatDescription else { return }
-
-        var timing = CMSampleTimingInfo(duration: .invalid,
-                                        presentationTimeStamp: .invalid,
-                                        decodeTimeStamp: .invalid)
-        var sampleBuffer: CMSampleBuffer?
-        let status = CMSampleBufferCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            dataReady: true,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: formatDescription,
-            sampleTiming: &timing,
-            sampleBufferOut: &sampleBuffer
-        )
-        guard status == noErr, let sampleBuffer else { return }
-
-        // Live video: present immediately rather than by timestamp.
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
-           CFArrayGetCount(attachments) > 0 {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(dict,
-                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        }
-
-        displayLayer.enqueue(sampleBuffer)
+        VideoLayerPresenter.present(pixelBuffer, in: displayLayer, formatDescription: &formatDescription)
     }
 
     // MARK: - Mouse
@@ -417,18 +383,36 @@ final class RemoteStreamNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isInputEnabled else { return }
-        input?.pointerMoved(to: viewPoint(for: event))
+        guard isInputEnabled else {
+            setLocalCursorHidden(false)
+            return
+        }
+        let point = viewPoint(for: event)
+        input?.pointerMoved(to: point)
+        let insideContent = input?.containsRemoteContent(point) == true
+        setLocalCursorHidden(!usesLocalCursor && insideContent)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        guard isInputEnabled else { return }
-        input?.pointerMoved(to: viewPoint(for: event))
+        guard isInputEnabled else {
+            setLocalCursorHidden(false)
+            return
+        }
+        let point = viewPoint(for: event)
+        input?.pointerMoved(to: point)
+        let insideContent = input?.containsRemoteContent(point) == true
+        setLocalCursorHidden(!usesLocalCursor && insideContent)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        guard isInputEnabled else { return }
-        input?.pointerMoved(to: viewPoint(for: event))
+        guard isInputEnabled else {
+            setLocalCursorHidden(false)
+            return
+        }
+        let point = viewPoint(for: event)
+        input?.pointerMoved(to: point)
+        let insideContent = input?.containsRemoteContent(point) == true
+        setLocalCursorHidden(!usesLocalCursor && insideContent)
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -7,11 +7,10 @@ final class AppLockService: ObservableObject {
 
     @AppStorage("client.security.appLockEnabled") var isEnabled = false {
         didSet {
-            if isEnabled {
-                lock()
-            } else {
+            if !isEnabled {
                 isLocked = false
                 authError = nil
+                backgroundedAt = nil
             }
         }
     }
@@ -38,9 +37,12 @@ final class AppLockService: ObservableObject {
 
     func handleSceneActive() {
         guard isEnabled, !isLocked else { return }
-        let elapsed = backgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+        // If the app never entered .background (e.g. Control Center, incoming call, or the
+        // Face ID sheet dismissing right after unlock), do not re-lock.
+        guard let backgroundedAt else { return }
+        let elapsed = Date().timeIntervalSince(backgroundedAt)
+        self.backgroundedAt = nil
         if elapsed > gracePeriod { lock() }
-        backgroundedAt = nil
     }
 
     func authenticate() async {
@@ -52,14 +54,16 @@ final class AppLockService: ObservableObject {
         let ctx = LAContext()
         ctx.localizedCancelTitle = "Cancel"
 
-        var nsError: NSError?
-        let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &nsError)
-            ? .deviceOwnerAuthenticationWithBiometrics
-            : .deviceOwnerAuthentication
+        // `.deviceOwnerAuthentication` uses Face ID / Touch ID first and offers native
+        // passcode fallback if biometrics fail or lock out.
+        let policy: LAPolicy = .deviceOwnerAuthentication
 
         do {
             let ok = try await ctx.evaluatePolicy(policy, localizedReason: "Unlock Vamp Control")
-            if ok { isLocked = false }
+            if ok {
+                backgroundedAt = nil
+                isLocked = false
+            }
         } catch let laErr as LAError {
             switch laErr.code {
             case .userCancel, .appCancel, .systemCancel:

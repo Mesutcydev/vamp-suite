@@ -44,9 +44,6 @@ targetTemplates:
     deploymentTarget: "13.0"
     sources:
       - path: Sources/HostApp
-      - path: Sources/ClientiOS
-        includes:
-          - "VampSplashView.swift"
       - path: Resources/VampSync/ThirdPartyLicenses
         type: folder
         buildPhase: resources
@@ -58,9 +55,9 @@ targetTemplates:
         buildPhase: resources
     settings:
       base:
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: VAMP_MINI_HOST
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_MINI_HOST"
         MARKETING_VERSION: "4.0.0"
-        CURRENT_PROJECT_VERSION: 92
+        CURRENT_PROJECT_VERSION: 93
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.host
         PRODUCT_NAME: Vamp Sync
         GENERATE_INFOPLIST_FILE: NO
@@ -146,6 +143,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: Vamp Control
+        ITSAppUsesNonExemptEncryption: false
         VampDistributionChannel: "$(VAMP_DISTRIBUTION_CHANNEL)"
         NSHumanReadableCopyright: "Copyright © 2026 Mesut Cy. All rights reserved."
         # Match VampSplashView's darkest stop so the system launch screen doesn't
@@ -185,7 +183,7 @@ targets:
     settings:
       base:
         MARKETING_VERSION: 4.0.1
-        CURRENT_PROJECT_VERSION: 62
+        CURRENT_PROJECT_VERSION: 63
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
         # The App Store build sets app-store; it is the only build that sells Vamp Pro.
@@ -240,7 +238,7 @@ targets:
   iOSRemoteLiveActivityExtension:
     type: app-extension
     platform: iOS
-    deploymentTarget: "16.1"
+    deploymentTarget: "18.0"
     sources:
       - path: Sources/ClientiOSLiveActivity
     info:
@@ -255,7 +253,7 @@ targets:
     settings:
       base:
         MARKETING_VERSION: 4.0.1
-        CURRENT_PROJECT_VERSION: 62
+        CURRENT_PROJECT_VERSION: 63
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios.liveactivity
         PRODUCT_NAME: iOSRemoteLiveActivity
         INFOPLIST_FILE: Configuration/ClientiOSLiveActivity-Info.plist
@@ -318,8 +316,9 @@ targets:
         DEVELOPMENT_TEAM: ""
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_MINI_HOST VAMP_APP_STORE"
         VAMP_DISTRIBUTION_CHANNEL: app-store
+        PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_SYNC_DISTRIBUTION_PROFILE)"
         PRODUCT_NAME: Vamp Sync
-        # Update the existing Vamp Host listing; the website edition keeps minhost.
+        # Updates the existing Vamp : Host App Store listing on the shared host bundle ID.
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.host
 
   # Vamp Terminal Host — discontinued as a product, but AGENTS.md and CI both build it as a
@@ -331,12 +330,9 @@ targets:
     deploymentTarget: "13.0"
     sources:
       - path: Sources/HostApp
-      - path: Sources/ClientiOS
-        includes:
-          - "VampSplashView.swift"
     settings:
       base:
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: VAMP_TERMINAL_HOST
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_TERMINAL_HOST"
         MARKETING_VERSION: 3.2.0
         CURRENT_PROJECT_VERSION: 2
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.terminalhost
@@ -387,9 +383,8 @@ targets:
         excludes:
           # Vamp Control's @main; this target has its own.
           - ClientiOSApp.swift
-          # Vamp Control's tab UI and first-run flow.
+          # Vamp Control's tab UI.
           - Views
-          - Onboarding
           # Vamp Stream's app browser, and the paywall source that needs DailyStreamingUsage.
           - AppStreamBrowserView.swift
           - StreamingPaywallView.swift

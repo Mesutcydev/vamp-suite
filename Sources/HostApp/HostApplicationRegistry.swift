@@ -280,14 +280,31 @@ public final class HostApplicationRegistry {
         _ icon: NSImage?,
         side: Int = HostApplicationRegistry.iconTilePixels
     ) -> (png: Data, pixelsWide: Int, pixelsHigh: Int)? {
-        guard let icon else { return nil }
-        let target = NSImage(size: NSSize(width: side, height: side))
-        target.lockFocus()
-        icon.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
-        target.unlockFocus()
-        guard let tiff = target.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let png = bitmap.representation(using: .png, properties: [:]) else { return nil }
+        guard let icon, side > 0,
+              let bitmap = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: side,
+                pixelsHigh: side,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+              ),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        icon.draw(
+            in: NSRect(x: 0, y: 0, width: side, height: side),
+            from: .zero,
+            operation: .copy,
+            fraction: 1.0
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return nil }
         return (png, bitmap.pixelsWide, bitmap.pixelsHigh)
     }
 

@@ -36,9 +36,11 @@ final class RemoteInputPolicyTests: XCTestCase {
     }
 
     func testApplicationMenuShortcutsStayLocal() {
-        for key in ["q", "m", "h", ",", "r"] {
+        for key in ["q", "m", "h", ","] {
             XCTAssertTrue(RemoteKeyEquivalentPolicy.staysLocal(characters: key, modifiers: [.command]))
         }
+        // ⌘R refreshes hosts only outside a session; during a live session it must reach the remote Mac.
+        XCTAssertFalse(RemoteKeyEquivalentPolicy.staysLocal(characters: "r", modifiers: [.command]))
     }
 
     func testEverythingElseGoesToTheHost() {

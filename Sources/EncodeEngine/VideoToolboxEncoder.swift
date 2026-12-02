@@ -14,8 +14,10 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
 
     // MARK: - Public State
 
-    public private(set) var encoderState: EncoderState = .idle
-    public private(set) var encoderDiagnostics = EncoderDiagnostics()
+    private var _encoderState: EncoderState = .idle
+    private var _encoderDiagnostics = EncoderDiagnostics()
+    public var encoderState: EncoderState { lock.withLock { _encoderState } }
+    public var encoderDiagnostics: EncoderDiagnostics { lock.withLock { _encoderDiagnostics } }
     public var isEncoding: Bool { encoderState == .encoding }
 
     // MARK: - Private
@@ -38,6 +40,16 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     private let logger = Logger(subsystem: "com.remotedesktop.host", category: "VideoToolboxEncoder")
 
     public init() {}
+
+    deinit {
+        if let existing = lock.withLock({ () -> VTCompressionSession? in
+            let current = session
+            session = nil
+            return current
+        }) {
+            VTCompressionSessionInvalidate(existing)
+        }
+    }
 
     // MARK: - EncoderPipelineProtocol
 
@@ -105,11 +117,11 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         }
 
         lock.withLock {
-            encoderDiagnostics.configuredCodec = cfg.codec
-            encoderDiagnostics.configuredWidth = cfg.width
-            encoderDiagnostics.configuredHeight = cfg.height
-            encoderDiagnostics.configuredBitrate = cfg.averageBitrate
-            encoderDiagnostics.reconfigureCount += 1
+            _encoderDiagnostics.configuredCodec = cfg.codec
+            _encoderDiagnostics.configuredWidth = cfg.width
+            _encoderDiagnostics.configuredHeight = cfg.height
+            _encoderDiagnostics.configuredBitrate = cfg.averageBitrate
+            _encoderDiagnostics.reconfigureCount += 1
         }
         transition(to: .configured)
         logger.info("Configured \(cfg.summaryDescription, privacy: .public)")
@@ -215,7 +227,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
                              value: NSNumber(value: bps))
         lock.withLock {
-            encoderDiagnostics.configuredBitrate = bps
+            _encoderDiagnostics.configuredBitrate = bps
         }
     }
 
@@ -225,7 +237,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             let id = UUID()
             let current = self.lock.withLock { () -> EncoderState in
                 self.stateContinuations[id] = continuation
-                return self.encoderState
+                return self._encoderState
             }
             // Emit the current state immediately so a new subscriber doesn't sit on stale UI until
             // the next transition (matches ScreenCaptureEngine.stateChanges()).
@@ -241,7 +253,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     public func encodeSampleBuffer(_ sampleBuffer: CMSampleBuffer) throws {
         // Atomically read encoding-state + session under the lock so this background encode-queue
         // call can't race a MainActor stopEncoding/buildSession that nils/invalidates the session.
-        let session: VTCompressionSession? = lock.withLock { encoderState == .encoding ? self.session : nil }
+        let session: VTCompressionSession? = lock.withLock { _encoderState == .encoding ? self.session : nil }
         guard let session else { throw EncoderError.notEncoding }
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             throw EncoderError.noImageBuffer
@@ -275,7 +287,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
                     // run of failures force the next frame to be a keyframe so the
                     // stream can re-sync instead of degrading unbounded.
                     self.lock.lock()
-                    self.encoderDiagnostics.encodeErrors += 1
+                    self._encoderDiagnostics.encodeErrors += 1
                     self.consecutiveEncodeErrors += 1
                     if self.consecutiveEncodeErrors >= 5 {
                         self.shouldForceNextFrameKeyframe = true
@@ -288,7 +300,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             }
         )
         if status != noErr {
-            lock.lock(); encoderDiagnostics.encodeErrors += 1; lock.unlock()
+            lock.lock(); _encoderDiagnostics.encodeErrors += 1; lock.unlock()
             throw EncoderError.vtError(status)
         }
     }
@@ -299,10 +311,10 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         let existing = lock.withLock { () -> VTCompressionSession? in
             let current = self.session
             self.session = nil
+            self.configuration = configuration
             return current
         }
         if let existing { VTCompressionSessionInvalidate(existing) }
-        self.configuration = configuration
 
         let codecType: CMVideoCodecType = configuration.codec == .hevc
             ? kCMVideoCodecType_HEVC
@@ -413,14 +425,14 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         if let pendingBitrate, pendingBitrate > 0 {
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,
                                  value: NSNumber(value: pendingBitrate))
-            lock.withLock { encoderDiagnostics.configuredBitrate = pendingBitrate }
+            lock.withLock { _encoderDiagnostics.configuredBitrate = pendingBitrate }
         }
     }
 
     // MARK: - Output Handling
 
     private func handleEncodedSample(_ sampleBuffer: CMSampleBuffer) {
-        guard let cfg = configuration,
+        guard let cfg = lock.withLock({ configuration }),
               let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
         let isKeyframe: Bool = {
@@ -430,15 +442,27 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             return !(notSync ?? false)
         }()
 
-        var length = 0
+        var lengthAtOffset = 0
+        var totalLength = 0
         var rawPointer: UnsafeMutablePointer<CChar>?
         guard CMBlockBufferGetDataPointer(dataBuffer, atOffset: 0,
-                                          lengthAtOffsetOut: nil,
-                                          totalLengthOut: &length,
+                                          lengthAtOffsetOut: &lengthAtOffset,
+                                          totalLengthOut: &totalLength,
                                           dataPointerOut: &rawPointer) == kCMBlockBufferNoErr,
-              let ptr = rawPointer, length > 0 else { return }
+              totalLength > 0 else { return }
 
-        let data = Data(bytes: ptr, count: length)
+        let data: Data
+        if let ptr = rawPointer, lengthAtOffset == totalLength {
+            data = Data(bytes: ptr, count: totalLength)
+        } else {
+            var copied = Data(count: totalLength)
+            let copyStatus = copied.withUnsafeMutableBytes { dst -> OSStatus in
+                guard let base = dst.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+                return CMBlockBufferCopyDataBytes(dataBuffer, atOffset: 0, dataLength: totalLength, destination: base)
+            }
+            guard copyStatus == kCMBlockBufferNoErr else { return }
+            data = copied
+        }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let dur = CMSampleBufferGetDuration(sampleBuffer)
 
@@ -450,9 +474,9 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         let seqNum: UInt64 = lock.withLock {
             let n = sequenceNumber
             sequenceNumber += 1
-            encoderDiagnostics.encodedFrames += 1
-            if isKeyframe { encoderDiagnostics.keyframes += 1 }
-            encoderDiagnostics.lastEncodeTimestamp = Date()
+            _encoderDiagnostics.encodedFrames += 1
+            if isKeyframe { _encoderDiagnostics.keyframes += 1 }
+            _encoderDiagnostics.lastEncodeTimestamp = Date()
             consecutiveEncodeErrors = 0   // a frame made it through; reset error run
             return n
         }
@@ -525,10 +549,11 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     // MARK: - State Machine
 
     private func transition(to newState: EncoderState) {
-        lock.withLock {
-            encoderState = newState
-            stateContinuations.values.forEach { $0.yield(newState) }
+        let continuations = lock.withLock { () -> [AsyncStream<EncoderState>.Continuation] in
+            _encoderState = newState
+            return Array(stateContinuations.values)
         }
+        continuations.forEach { $0.yield(newState) }
     }
 }
 

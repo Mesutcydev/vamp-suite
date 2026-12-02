@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -30,28 +30,36 @@ jobs:
         include:
           - language: swift
             build-mode: manual
-            component: host
+            component: vamp-sync
+            spec: project.yml
+            project: RemoteDesktopToolApps.xcodeproj
             scheme: VampMiniHost
             destination: platform=macOS
-            category: /language:swift/component:host
+            category: /language:swift/component:vamp-sync
           - language: swift
             build-mode: manual
-            component: macos-client
-            scheme: VampTerminalHost
+            component: vamp-control-macos
+            spec: macclient-project.yml
+            project: MacClient.xcodeproj
+            scheme: MacClient
             destination: platform=macOS
-            category: /language:swift/component:terminal-host
+            category: /language:swift/component:vamp-control-macos
           - language: swift
             build-mode: manual
-            component: macos-mini-host
-            scheme: VampMiniHost
-            destination: platform=macOS
-            category: /language:swift/component:mini-host
-          - language: swift
-            build-mode: manual
-            component: ios-terminal-client
-            scheme: VampTerminalApp
+            component: vamp-control-ios
+            spec: project.yml
+            project: RemoteDesktopToolApps.xcodeproj
+            scheme: iOSRemote
             destination: generic/platform=iOS Simulator
-            category: /language:swift/component:ios-terminal-client
+            category: /language:swift/component:vamp-control-ios
+          - language: swift
+            build-mode: manual
+            component: vamp-stream-ios
+            spec: vampstream-project.yml
+            project: VampStream.xcodeproj
+            scheme: VampStream
+            destination: generic/platform=iOS Simulator
+            category: /language:swift/component:vamp-stream-ios
           - language: c-cpp
             build-mode: none
             component: core
@@ -71,26 +79,24 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      # Reviewed SwiftTerm 1.20.0 plugin only; keep fingerprint validation enabled.
-      # This build tool writes version metadata into its sandboxed output folder.
-      - name: Trust pinned SwiftTerm build plugin
+      - name: Generate Xcode project
         if: matrix.build-mode == 'manual'
         run: |
-          mkdir -p "$HOME/Library/org.swift.swiftpm/security"
-          cp .github/swiftpm/plugins.json "$HOME/Library/org.swift.swiftpm/security/plugins.json"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate --spec "${{ matrix.spec }}"
 
       - name: Resolve app dependencies
         if: matrix.build-mode == 'manual'
         run: >-
           xcodebuild
           -resolvePackageDependencies
-          -project RemoteDesktopToolApps.xcodeproj
+          -project "${{ matrix.project }}"
 
       - name: Build Swift app target
         if: matrix.build-mode == 'manual'
         run: >-
           xcodebuild
-          -project RemoteDesktopToolApps.xcodeproj
+          -project "${{ matrix.project }}"
           -scheme "${{ matrix.scheme }}"
           -configuration Debug
           -destination "${{ matrix.destination }}"

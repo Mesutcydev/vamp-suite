@@ -83,6 +83,7 @@ struct ControlAddMacView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if canConnect && field == nil { connectBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
             }
+            .disabled(companion.isPairing)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -101,7 +102,6 @@ struct ControlAddMacView: View {
                     }
                 }
             }
-            .disabled(companion.isPairing)
             .overlay(alignment: .bottom) {
                 if companion.isPairing {
                     HStack(spacing: ControlDesign.stack) {

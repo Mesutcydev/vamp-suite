@@ -73,8 +73,11 @@ final class MacAssistantSession: ObservableObject {
     var canCancelWork: Bool { reconnectTask != nil && isWorking }
 
     func startReconnect() {
-        reconnectTask?.cancel()
+        let previous = reconnectTask
+        previous?.cancel()
         reconnectTask = Task { [weak self] in
+            _ = await previous?.value
+            guard !Task.isCancelled else { return }
             await self?.reconnect()
             self?.reconnectTask = nil
         }

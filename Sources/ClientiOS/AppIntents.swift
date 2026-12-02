@@ -33,9 +33,13 @@ struct WakeMacIntent: AppIntent {
         var woke: [String] = []
         for host in targets {
             guard let mac = host.macAddress else { continue }
-            let reachAt = host.tailscaleHostname ?? host.tailscaleIP ?? host.hostname
-            try? await wol.wake(macAddress: mac, targetHost: reachAt)
-            woke.append(host.displayName)
+            // Wake-on-LAN is L2 LAN broadcast — never send magic packets to a Tailscale address.
+            do {
+                try await wol.wake(macAddress: mac, targetHost: host.hostname)
+                woke.append(host.displayName)
+            } catch {
+                // Skip failed wake target so Siri does not report a false success.
+            }
         }
 
         guard !woke.isEmpty else {

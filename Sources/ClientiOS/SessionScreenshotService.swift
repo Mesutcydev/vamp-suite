@@ -10,12 +10,12 @@ protocol SessionScreenshotCapturing {
 }
 
 struct SessionScreenshotService: SessionScreenshotCapturing {
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     func capture(pixelBuffer: CVPixelBuffer) throws -> URL {
         #if canImport(UIKit)
         let image = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(image, from: image.extent) else {
+        guard let cgImage = Self.ciContext.createCGImage(image, from: image.extent) else {
             throw ScreenshotError.encodingFailed
         }
 

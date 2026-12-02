@@ -122,6 +122,9 @@ struct AppStreamBrowserView: View {
         .onChangeCompat(of: bluetoothInput.mouseSensitivity) { newValue in
             input.pointerSensitivity = newValue
         }
+        .onChange(of: keyboardActive || hostIsLocked || showsHelp) { _, paused in
+            bluetoothInput.sink = paused ? nil : input
+        }
         .onChangeCompat(of: vm.status) { status in
             guard !hostIsLocked else { return }
             switch status {
@@ -201,13 +204,15 @@ struct AppStreamBrowserView: View {
         AppStreamVideoHealth.isStalled(lastDecodedAt: rendererVM.lastDecodedAt, now: videoHealthCheckTime)
     }
 
-    private var isViewOnly: Bool { sessionCoordinator.sessionMode == .viewOnly }
+    private var isViewOnly: Bool {
+        environment.prefersViewOnly || sessionCoordinator.sessionMode == .viewOnly
+    }
 
     private var canInteract: Bool { !isViewOnly && isVideoReady }
 
     private var isVideoReady: Bool {
         scenePhase == .active && !hostIsLocked && !vm.isResizing && !vm.isGeometryChanging && !videoStalled
-            && rendererVM.latestPixelBuffer != nil && rendererVM.isReceiving
+            && rendererVM.hasDecodedFrame && rendererVM.isReceiving
     }
 
     private var closePromptTitle: String {
@@ -458,7 +463,7 @@ struct AppStreamBrowserView: View {
             ZStack(alignment: .top) {
                 Color.black
 
-                if rendererVM.latestPixelBuffer != nil {
+                if rendererVM.hasDecodedFrame {
                     // The app window itself. `resizeAspect` preserves the actual window shape;
                     // Preserve that shape inside the portrait viewport; zoom and pan stay local.
                     VideoFrameRendererView(
@@ -597,7 +602,7 @@ struct AppStreamBrowserView: View {
                         // deck's height changes.
                         .padding(
                             .bottom,
-                            AppStreamChromeBar.reservedBand(safeAreaBottom: 0, height: deckHeight) + AppSpacing.xs)
+                            AppStreamChromeBar.reservedBand(safeAreaBottom: proxy.safeAreaInsets.bottom, height: deckHeight) + AppSpacing.xs)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
@@ -611,32 +616,34 @@ struct AppStreamBrowserView: View {
                 withAnimation(.easeOut(duration: 0.3)) { expiredSizingNotice = notice }
             }
             .overlay(alignment: .bottom) {
-                if controlsHidden {
-                    AppStreamChromeRevealButton(
-                        bottomInset: max(proxy.safeAreaInsets.bottom, AppStreamChromeBar.bottomFloor)
-                    ) {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                            controlsHidden = false
+                if !keyboardActive && !annotationStore.isVisible {
+                    if controlsHidden {
+                        AppStreamChromeRevealButton(
+                            bottomInset: max(proxy.safeAreaInsets.bottom, AppStreamChromeBar.bottomFloor)
+                        ) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+                                controlsHidden = false
+                            }
                         }
+                    } else {
+                        streamChromePill
+                            .padding(.horizontal, AppStreamChromeBar.edgeInset)
+                            .padding(
+                                .bottom,
+                                max(proxy.safeAreaInsets.bottom, AppStreamChromeBar.bottomFloor)
+                                    + AppStreamChromeBar.bottomMargin)
                     }
-                } else {
-                    streamChromePill
-                        .padding(.horizontal, AppStreamChromeBar.edgeInset)
-                        .padding(
-                            .bottom,
-                            max(proxy.safeAreaInsets.bottom, AppStreamChromeBar.bottomFloor)
-                                + AppStreamChromeBar.bottomMargin)
                 }
             }
             .overlay(alignment: .bottom) {
                 if keyboardActive {
                     AppStreamKeyboardOverlayView(
                         mode: isStreamingTerminal ? .terminal : .standard,
+                        isInputEnabled: canInteract,
                         onText: { input.sendText($0) },
                         onKey: { keyCode, modifiers in input.pressKey(keyCode, modifiers: modifiers) },
                         onDismiss: { keyboardActive = false }
                     )
-                    .allowsHitTesting(canInteract)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -886,9 +893,10 @@ struct AppStreamBrowserView: View {
 
     /// The unobstructed part of the surface: the area the streamed picture may occupy.
     private func videoViewport(in size: CGSize, safeAreaBottom: CGFloat) -> CGSize {
-        CGSize(
+        let reserved = keyboardActive ? 0 : controlDeckBand(safeAreaBottom: safeAreaBottom)
+        return CGSize(
             width: max(size.width, 1),
-            height: max(size.height - controlDeckBand(safeAreaBottom: safeAreaBottom), 1))
+            height: max(size.height - reserved, 1))
     }
 
     /// How the streamed picture is sized and anchored inside `area`, and therefore the geometry

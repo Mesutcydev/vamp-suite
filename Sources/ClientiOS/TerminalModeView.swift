@@ -98,7 +98,7 @@ private final class LegacyTerminalChatStore: ObservableObject {
             finishOpening()
             let message: String
             if reason == "terminal-disabled" {
-                message = "Terminal Mode is disabled on the Mac. Enable it in Vamp Host settings, then retry."
+                message = "Terminal Mode is disabled on the Mac. Enable it in Vamp Sync settings, then retry."
             } else if reason == "terminal-capacity" {
                 message = "The Mac has reached its 8-terminal limit. Close a tab before retrying."
             } else if let reason, !reason.isEmpty {
@@ -205,6 +205,7 @@ struct TerminalModeView: View {
     @StateObject private var transcript = LegacyTerminalChatStore()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var presentation: LegacyTerminalPresentation = .stream
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
@@ -212,10 +213,13 @@ struct TerminalModeView: View {
     @State private var aiThinking = false
     @State private var showAI = false
 
+    private var showsCommandComposer: Bool {
+        presentation == .stream && !(verticalSizeClass == .compact && input.isKeyboardVisible)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            presentationBar
             ZStack {
                 // Keep SwiftTerm mounted while switching presentation modes so
                 // the PTY and its scrollback never close/reopen.
@@ -237,13 +241,13 @@ struct TerminalModeView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if presentation == .stream { commandComposer }
+                if showsCommandComposer { commandComposer }
                 specialKeysBar
             }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             input.isKeyboardVisible = true
         }
@@ -303,12 +307,13 @@ struct TerminalModeView: View {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Close terminal")
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Task chat")
+                Text(presentation == .stream ? "Terminal" : "Raw terminal")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                 HStack(spacing: 5) {
                     Circle()
@@ -324,22 +329,47 @@ struct TerminalModeView: View {
 
             Spacer(minLength: 4)
 
+            Button { toggleTerminalKeyboard() } label: {
+                Image(systemName: (input.isKeyboardVisible || composerFocused) ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel((input.isKeyboardVisible || composerFocused) ? "Hide keyboard" : "Show keyboard")
+
             Menu {
-                Button { presentation = .stream } label: { Label("Task chat", systemImage: "bubble.left.and.bubble.right") }
-                Button { presentation = .raw } label: { Label("Raw terminal", systemImage: "terminal") }
+                Button { presentation = .stream } label: {
+                    Label("Command bar", systemImage: presentation == .stream ? "checkmark" : "bubble.left.and.bubble.right")
+                }
+                Button { presentation = .raw } label: {
+                    Label("Raw terminal", systemImage: presentation == .raw ? "checkmark" : "terminal")
+                }
                 Button { copyTranscript() } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
                 Button { terminalExplain() } label: { Label("Explain output", systemImage: "sparkles") }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .bold))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
                     .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Terminal actions")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .background(Color(white: 0.055))
+    }
+
+    private func toggleTerminalKeyboard() {
+        if composerFocused || input.isKeyboardVisible {
+            composerFocused = false
+            input.dismissKeyboard()
+        } else if showsCommandComposer {
+            composerFocused = true
+        } else {
+            input.toggleKeyboard()
+        }
     }
 
     private var presentationBar: some View {
@@ -375,14 +405,14 @@ struct TerminalModeView: View {
     private var commandComposer: some View {
         HStack(spacing: 8) {
             Button {
-                composerFocused.toggle()
+                toggleTerminalKeyboard()
             } label: {
-                Image(systemName: composerFocused ? "keyboard.chevron.compact.down" : "keyboard")
+                Image(systemName: (composerFocused || input.isKeyboardVisible) ? "keyboard.chevron.compact.down" : "keyboard")
                     .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
-            .accessibilityLabel(composerFocused ? "Hide keyboard" : "Show keyboard")
+            .accessibilityLabel((composerFocused || input.isKeyboardVisible) ? "Hide keyboard" : "Show keyboard")
 
             TextField("Type a command…", text: $draft, axis: .vertical)
                 .focused($composerFocused)
@@ -457,7 +487,7 @@ struct TerminalModeView: View {
             }
             .foregroundStyle(isOn ? .black : .white.opacity(0.9))
             .padding(.horizontal, 11)
-            .frame(minWidth: 40, minHeight: 38)
+            .frame(minWidth: 44, minHeight: 44)
             .background(isOn ? Color.white : Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -662,11 +692,16 @@ final class TerminalInputController: ObservableObject {
         terminalView = view
     }
 
+    func dismissKeyboard() {
+        _ = terminalView?.resignFirstResponder()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        isKeyboardVisible = false
+    }
+
     func toggleKeyboard() {
         guard let terminalView else { return }
         if isKeyboardVisible {
-            _ = terminalView.resignFirstResponder()
-            isKeyboardVisible = false
+            dismissKeyboard()
         } else {
             _ = terminalView.becomeFirstResponder()
             isKeyboardVisible = true
@@ -701,7 +736,6 @@ extension SwiftTermContainer: UIViewRepresentable {
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView()
         view.terminalDelegate = context.coordinator
-        view.translatesAutoresizingMaskIntoConstraints = false
         view.backgroundColor = .black
         view.nativeForegroundColor = .white
         view.nativeBackgroundColor = .black
@@ -722,6 +756,7 @@ extension SwiftTermContainer: UIViewRepresentable {
         /// the wrong (or already-dropped) element after trimming and permanently stalls once the
         /// cap is hit — which froze terminal output after 256 chunks.
         private var lastDeliveredSequence: UInt64 = 0
+        private var lastTerminalID: UUID?
         private weak var view: TerminalView?
         private var resizeTask: Task<Void, Never>?
 
@@ -734,10 +769,15 @@ extension SwiftTermContainer: UIViewRepresentable {
         func attach(view: TerminalView) {
             self.view = view
             lastDeliveredSequence = 0
+            lastTerminalID = session.terminalID
         }
 
         @MainActor
         func deliverPendingOutput(to view: TerminalView) {
+            if session.terminalID != lastTerminalID {
+                lastTerminalID = session.terminalID
+                lastDeliveredSequence = 0
+            }
             for message in session.output where message.sequence > lastDeliveredSequence {
                 let bytes = [UInt8](message.data)
                 view.feed(byteArray: bytes[...])

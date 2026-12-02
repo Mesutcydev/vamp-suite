@@ -122,17 +122,25 @@ final class BluetoothInputController: ObservableObject {
         }
     }
 
+    private var pressedModifierKeys: Set<GCKeyCode> = []
+
     private func detachKeyboard(_ keyboard: GCKeyboard?) {
         keyboard?.keyboardInput?.keyChangedHandler = nil
         isKeyboardConnected = false
         keyboardName = "None"
+        pressedModifierKeys.removeAll()
+        activeModifiers = []
     }
 
     private func handleKeyChange(_ keyCode: GCKeyCode, pressed: Bool) {
-        // Update modifier tracking
-        if let mod = Self.gcModifierMap[keyCode] {
-            if pressed { activeModifiers.insert(mod) }
-            else { activeModifiers.remove(mod) }
+        // Track individual left/right modifier keys so releasing one Shift/Command while
+        // the opposite one is still held does not clear the modifier flag.
+        if Self.gcModifierMap[keyCode] != nil {
+            if pressed { pressedModifierKeys.insert(keyCode) }
+            else { pressedModifierKeys.remove(keyCode) }
+            activeModifiers = pressedModifierKeys.reduce(into: KeyboardModifierFlags()) { flags, code in
+                if let mod = Self.gcModifierMap[code] { flags.insert(mod) }
+            }
             return  // modifiers don't generate key events on their own
         }
 

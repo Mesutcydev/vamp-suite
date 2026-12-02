@@ -19,11 +19,9 @@
 		05C6BBEFBD98F811F5050E17 /* ClientSessionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E9CA91A315DF3AC96123540 /* ClientSessionCoordinator.swift */; };
 		06E5E7129E24FE8D7E56FB96 /* HostBrowserControlService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 678547FFA5CC7853186C4F56 /* HostBrowserControlService.swift */; };
 		077CFD813B96A959C603C5DC /* HostApplicationRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCA80FBA96F7BAF3787C4D2B /* HostApplicationRegistry.swift */; };
-		08787586792DC7A1449B9FCA /* WelcomeStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FE43896635EEA233DED1BED /* WelcomeStep.swift */; };
 		093C4FBFA6966970464DAA38 /* ControlDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF5FA2EFEF52549745CC8AD2 /* ControlDesign.swift */; };
 		096B219A185B5B78116665D9 /* SharedProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 1D230F546363BE2F2340020E /* SharedProtocol */; };
 		09AD789C617C3D4FB36BC4D4 /* HostAudioCapturePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18BF2C8A57F76278CA4956F9 /* HostAudioCapturePipeline.swift */; };
-		0A61842FE8FFE1ADACA8F61A /* OnboardingFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58DD428BF0A9AF302C10173F /* OnboardingFlow.swift */; };
 		0A88A0E0C4079C63522F1C35 /* AppHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27AD87233B0B4FBB5F42476C /* AppHaptics.swift */; };
 		0C446DC3DC4F55D2D0218240 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 4B7E4BBF3D38643392CBED00 /* Localizable.xcstrings */; };
 		0CDA590A5A08728613171D2F /* HostFileTransferManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 575430ACBFB019A5FD8F14E1 /* HostFileTransferManager.swift */; };
@@ -85,7 +83,6 @@
 		2809814265854C510209C1BB /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 66DD0410C994210560E244B9 /* LICENSE */; };
 		28A02FD6CAB7B123A1CA0F18 /* StatusPill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51BBEA20583A662C7C4CF280 /* StatusPill.swift */; };
 		28C5AA790B47E1FA2EBA76A9 /* VampAppSearchField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F4BF83033069CC84C1977CF /* VampAppSearchField.swift */; };
-		293AA8F68D8FEBAEE066662E /* AppLockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D92BD154FC9AC9151035F4FC /* AppLockView.swift */; };
 		29D87A6082F40463FB2FB5A7 /* HostPerformanceMonitoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BA1FC6ADD94345B0F49170A /* HostPerformanceMonitoring.swift */; };
 		29EC732C3F75BF2CF2A7ED81 /* TailscaleDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B41C9C1DAFE5775895C103C5 /* TailscaleDetection.swift */; };
 		2BA6647B5433A27A983AFCF8 /* HostAgentCommandsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49B22D9B16C50E165F9C4BDF /* HostAgentCommandsView.swift */; };
@@ -120,8 +117,6 @@
 		3D1511DDFB0734F3983EF4D5 /* VampGlassActionButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = F17E675285829CF9F96D52DA /* VampGlassActionButton.swift */; };
 		3D54EB8F75DBA41CEAECE299 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 704857ED6C992414A3F7B6A5 /* PrivacyInfo.xcprivacy */; };
 		3DE68ADA9C904E199397A50B /* PRScreenHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B020F00E7B6E0A340E111F95 /* PRScreenHeader.swift */; };
-		3E732043664C705932B9DAF0 /* KeysScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 536A7413217037F6D3230FBE /* KeysScreen.swift */; };
-		3EDD09F8BAEF124955151D36 /* ScreensScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55525DF9D67AA41EF9F595FD /* ScreensScreen.swift */; };
 		3F34180A41516E58601AD5F0 /* HostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EACFBE879030547A2902BB54 /* HostApp.swift */; };
 		3F352AB23ED67B108647D5E0 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 765566B12ADC7B90721E6457 /* Localizable.xcstrings */; };
 		40FB5CEF9FB05D5DECFD3AF7 /* AppShadows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FA85553F6C8482CA6FF0E63 /* AppShadows.swift */; };
@@ -171,7 +166,6 @@
 		5D52984C8FA72FD5CA8D5D18 /* HostDiagnosticsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 394EB2D3C59E49104CE3D8AC /* HostDiagnosticsViewModel.swift */; };
 		5DEBEF26904962D2A2C8B858 /* ClientiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBBE5CB889E4B1399F822B0B /* ClientiOSApp.swift */; };
 		5E56243292A4ED5F76ED4EB4 /* ClientTerminalSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6195CD3ABE43E92B3E0C5B65 /* ClientTerminalSessionManager.swift */; };
-		5E844CFF64AD980AEC009460 /* AppLockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D92BD154FC9AC9151035F4FC /* AppLockView.swift */; };
 		5F0FF5CC433227A75C96F66A /* StatusPill.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECE3A700A102F1B9C84EE2DB /* StatusPill.swift */; };
 		5F1DCAB65A49213EAEB324DF /* LocalCursorOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5A823CA01B29CEDFA63925B /* LocalCursorOverlay.swift */; };
 		5F201E791FA20E8F824F02AB /* ControlAddMacView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC185DAC62F6519D4415BEC4 /* ControlAddMacView.swift */; };
@@ -242,7 +236,6 @@
 		83A5F41F2010155576845B78 /* EmptyStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 904A84BD016C647EE486ABCC /* EmptyStateView.swift */; };
 		83B5D7192558CA3E88C1DF34 /* SectionHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3013991D8FBDBA0C07FBAF /* SectionHeader.swift */; };
 		83F8FB157A7272AAEEEA0744 /* AppTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5787382BE4299B35F2C736 /* AppTypography.swift */; };
-		8487752F47EF9A915C337EF7 /* HostsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 368244682653E2A621A42F66 /* HostsScreen.swift */; };
 		84E718B295B83E86D4B1A04A /* HostWidgetBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCB6FD88ECA4A3C92D9623E3 /* HostWidgetBridge.swift */; };
 		84F7B17B8F84ADD6457A46CF /* HostWakeReadinessCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7033FA86737A2EC951EA729C /* HostWakeReadinessCard.swift */; };
 		84FAA2D08D03D97010407D62 /* AppStreamChromePill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E4244F396C9FDDC5F3BA6F3 /* AppStreamChromePill.swift */; };
@@ -283,7 +276,6 @@
 		96BBB7BD1B5BAFC8CD0C4545 /* ClientSessionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E9CA91A315DF3AC96123540 /* ClientSessionCoordinator.swift */; };
 		96E549EB481459B4345CEB68 /* AnnotationOverlayStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80BF35D135F5A0FE6179C409 /* AnnotationOverlayStore.swift */; };
 		971C9F6EB142D068A15E8F78 /* AppColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57CD0C93C03C960EF1F7718 /* AppColors.swift */; };
-		97522CEB3FC1851C0E6ADC7E /* DoneStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 734CB294CE07C61E73D344E3 /* DoneStep.swift */; };
 		977FED88785E845D84BA4AC8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6E08B8FF8B49370EB13A181B /* Assets.xcassets */; };
 		98004AE673B4DC47D18C544C /* Discovery in Frameworks */ = {isa = PBXBuildFile; productRef = A291CBF5809903F634913F02 /* Discovery */; };
 		98F61370670E884B5D0F23C6 /* SessionRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D59974F08B1BBAF47509BC7 /* SessionRecordingService.swift */; };
@@ -329,7 +321,6 @@
 		B6E689A9E82FDD11BFFFE02A /* HostAppLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70259DDE9965A730656047EE /* HostAppLinks.swift */; };
 		B7E95A8492210DC2B4BB8940 /* Diagnostics in Frameworks */ = {isa = PBXBuildFile; productRef = CCF405CCB9B89223A5353AFB /* Diagnostics */; };
 		B8A3CF32F954C548851BE6F7 /* SharedModels in Frameworks */ = {isa = PBXBuildFile; productRef = 3A9AE00E191B1D9D5D5D5373 /* SharedModels */; };
-		B8C6D6A92B3656510076A4C2 /* StreamStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ABE18B3CC6FB2FAC1488B65 /* StreamStep.swift */; };
 		B9235BCC85889CE89C025579 /* ControlLaunchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FB754ED8BB171185AEE5E4 /* ControlLaunchView.swift */; };
 		BA5E2B620012E3FCB3C0DC7C /* AppStreamViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 750A2EB4B607A70E07829F91 /* AppStreamViewModel.swift */; };
 		BAFD9C49370941C3CDFCC74C /* ClientFileTransferPreference.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B74E94F4DCCF47DDEEA4D50 /* ClientFileTransferPreference.swift */; };
@@ -441,7 +432,6 @@
 		F6FAA6CE787F8F5FB54458A7 /* VampTerminalApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C12D6881A99AE9F89FE8CAB /* VampTerminalApp.swift */; };
 		F7018D5F037E57F735D3666C /* VampTerminalHostShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1335A4C35C65703D5570416D /* VampTerminalHostShellView.swift */; };
 		F782C218E03DC734E20BC784 /* PrimaryButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914BD9E0F127FD4A5FEE836C /* PrimaryButton.swift */; };
-		F85D12B1F3F38E0E90155787 /* OnboardingViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C73F399C17CABC519E37C09 /* OnboardingViewModel.swift */; };
 		F8DBBB85EB46C0ED684DFA7B /* SectionHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3013991D8FBDBA0C07FBAF /* SectionHeader.swift */; };
 		F8DC69AB256E3C1E326354AC /* ClientTerminalSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6195CD3ABE43E92B3E0C5B65 /* ClientTerminalSessionManager.swift */; };
 		F8E399D24147ED431F95F6C8 /* HostWidgetShared in Frameworks */ = {isa = PBXBuildFile; productRef = B48B272CEB382142F75F7E41 /* HostWidgetShared */; };
@@ -512,20 +502,17 @@
 		27AD87233B0B4FBB5F42476C /* AppHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppHaptics.swift; sourceTree = "<group>"; };
 		29C501666FFC1EB1008320D4 /* ClientAudioRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientAudioRenderer.swift; sourceTree = "<group>"; };
 		2A82D3A6433092BB8C1A1F4E /* AppHostMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppHostMetrics.swift; sourceTree = "<group>"; };
-		2ABE18B3CC6FB2FAC1488B65 /* StreamStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamStep.swift; sourceTree = "<group>"; };
 		2CBF53984EB6450A24BBCBF9 /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
 		2D0102F6BD3322D82CB432C3 /* AppStreamSessionHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStreamSessionHelp.swift; sourceTree = "<group>"; };
 		316F78D16485139C521BB8A6 /* VampMiniHostApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VampMiniHostApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		31772BFA6A3D0D21B60BD5DB /* Display.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Display.swift; sourceTree = "<group>"; };
 		35FB754ED8BB171185AEE5E4 /* ControlLaunchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlLaunchView.swift; sourceTree = "<group>"; };
-		368244682653E2A621A42F66 /* HostsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostsScreen.swift; sourceTree = "<group>"; };
 		3691CCBBA5309A69DB0B03C3 /* HostSessionRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostSessionRegistry.swift; sourceTree = "<group>"; };
 		37809E7A41B68DC82F0AF6CF /* RemoteControlButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteControlButton.swift; sourceTree = "<group>"; };
 		38197EB6320CB02185422B62 /* ErrorBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorBanner.swift; sourceTree = "<group>"; };
 		394EB2D3C59E49104CE3D8AC /* HostDiagnosticsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostDiagnosticsViewModel.swift; sourceTree = "<group>"; };
 		3BDCE8B486C13D9DDB27F9B6 /* SessionScreenshotService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionScreenshotService.swift; sourceTree = "<group>"; };
 		3C249687D4D58CFE462D12D5 /* HostSessionFeatureControllers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostSessionFeatureControllers.swift; sourceTree = "<group>"; };
-		3C73F399C17CABC519E37C09 /* OnboardingViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingViewModel.swift; sourceTree = "<group>"; };
 		3D50F51A5242421995FA705F /* ClientReconnectCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientReconnectCoordinator.swift; sourceTree = "<group>"; };
 		492C299105C875B4650AA87F /* AppSpacing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSpacing.swift; sourceTree = "<group>"; };
 		49B22D9B16C50E165F9C4BDF /* HostAgentCommandsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAgentCommandsView.swift; sourceTree = "<group>"; };
@@ -537,15 +524,12 @@
 		51BBEA20583A662C7C4CF280 /* StatusPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusPill.swift; sourceTree = "<group>"; };
 		52279A7EE4E5024D9FDCEC5F /* VampStreamDistributionInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampStreamDistributionInfo.swift; sourceTree = "<group>"; };
 		5305B98CFE48ACA3D8F4C2E6 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabView.swift; sourceTree = "<group>"; };
-		536A7413217037F6D3230FBE /* KeysScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeysScreen.swift; sourceTree = "<group>"; };
 		548160CE183FAFF10DA7961B /* PRKeycap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRKeycap.swift; sourceTree = "<group>"; };
 		54EC09B44CB04FE65CB00AAE /* AppStreamGestureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStreamGestureView.swift; sourceTree = "<group>"; };
-		55525DF9D67AA41EF9F595FD /* ScreensScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreensScreen.swift; sourceTree = "<group>"; };
 		5570CC647E54909E4A3BF308 /* SessionNotesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionNotesStore.swift; sourceTree = "<group>"; };
 		56D877C544C06E5BCFE586AD /* CrashSafeStartupDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashSafeStartupDiagnostics.swift; sourceTree = "<group>"; };
 		575430ACBFB019A5FD8F14E1 /* HostFileTransferManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostFileTransferManager.swift; sourceTree = "<group>"; };
 		57A3FA32BF1A37DEC959223E /* ControlHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlHomeView.swift; sourceTree = "<group>"; };
-		58DD428BF0A9AF302C10173F /* OnboardingFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingFlow.swift; sourceTree = "<group>"; };
 		5A106C796F3FC53838151619 /* WakeOnLANService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeOnLANService.swift; sourceTree = "<group>"; };
 		5A43BF316F9B6CDEECCD1B3B /* BackgroundKeepaliveService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundKeepaliveService.swift; sourceTree = "<group>"; };
 		5B0A9417FFAE28AD070FCCB7 /* EmptyStateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmptyStateView.swift; sourceTree = "<group>"; };
@@ -572,7 +556,6 @@
 		7033FA86737A2EC951EA729C /* HostWakeReadinessCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostWakeReadinessCard.swift; sourceTree = "<group>"; };
 		704857ED6C992414A3F7B6A5 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		72D596B5C80994C74FE93D17 /* SessionStatsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStatsViewModel.swift; sourceTree = "<group>"; };
-		734CB294CE07C61E73D344E3 /* DoneStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoneStep.swift; sourceTree = "<group>"; };
 		7434E666D2505C9E95CBAFC0 /* AppTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTypography.swift; sourceTree = "<group>"; };
 		74B026D3C5B460762E41EB77 /* ControlMarkGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlMarkGeometry.swift; sourceTree = "<group>"; };
 		750A2EB4B607A70E07829F91 /* AppStreamViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStreamViewModel.swift; sourceTree = "<group>"; };
@@ -586,7 +569,6 @@
 		7E81C93B72E705A955ECE7D2 /* BeetCodeRemoteSessionViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeetCodeRemoteSessionViewModel.swift; sourceTree = "<group>"; };
 		7EED62E221C95DFF2938D8FE /* ThirdPartyLicenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ThirdPartyLicenses; path = Resources/VampSync/ThirdPartyLicenses; sourceTree = SOURCE_ROOT; };
 		7F768BD5C4ECA669FC0DE54D /* SectionHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionHeader.swift; sourceTree = "<group>"; };
-		7FE43896635EEA233DED1BED /* WelcomeStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeStep.swift; sourceTree = "<group>"; };
 		80BF35D135F5A0FE6179C409 /* AnnotationOverlayStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationOverlayStore.swift; sourceTree = "<group>"; };
 		8252824D3BE0BD75DC3BB254 /* HostProductMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostProductMode.swift; sourceTree = "<group>"; };
 		839D993F4AEC06F3810852F1 /* BluetoothInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothInputController.swift; sourceTree = "<group>"; };
@@ -644,7 +626,6 @@
 		D2C83AAF5E0F3A4103976FE4 /* StreamingUnlockStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingUnlockStore.swift; sourceTree = "<group>"; };
 		D2EFD19E84A93805739D3B99 /* VampTerminalGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampTerminalGuideView.swift; sourceTree = "<group>"; };
 		D929975866FA1FD894CD3734 /* HostWatchdog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostWatchdog.swift; sourceTree = "<group>"; };
-		D92BD154FC9AC9151035F4FC /* AppLockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockView.swift; sourceTree = "<group>"; };
 		DAF7B95E22912BBDF556A2B5 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		DB81EFB06F9752A988797EAC /* AppStreamInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStreamInputController.swift; sourceTree = "<group>"; };
 		DB9C569D06D73DCFB244C301 /* AppStreamAppShortlists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStreamAppShortlists.swift; sourceTree = "<group>"; };
@@ -819,13 +800,11 @@
 				98802A423139C1E6FE0D5BF4 /* Components */,
 				89FA5DE72F0EA2FCE3F9C289 /* DesignSystem */,
 				F3C3A6E1C778C55223840C9D /* Models */,
-				46290C0F403D83300A5C7D7C /* Onboarding */,
 				15C3FFC05076E5ED2E5DF68B /* Views */,
 				80BF35D135F5A0FE6179C409 /* AnnotationOverlayStore.swift */,
 				27AD87233B0B4FBB5F42476C /* AppHaptics.swift */,
 				2CBF53984EB6450A24BBCBF9 /* AppIntents.swift */,
 				D17F53E0DA55162CDAB386DF /* AppLockService.swift */,
-				D92BD154FC9AC9151035F4FC /* AppLockView.swift */,
 				63A0C63104D0709CCC5AD0B9 /* AppStreamBrowserView.swift */,
 				750A2EB4B607A70E07829F91 /* AppStreamViewModel.swift */,
 				12BCE9D8C3706DAA4BCCDF9E /* Assets.xcassets */,
@@ -888,10 +867,7 @@
 			isa = PBXGroup;
 			children = (
 				BE22891A7E5CB8F7DE60DB09 /* ConfigScreen.swift */,
-				368244682653E2A621A42F66 /* HostsScreen.swift */,
-				536A7413217037F6D3230FBE /* KeysScreen.swift */,
 				96AFBE13B97B084A0FC182F4 /* MirrorScreen.swift */,
-				55525DF9D67AA41EF9F595FD /* ScreensScreen.swift */,
 			);
 			path = Screens;
 			sourceTree = "<group>";
@@ -905,18 +881,6 @@
 				166AA694511193B7998C820B /* VampTerminalGlassDesign.swift */,
 			);
 			path = VampTerminal;
-			sourceTree = "<group>";
-		};
-		46290C0F403D83300A5C7D7C /* Onboarding */ = {
-			isa = PBXGroup;
-			children = (
-				734CB294CE07C61E73D344E3 /* DoneStep.swift */,
-				58DD428BF0A9AF302C10173F /* OnboardingFlow.swift */,
-				3C73F399C17CABC519E37C09 /* OnboardingViewModel.swift */,
-				2ABE18B3CC6FB2FAC1488B65 /* StreamStep.swift */,
-				7FE43896635EEA233DED1BED /* WelcomeStep.swift */,
-			);
-			path = Onboarding;
 			sourceTree = "<group>";
 		};
 		68E902F964DA3A5DB39511E2 /* Products */ = {
@@ -1524,7 +1488,6 @@
 				17EE8A25204EC229BADC832B /* AppHostMetrics.swift in Sources */,
 				D4EB2AF057E4C4F36DE9D752 /* AppIntents.swift in Sources */,
 				113A7B486E8D2C7B9451A3F1 /* AppLockService.swift in Sources */,
-				293AA8F68D8FEBAEE066662E /* AppLockView.swift in Sources */,
 				ED863315FF6F10F781F167B3 /* AppQuietSurface.swift in Sources */,
 				0DFF40484A7540EC3F724C1B /* AppRadius.swift in Sources */,
 				30881530CAF61FD31FA82390 /* AppShadows.swift in Sources */,
@@ -1572,20 +1535,15 @@
 				7BB1B20995C4C834EA02AA26 /* DeviceCard.swift in Sources */,
 				8B6001EC1414D44FB420C0D3 /* Display.swift in Sources */,
 				5450C02ABA33E0B412A8F64E /* DisplayLayoutViewModel.swift in Sources */,
-				97522CEB3FC1851C0E6ADC7E /* DoneStep.swift in Sources */,
 				83A5F41F2010155576845B78 /* EmptyStateView.swift in Sources */,
 				EE8BF5BFD2BA38E60A40EDBF /* ErrorBanner.swift in Sources */,
 				17051B3C482A8027B1080B37 /* GlassCard.swift in Sources */,
 				6F7C496520274203558481B4 /* Host.swift in Sources */,
 				EA46D422C2EB29FF8E995580 /* HostsListViewModel.swift in Sources */,
-				8487752F47EF9A915C337EF7 /* HostsScreen.swift in Sources */,
 				561DEF9F02FFACD925457E8E /* KeyboardOverlayView.swift in Sources */,
-				3E732043664C705932B9DAF0 /* KeysScreen.swift in Sources */,
 				DEB0C7A9E02482782A82A194 /* LiveActivityService.swift in Sources */,
 				5F1DCAB65A49213EAEB324DF /* LocalCursorOverlay.swift in Sources */,
 				6DFDBC0DA06A3964FCB00065 /* MirrorScreen.swift in Sources */,
-				0A61842FE8FFE1ADACA8F61A /* OnboardingFlow.swift in Sources */,
-				F85D12B1F3F38E0E90155787 /* OnboardingViewModel.swift in Sources */,
 				3579C241D2DE24D1A37C19C1 /* PRCard.swift in Sources */,
 				7CF306DD9F7CF4EDB390F218 /* PRKeycap.swift in Sources */,
 				B1A9C1D92D9EE417624F9340 /* PRRow.swift in Sources */,
@@ -1603,7 +1561,6 @@
 				ABD01A871F82E28D02BD075B /* RemoteInteractionViewModel.swift in Sources */,
 				FBD295D4A0A25B99769C961B /* RootTabView.swift in Sources */,
 				38DEAAED5FB8171C69EA05C7 /* ScreenAIToolsView.swift in Sources */,
-				3EDD09F8BAEF124955151D36 /* ScreensScreen.swift in Sources */,
 				5CCDB7C00DB9B5A47977446C /* SecondaryButton.swift in Sources */,
 				7D7098C8F1A63D989CFB168C /* SectionHeader.swift in Sources */,
 				BCEAA2AEEC275AF138D01242 /* Session.swift in Sources */,
@@ -1612,7 +1569,6 @@
 				F4A5E85F5D184380D38F295C /* SessionStatsViewModel.swift in Sources */,
 				5F0FF5CC433227A75C96F66A /* StatusPill.swift in Sources */,
 				0FEFB5D61919A9FF3FEAC8EC /* StreamDesign.swift in Sources */,
-				B8C6D6A92B3656510076A4C2 /* StreamStep.swift in Sources */,
 				1D3A6635B6150A7316BB6E8C /* StreamingPaywallView.swift in Sources */,
 				7086BD701BA1C29ABB814567 /* StreamingUnlockStore.swift in Sources */,
 				EA8C6FF5F2317F58C69441C1 /* TerminalModeView.swift in Sources */,
@@ -1628,7 +1584,6 @@
 				506CAE2243BD41057A658EE2 /* VoiceDictationService.swift in Sources */,
 				E9124E96D6A9E3559B720B98 /* WakeCoordinator.swift in Sources */,
 				95034EE1528BABEF1EAA36CB /* WakeOnLANService.swift in Sources */,
-				08787586792DC7A1449B9FCA /* WelcomeStep.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1778,7 +1733,6 @@
 				338266BEB74707B078C8E77D /* AppHostMetrics.swift in Sources */,
 				7D1843F298859E931C6C1DD5 /* AppIntents.swift in Sources */,
 				6BB648B2072F558DCFF1AE8F /* AppLockService.swift in Sources */,
-				5E844CFF64AD980AEC009460 /* AppLockView.swift in Sources */,
 				144B50187BF8E7B20FD27D6A /* AppQuietSurface.swift in Sources */,
 				13C5EE8065191B55F7C0CB87 /* AppRadius.swift in Sources */,
 				78F77FB31F5B666D646AAC9F /* AppShadows.swift in Sources */,
@@ -2023,7 +1977,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2038,7 +1992,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_MINI_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST";
 				VAMP_DISTRIBUTION_CHANNEL = website;
 			};
 			name = AppStore;
@@ -2064,7 +2018,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.terminalhost;
 				PRODUCT_NAME = "Vamp Terminal Host";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_TERMINAL_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_TERMINAL_HOST";
 			};
 			name = TestFlight;
 		};
@@ -2075,7 +2029,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2090,6 +2044,7 @@
 				OTHER_LDFLAGS = "$(inherited) -framework AppIntents";
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
+				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_SYNC_DISTRIBUTION_PROFILE)";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST VAMP_APP_STORE";
 				VAMP_DISTRIBUTION_CHANNEL = "app-store";
@@ -2103,7 +2058,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2118,7 +2073,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_MINI_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST";
 				VAMP_DISTRIBUTION_CHANNEL = website;
 			};
 			name = Release;
@@ -2130,7 +2085,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2145,6 +2100,7 @@
 				OTHER_LDFLAGS = "$(inherited) -framework AppIntents";
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
+				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_SYNC_DISTRIBUTION_PROFILE)";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST VAMP_APP_STORE";
 				VAMP_DISTRIBUTION_CHANNEL = "app-store";
@@ -2155,16 +2111,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 61;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				SDKROOT = iphoneos;
@@ -2217,7 +2173,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.terminalhost;
 				PRODUCT_NAME = "Vamp Terminal Host";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_TERMINAL_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_TERMINAL_HOST";
 			};
 			name = AppStore;
 		};
@@ -2225,16 +2181,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 61;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				SDKROOT = iphoneos;
@@ -2264,7 +2220,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.terminalhost;
 				PRODUCT_NAME = "Vamp Terminal Host";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_TERMINAL_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_TERMINAL_HOST";
 			};
 			name = Release;
 		};
@@ -2275,7 +2231,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2284,7 +2240,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				SDKROOT = iphoneos;
@@ -2396,7 +2352,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.terminalhost;
 				PRODUCT_NAME = "Vamp Terminal Host";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_TERMINAL_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_TERMINAL_HOST";
 			};
 			name = Debug;
 		};
@@ -2407,7 +2363,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2422,6 +2378,7 @@
 				OTHER_LDFLAGS = "$(inherited) -framework AppIntents";
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
+				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_SYNC_DISTRIBUTION_PROFILE)";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST VAMP_APP_STORE";
 				VAMP_DISTRIBUTION_CHANNEL = "app-store";
@@ -2432,16 +2389,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 61;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE)";
@@ -2515,7 +2472,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2530,7 +2487,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_MINI_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST";
 				VAMP_DISTRIBUTION_CHANNEL = website;
 			};
 			name = TestFlight;
@@ -2565,7 +2522,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2580,6 +2537,7 @@
 				OTHER_LDFLAGS = "$(inherited) -framework AppIntents";
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
+				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_SYNC_DISTRIBUTION_PROFILE)";
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST VAMP_APP_STORE";
 				VAMP_DISTRIBUTION_CHANNEL = "app-store";
@@ -2593,7 +2551,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2602,7 +2560,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)";
@@ -2621,7 +2579,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2636,7 +2594,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.host;
 				PRODUCT_NAME = "Vamp Sync";
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = VAMP_MINI_HOST;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VAMP_MINI_HOST";
 				VAMP_DISTRIBUTION_CHANNEL = website;
 			};
 			name = Debug;
@@ -2648,7 +2606,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2657,7 +2615,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)";
@@ -2676,7 +2634,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2685,7 +2643,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				SDKROOT = iphoneos;
@@ -2700,16 +2658,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 61;
+				CURRENT_PROJECT_VERSION = 63;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.0;
+				MARKETING_VERSION = 4.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				SDKROOT = iphoneos;

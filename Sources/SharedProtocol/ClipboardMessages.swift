@@ -16,6 +16,15 @@ public struct ClipboardSyncMessage: Codable, Sendable {
         self.text = String(text.prefix(Self.maxContentLength))
         self.source = source
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            sessionID: try container.decode(UUID.self, forKey: .sessionID),
+            text: try container.decode(String.self, forKey: .text),
+            source: try container.decode(String.self, forKey: .source)
+        )
+    }
 }
 
 /// Sent by the client to ask the host to push its current clipboard content.

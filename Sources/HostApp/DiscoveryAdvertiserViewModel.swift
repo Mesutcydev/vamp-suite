@@ -252,12 +252,15 @@ final class DiscoveryAdvertiserViewModel: ObservableObject {
             guard name.hasPrefix("en"), let addr = ptr.pointee.ifa_addr else { continue }
             guard addr.pointee.sa_family == UInt8(AF_LINK) else { continue }
 
-            let sdl = UnsafeRawPointer(addr).assumingMemoryBound(to: sockaddr_dl.self).pointee
-            guard sdl.sdl_alen == 6 else { continue }
+            let rawAddr = UnsafeRawPointer(addr)
+            let sdl = rawAddr.assumingMemoryBound(to: sockaddr_dl.self).pointee
+            guard sdl.sdl_alen == 6,
+                  let dataOffset = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) else { continue }
 
-            let offset = Int(sdl.sdl_nlen)
-            let macBytes: [UInt8] = withUnsafeBytes(of: sdl.sdl_data) { raw in
-                (0..<6).map { raw.load(fromByteOffset: offset + $0, as: UInt8.self) }
+            let macStart = dataOffset + Int(sdl.sdl_nlen)
+            guard macStart + 6 <= Int(sdl.sdl_len) else { continue }
+            let macBytes: [UInt8] = (0..<6).map {
+                rawAddr.load(fromByteOffset: macStart + $0, as: UInt8.self)
             }
             // Skip all-zero and multicast/locally-administered MACs
             guard macBytes.contains(where: { $0 != 0 }), macBytes[0] & 0x01 == 0 else { continue }

@@ -26,7 +26,13 @@ enum MacDistributionPolicy {
     // ponytail: checks the typed name and literal address only. A LAN-looking name
     // that resolves into the tailnet slips through; upgrade path is checking the resolved address.
     static func isTailnetDestination(_ host: String) -> Bool {
-        let name = host.lowercased()
+        var name = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name.hasPrefix("[") && name.hasSuffix("]") {
+            name = String(name.dropFirst().dropLast())
+        }
+        while name.hasSuffix(".") {
+            name.removeLast()
+        }
         if name.hasSuffix(".ts.net") || name.hasPrefix("fd7a:115c:a1e0") { return true }
         let octets = name.split(separator: ".").compactMap { Int($0) }
         guard octets.count == 4 else { return false }

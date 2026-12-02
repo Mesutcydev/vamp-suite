@@ -107,17 +107,6 @@ struct MacAssistantRemoteView: View {
             if !renderer.isReceiving {
                 streamStatus(session)
             }
-
-            if let error = input.lastError {
-                Text(error)
-                    .font(.callout)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(.red.opacity(0.84), in: Capsule())
-                    .padding(18)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            }
         }
         .background(Color.black)
         .modifier(MacSessionWidthReader(isCompact: $isCompactToolbar))
@@ -138,17 +127,29 @@ struct MacAssistantRemoteView: View {
             if showsStats { assistantLiveStats.padding(12).allowsHitTesting(false) }
         }
         .overlay(alignment: .bottom) {
-            if let sessionToast {
-                Label(
-                    sessionToast,
-                    systemImage: sessionToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(sessionToastIsError ? Color.red.opacity(0.86) : Color.black.opacity(0.72), in: Capsule())
-                    .padding(.bottom, 28)
+            VStack(spacing: 8) {
+                if let error = input.lastError {
+                    Text(error)
+                        .font(.callout)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(.red.opacity(0.84), in: Capsule())
+                }
+                if let sessionToast {
+                    Label(
+                        sessionToast,
+                        systemImage: sessionToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(sessionToastIsError ? Color.red.opacity(0.86) : Color.black.opacity(0.72), in: Capsule())
+                }
             }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 24)
+            .allowsHitTesting(false)
         }
         .task(id: "\(session.id)-\(selectedDisplayID ?? 0)") {
             input.updateClient(session.client)
@@ -350,11 +351,12 @@ struct MacAssistantRemoteView: View {
         window.setFrame(frame, display: true, animate: true)
     }
 
+    private static let screenshotContext = CIContext(options: [.useSoftwareRenderer: false])
+
     private func captureScreenshot() {
         guard let pixelBuffer = renderer.latestPixelBuffer else { return }
         let image = CIImage(cvPixelBuffer: pixelBuffer)
-        let context = CIContext(options: [.useSoftwareRenderer: false])
-        guard let cgImage = context.createCGImage(image, from: image.extent) else {
+        guard let cgImage = Self.screenshotContext.createCGImage(image, from: image.extent) else {
             showToast("Couldn't save screenshot", isError: true)
             return
         }
@@ -667,7 +669,7 @@ final class MacAssistantInputController: ObservableObject, MacRemoteInputHandlin
     }
 
     func pointerButton(_ button: MouseButton, action: ButtonAction, at point: CGPoint) {
-        guard isEnabled, let mapped = map(point, clamp: false) else { return }
+        guard isEnabled, let mapped = map(point, clamp: action == .up) else { return }
         flushMove()
         enqueue(.move(x: mapped.x, y: mapped.y))
         switch action {
@@ -693,8 +695,12 @@ final class MacAssistantInputController: ObservableObject, MacRemoteInputHandlin
             enqueue(.key(special, modifiers: modifiers))
             return
         }
-        let shortcutModifiers = event.modifierFlags.intersection([.command, .control, .option])
-        if shortcutModifiers.isEmpty, let characters = event.characters, !characters.isEmpty {
+        let commandOrControl = event.modifierFlags.intersection([.command, .control])
+        if event.keyCode == 49, !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            enqueue(.key("space", modifiers: modifiers))
+            return
+        }
+        if commandOrControl.isEmpty, let characters = event.characters, !characters.isEmpty {
             enqueue(.type(characters))
         } else if let raw = event.charactersIgnoringModifiers, !raw.isEmpty {
             enqueue(.key(raw.lowercased(), modifiers: modifiers))

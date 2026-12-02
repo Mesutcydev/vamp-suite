@@ -132,6 +132,15 @@ final class HostSessionJournal: @unchecked Sendable {
         queue.sync { flushLocked(sessionID) }
     }
 
+    /// Flushes all pending session journals to disk synchronously (graceful host quit).
+    func flushAll() {
+        queue.sync {
+            for sessionID in Array(pending.keys) {
+                flushLocked(sessionID)
+            }
+        }
+    }
+
     func remove(sessionID: UUID) {
         queue.sync {
             flushTimers[sessionID]?.cancel()

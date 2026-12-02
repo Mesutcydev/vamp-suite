@@ -17,10 +17,10 @@ while [[ $# -gt 0 ]]; do
     --distribution-profile) PROFILE="${2:?Missing profile name or UUID}"; shift 2 ;;
     --signing-identity) SIGNING_IDENTITY="${2:?Missing signing identity}"; shift 2 ;;
     --archive-path) ARCHIVE_PATH="${2:?Missing archive path}"; shift 2 ;;
-    *) echo "Usage: $0 [sync|stream|control|all] [--team TEAM_ID | --unsigned] [--distribution-profile NAME_OR_UUID] [--signing-identity IDENTITY] [--archive-path PATH]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [sync|stream|control|control-ios|all] [--team TEAM_ID | --unsigned] [--distribution-profile NAME_OR_UUID] [--signing-identity IDENTITY] [--archive-path PATH]" >&2; exit 2 ;;
   esac
 done
-[[ "$PRODUCT" == sync || "$PRODUCT" == stream || "$PRODUCT" == control || "$PRODUCT" == all ]] || exit 2
+[[ "$PRODUCT" == sync || "$PRODUCT" == stream || "$PRODUCT" == control || "$PRODUCT" == control-ios || "$PRODUCT" == all ]] || exit 2
 if [[ "$PRODUCT" == all && ( -n "$PROFILE" || -n "$ARCHIVE_PATH" ) ]]; then
   echo 'Choose one product when supplying a profile or archive path.' >&2; exit 2
 fi
@@ -34,6 +34,12 @@ else
     SIGNING=("DEVELOPMENT_TEAM=$TEAM" CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$SIGNING_IDENTITY")
     if [[ "$PRODUCT" == control ]]; then
       SIGNING+=("VAMP_CONTROL_DISTRIBUTION_PROFILE=$PROFILE")
+    elif [[ "$PRODUCT" == stream ]]; then
+      SIGNING+=("VAMP_STREAM_PROFILE_SPECIFIER=$PROFILE")
+    elif [[ "$PRODUCT" == sync ]]; then
+      SIGNING+=("VAMP_SYNC_DISTRIBUTION_PROFILE=$PROFILE")
+    elif [[ "$PRODUCT" == control-ios ]]; then
+      SIGNING+=("VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE=$PROFILE")
     else
       SIGNING+=("PROVISIONING_PROFILE_SPECIFIER=$PROFILE")
     fi
@@ -52,6 +58,9 @@ archive() {
   elif [[ "$product" == stream ]]; then
     spec=vampstream-project.yml; project=VampStream.xcodeproj; scheme=VampStreamAppStore
     configuration=AppStore; destination='generic/platform=iOS'; bundle='App Stream.app'
+  elif [[ "$product" == control-ios ]]; then
+    spec=project.yml; project=RemoteDesktopToolApps.xcodeproj; scheme=iOSRemoteAppStore
+    configuration=AppStore; destination='generic/platform=iOS'; bundle='Vamp Control iOS.app'
   else
     spec=macclient-appstore-project.yml; project=MacClient-AppStore.xcodeproj; scheme=MacClientAppStore
     configuration=Release; destination='generic/platform=macOS'; bundle='Vamp Control.app'
@@ -64,4 +73,4 @@ archive() {
   python3 scripts/verify-vamp-store-bundle.py "$product" \
     "$archive_path/Products/Applications/$bundle" ${VERIFY_PROFILE[@]+"${VERIFY_PROFILE[@]}"}
 }
-if [[ "$PRODUCT" == all ]]; then archive sync; archive stream; archive control; else archive "$PRODUCT"; fi
+if [[ "$PRODUCT" == all ]]; then archive sync; archive stream; archive control; archive control-ios; else archive "$PRODUCT"; fi

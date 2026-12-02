@@ -89,7 +89,6 @@ enum RemotePrimaryClickTranslation {
 enum RemoteKeyEquivalentPolicy {
     private static let commandOnly: Set<String> = [
         "q", "m", "h", ",",  // application menu
-        "r",                 // Session ▸ Refresh Hosts
         "0", "1", "2"        // View ▸ Fit Display / Fill Window / Actual Size
     ]
     private static let commandShift: Set<String> = [

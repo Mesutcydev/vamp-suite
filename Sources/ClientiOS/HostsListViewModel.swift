@@ -113,15 +113,23 @@ final class HostsListViewModel: ObservableObject {
         NotificationCenter.default.post(name: savedHostForgottenNotification, object: nil, userInfo: ["hostID": hostID])
     }
 
+    private var forgottenHostObserver: NSObjectProtocol?
+
     init(browser: any BonjourDiscoveryBrowsing) {
         self.browser = browser
         CrashSafeStartupDiagnostics.mark("hosts.init.begin")
-        NotificationCenter.default.addObserver(forName: Self.savedHostForgottenNotification, object: nil, queue: .main) { [weak self] note in
+        forgottenHostObserver = NotificationCenter.default.addObserver(forName: Self.savedHostForgottenNotification, object: nil, queue: .main) { [weak self] note in
             guard let hostID = note.userInfo?["hostID"] as? UUID else { return }
             MainActor.assumeIsolated { self?.removeSavedHost(hostID) }
         }
         loadSavedHosts()
         CrashSafeStartupDiagnostics.mark("hosts.init.end", details: "saved=\(hosts.count)")
+    }
+
+    deinit {
+        if let forgottenHostObserver {
+            NotificationCenter.default.removeObserver(forgottenHostObserver)
+        }
     }
 
     func start() async {
@@ -519,7 +527,11 @@ final class HostsListViewModel: ObservableObject {
             description.contains("not allowed") ||
             description.contains("no auth") ||
             nsError.code == 1 {
-            return "Allow Local Network in Settings → Privacy → Local Network so Vamp Terminal can find your Mac."
+            #if os(macOS)
+            return "Allow Local Network in System Settings → Privacy & Security → Local Network so Vamp Control can find your Mac."
+            #else
+            return "Allow Local Network in Settings → Privacy & Security → Local Network so Vamp Control can find your Mac."
+            #endif
         }
         if description.contains("offline") || description.contains("not reachable") {
             return "Wi-Fi appears offline. Connect to the same Wi-Fi as your Mac and try again."

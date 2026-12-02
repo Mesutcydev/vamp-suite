@@ -283,11 +283,22 @@ struct AppStreamGestureView: UIViewRepresentable {
             )
         }
 
+        private var lastMomentumTimestamp: CFTimeInterval = 0
+
+        private final class WeakDisplayLinkTarget: NSObject {
+            weak var owner: Coordinator?
+            init(_ owner: Coordinator) { self.owner = owner }
+            @objc func step(_ link: CADisplayLink) {
+                owner?.momentumTick(link)
+            }
+        }
+
         private func startMomentum() {
             let speed = hypot(scrollVelocity.width, scrollVelocity.height)
             guard speed > 1.5 else { return }
             momentumLink?.invalidate()
-            let link = CADisplayLink(target: self, selector: #selector(momentumTick))
+            lastMomentumTimestamp = 0
+            let link = CADisplayLink(target: WeakDisplayLinkTarget(self), selector: #selector(WeakDisplayLinkTarget.step(_:)))
             link.add(to: .main, forMode: .common)
             momentumLink = link
         }
@@ -295,13 +306,23 @@ struct AppStreamGestureView: UIViewRepresentable {
         private func cancelMomentum() {
             momentumLink?.invalidate()
             momentumLink = nil
+            lastMomentumTimestamp = 0
             scrollVelocity = .zero
         }
 
-        @objc private func momentumTick() {
+        private func momentumTick(_ link: CADisplayLink) {
             guard !parent.allowsViewportAdjustment else { cancelMomentum(); return }
-            parent.onScroll(Double(scrollVelocity.width), Double(scrollVelocity.height))
-            scrollVelocity = CGSize(width: scrollVelocity.width * 0.92, height: scrollVelocity.height * 0.92)
+            let dt: Double
+            if lastMomentumTimestamp > 0 {
+                dt = min(max(link.timestamp - lastMomentumTimestamp, 1.0 / 240.0), 1.0 / 20.0)
+            } else {
+                dt = 1.0 / 60.0
+            }
+            lastMomentumTimestamp = link.timestamp
+            let frameScale = dt * 60.0
+            parent.onScroll(Double(scrollVelocity.width) * frameScale, Double(scrollVelocity.height) * frameScale)
+            let decay = CGFloat(pow(0.92, frameScale))
+            scrollVelocity = CGSize(width: scrollVelocity.width * decay, height: scrollVelocity.height * decay)
             if hypot(scrollVelocity.width, scrollVelocity.height) < 0.4 {
                 cancelMomentum()
             }

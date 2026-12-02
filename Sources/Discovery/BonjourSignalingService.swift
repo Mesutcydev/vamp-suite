@@ -58,6 +58,9 @@ public final class BonjourSignalingService: @unchecked Sendable {
     private var parkedConnectionAskedForKey = false
     /// How long a parked connection may stay silent. Internal so tests need not wait it out.
     var parkedConnectionTimeout: TimeInterval = 10
+    /// Hard upper bound for a parked connection even after it requests the host key bundle,
+    /// preventing an unauthenticated peer from squatting the parked slot forever.
+    var parkedConnectionKeyExchangeTimeout: TimeInterval = 90
 
     // Client-side
     private var clientConnection: NWConnection?
@@ -147,6 +150,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
         listener?.cancel()
         tlsListener?.cancel()
         serverConnection?.cancel()
+        pendingServerConnection?.cancel()
         clientConnection?.cancel()
         messageContinuation?.finish()
     }
@@ -481,12 +485,12 @@ public final class BonjourSignalingService: @unchecked Sendable {
 
             guard payloadLen > 0, payloadLen <= self.maxSignalingMessageBytes else {
                 self.logger.error("Invalid signaling message length: \(payloadLen)")
-                self.readLengthPrefixedMessage(on: conn, remoteIP: remoteIP)
+                conn.cancel()
                 return
             }
 
             // Read payload
-            conn.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { [weak self] payload, _, _, error in
+            conn.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { [weak self] payload, _, isComplete, error in
                 guard let self else { return }
                 if let payload {
                     do {
@@ -517,19 +521,27 @@ public final class BonjourSignalingService: @unchecked Sendable {
                             // not be permanently blocked by the sockets its own earlier
                             // failed attempts consumed — but a merely *self-signed* peer must
                             // not be able to erase its flood budget (see noteTrustedPeer).
-                            if let remoteIP, self.isTrustedPeer(normalizedMessage.envelope.sender.publicKeyFingerprint) {
+                            let senderFingerprint = normalizedMessage.envelope.sender.publicKeyFingerprint
+                            let senderIsTrusted = self.isTrustedPeer(senderFingerprint)
+                            if let remoteIP, senderIsTrusted {
                                 self.rateLimiter.reset(ip: remoteIP)
                             }
                             // A key request only asks for public keys, so it must not take over the live
-                            // connection. Anything else, once verified, does.
+                            // connection. Anything else, once verified, does — EXCEPT an untrusted parked
+                            // peer must never evict a protected live session with mid-session control
+                            // frames (.iceCandidate, .answer, .disconnect, .error).
                             if case .hostKeyRequest(let request) = normalizedMessage.envelope.event {
                                 // Answered here, never queued for the coordinator.
                                 self.answerHostKeyRequest(request, envelope: normalizedMessage.envelope, on: conn)
+                            } else if !self.canPromoteIfParked(conn, event: normalizedMessage.envelope.event, senderIsTrusted: senderIsTrusted) {
+                                self.logger.warning("Rejected unauthenticated parked connection attempt to evict protected signaling session")
+                                conn.cancel()
+                                return
                             } else {
                                 self.promoteParkedConnection(conn)
                                 self.lock.lock()
                                 if self.serverConnection === conn {
-                                    self.liveConnectionSenderFingerprint = normalizedMessage.envelope.sender.publicKeyFingerprint
+                                    self.liveConnectionSenderFingerprint = senderFingerprint
                                 }
                                 if let continuation = self.messageContinuation {
                                     self.lock.unlock()
@@ -549,13 +561,15 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 }
                 if let error {
                     self.logger.warning("Signaling payload receive error: \(error.localizedDescription)")
-                    // A transient framing/receive error on a still-live connection must NOT silently
-                    // abandon the stream (offers/answers/ICE would stop arriving). Keep reading while
-                    // the connection is viable; if it's actually down, stop and let the state handler
-                    // drive reconnection (avoids a tight error loop on a cancelled/failed connection).
                     if conn.state == .ready {
                         self.readLengthPrefixedMessage(on: conn, remoteIP: remoteIP)
+                    } else {
+                        conn.cancel()
                     }
+                    return
+                }
+                if payload == nil && isComplete {
+                    conn.cancel()
                     return
                 }
                 self.readLengthPrefixedMessage(on: conn, remoteIP: remoteIP)
@@ -629,6 +643,19 @@ public final class BonjourSignalingService: @unchecked Sendable {
         previous?.cancel()
     }
 
+    private func canPromoteIfParked(_ conn: NWConnection, event: SignalingEvent, senderIsTrusted: Bool) -> Bool {
+        let isParkedAndProtected = lock.withLock {
+            pendingServerConnection === conn && isLiveConnectionProtected
+        }
+        guard isParkedAndProtected, !senderIsTrusted else { return true }
+        switch event {
+        case .offer, .hostBusy:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func dropParkedConnectionIfStillUnproven(_ conn: NWConnection) {
         lock.lock()
         guard pendingServerConnection === conn, !parkedConnectionAskedForKey else {
@@ -636,6 +663,18 @@ public final class BonjourSignalingService: @unchecked Sendable {
             return
         }
         pendingServerConnection = nil
+        lock.unlock()
+        conn.cancel()
+    }
+
+    private func dropParkedConnectionAfterHardCeiling(_ conn: NWConnection) {
+        lock.lock()
+        guard pendingServerConnection === conn else {
+            lock.unlock()
+            return
+        }
+        pendingServerConnection = nil
+        parkedConnectionAskedForKey = false
         lock.unlock()
         conn.cancel()
     }
@@ -661,7 +700,17 @@ public final class BonjourSignalingService: @unchecked Sendable {
             logger.warning("Could not answer a host key request")
             return
         }
-        lock.withLock { if pendingServerConnection === conn { parkedConnectionAskedForKey = true } }
+        let hardTimeout: TimeInterval? = lock.withLock {
+            guard pendingServerConnection === conn else { return nil }
+            let wasAlreadyExtended = parkedConnectionAskedForKey
+            parkedConnectionAskedForKey = true
+            return wasAlreadyExtended ? nil : parkedConnectionKeyExchangeTimeout
+        }
+        if let hardTimeout {
+            DispatchQueue.global().asyncAfter(deadline: .now() + hardTimeout) { [weak self] in
+                self?.dropParkedConnectionAfterHardCeiling(conn)
+            }
+        }
         conn.send(content: Self.lengthPrefixed(data), completion: .contentProcessed { _ in })
     }
 

@@ -707,7 +707,12 @@ extension DataChannelEnvelope {
         guard let token = Self.tokenFromHex(sessionTokenHex) else { return nil }
         let key = SymmetricKey(data: token)
         var nonce = [UInt8](repeating: 0, count: 12)
-        _ = SecRandomCopyBytes(kSecRandomDefault, nonce.count, &nonce)
+        if SecRandomCopyBytes(kSecRandomDefault, nonce.count, &nonce) != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            for index in nonce.indices {
+                nonce[index] = UInt8.random(in: 0...255, using: &rng)
+            }
+        }
         let nonceData = Data(nonce)
 
         var envelope = self
@@ -755,7 +760,9 @@ extension DataChannelEnvelope {
 
     private static func tokenFromHex(_ hex: String) -> Data? {
         let normalized = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty, normalized.count.isMultiple(of: 2) else {
+        guard !normalized.isEmpty,
+              normalized.count.isMultiple(of: 2),
+              normalized.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             return nil
         }
 
@@ -779,8 +786,8 @@ extension DataChannelEnvelope {
     private static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
         guard lhs.count == rhs.count else { return false }
         var diff: UInt8 = 0
-        for i in lhs.indices {
-            diff |= lhs[i] ^ rhs[i]
+        for (a, b) in zip(lhs, rhs) {
+            diff |= a ^ b
         }
         return diff == 0
     }

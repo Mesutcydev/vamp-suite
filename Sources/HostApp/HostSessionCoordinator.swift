@@ -1004,13 +1004,29 @@ final class HostSessionCoordinator: ObservableObject {
             // stays alive for the next incoming offer.)
             signalingService.dropCurrentConnection()
             inputCommandRouter.stopListening()
+            streamingCoordinator.stopCoordinating()
+            connectionObserverTask?.cancel()
+            connectionObserverTask = nil
+            dataChannelObserverTask?.cancel()
+            dataChannelObserverTask = nil
+            displayLayoutObserverTask?.cancel()
+            displayLayoutObserverTask = nil
+            clientActivityObserverTask?.cancel()
+            clientActivityObserverTask = nil
+            livenessWatchdogTask?.cancel()
+            livenessWatchdogTask = nil
+            captureStateObserverTask?.cancel()
+            captureStateObserverTask = nil
             await webRTCSessionManager.closeSession()
+            webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: nil)
             activeSessionID = nil
             activeClientID = nil
             activeClientFingerprint = nil
             activeSessionIsTerminalOnly = false
             connectedClientName = nil
             activeClientUsesLegacyToken = false
+            advertisedClientCapabilities = nil
+            requestedDynamicRange = .sdr
             if !displacesLiveSession { phase = .awaitingClient }
         }
     }
@@ -1882,6 +1898,7 @@ final class HostSessionCoordinator: ObservableObject {
         targetSwitchTask?.cancel()
         await targetSwitchTask?.value
         targetSwitchTask = nil
+        waitingTargetSwitch = nil
         #endif
         // Keep host runtime active after disconnect/failure by tearing down
         // only the current session and returning to awaitingClient.
@@ -1895,6 +1912,8 @@ final class HostSessionCoordinator: ObservableObject {
         adaptiveStreamingTask?.cancel()
         adaptiveStreamingTask = nil
 
+        captureEngine.setAudioReceiver(nil)
+        await audioPipeline?.deactivate()
         await captureEngine.stopCapture()
         await encoderPipeline.stopEncoding()
         // Extra displays were only stopped on a full host stop, so they kept capturing
@@ -1917,6 +1936,8 @@ final class HostSessionCoordinator: ObservableObject {
         activeSessionIsTerminalOnly = false
         connectedClientName = nil
         activeClientUsesLegacyToken = false
+        advertisedClientCapabilities = nil
+        requestedDynamicRange = .sdr
         hasPublishedInitialSessionState = false
         hasSentInitialDataChannelState = false
         pendingDisplayLayoutChangeTask?.cancel()
@@ -2529,6 +2550,14 @@ final class HostSessionCoordinator: ObservableObject {
     func applyPerformanceProfileIfNeeded() async {
         guard let sessionID = activeSessionID else { return }
         guard phase == .streaming else { return }
+        #if os(macOS)
+        // Window streams use `String(windowID)` as `currentDisplayID`; never look up a CGWindowID
+        // in `displayLayoutProvider` (could miss or collide with a CGDirectDisplayID).
+        guard activeWindowTarget == nil else {
+            await publishHostStatusUpdate()
+            return
+        }
+        #endif
         guard let displayID = captureEngine.diagnostics.currentDisplayID else { return }
         let targetPreset = performanceStateController.profile.effectivePreset
 

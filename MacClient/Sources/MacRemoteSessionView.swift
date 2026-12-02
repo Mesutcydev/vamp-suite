@@ -63,6 +63,8 @@ struct MacRemoteSessionView: View {
     @FocusState private var unlockPasswordFieldFocused: Bool
     @State private var showScreenAI = false
     @State private var keyboardFocused = false
+    /// Prevents App Nap and idle display sleep while actively viewing a live Mac session.
+    @State private var sessionActivity: NSObjectProtocol?
     @State private var isCompactToolbar = true
     @State private var showsConnectionDetails = false
     @State private var showsKeyboardHelp = false
@@ -176,27 +178,28 @@ struct MacRemoteSessionView: View {
                 waitingForVideoOverlay
             }
 
-            VStack(spacing: 8) {
-                MacKeyboardFocusHint(readiness: inputReadiness, keyboardFocused: keyboardFocused)
+            if !showsAppBrowser && !reconnectCoordinator.isReconnecting && coordinator.phase != .error {
+                VStack(spacing: 8) {
+                    MacKeyboardFocusHint(readiness: inputReadiness, keyboardFocused: keyboardFocused)
 
-                if let warning = displayLayoutVM.mappingWarningMessage, !showsAppBrowser, appStream.streamedWindow == nil {
-                    Label(warning, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .macGlassSurface(in: Capsule())
+                    if let warning = displayLayoutVM.mappingWarningMessage, appStream.streamedWindow == nil {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .macGlassSurface(in: Capsule())
+                    }
+                    if let transfer = fileTransferManager.activeTransfer {
+                        fileTransferPanel(transfer)
+                    }
+                    if multiActive && appStream.streamedWindow == nil {
+                        MultiDisplayThumbnailStrip(multi: multiDisplay, onFocus: focusDisplay)
+                    }
                 }
-                if let transfer = fileTransferManager.activeTransfer {
-                    fileTransferPanel(transfer)
-                }
-                if multiActive {
-                    MultiDisplayThumbnailStrip(multi: multiDisplay, onFocus: focusDisplay)
-                }
-                multiDisplayToggle
+                .padding(.top, 10)
+                .padding(.horizontal, 12)
             }
-            .padding(.top, 10)
-            .padding(.horizontal, 12)
         }
         .background(Color.black)
         // Tell an app-streaming host the shape of the surface it is streaming
@@ -274,8 +277,10 @@ struct MacRemoteSessionView: View {
         .onChange(of: coordinator.isReconnectInProgress) { reconnecting in
             guard reconnecting else { return }
             // A fresh host attachment starts with its negotiated source. Do not
-            // keep a stale window coordinate map over a newly captured desktop.
+            // keep a stale window coordinate map or secondary decoders over a newly captured desktop.
             appStream.stop()
+            multiActive = false
+            multiDisplay.stopAll()
             browsingApps = false
             pendingDesktopID = nil
             desktopDisplays = []
@@ -297,11 +302,11 @@ struct MacRemoteSessionView: View {
             inputController.sessionID = sessionID
             if let sessionID {
                 recordReconnectState(sessionID: sessionID)
-                clipboardSync.activate(sessionID: sessionID, send: { [weak coordinator] envelope in
-                    coordinator?.sendClipboardEnvelope(envelope)
+                clipboardSync.activate(sessionID: sessionID, send: { [weak coord = coordinator] envelope in
+                    coord?.sendClipboardEnvelope(envelope)
                 })
-                terminalSession.activate(sessionID: sessionID, send: { [weak coordinator] envelope in
-                    coordinator?.sendClipboardEnvelope(envelope)
+                terminalSession.activate(sessionID: sessionID, send: { [weak coord = coordinator] envelope in
+                    try coord?.sendTerminalEnvelope(envelope)
                 })
             }
         }
@@ -375,9 +380,17 @@ struct MacRemoteSessionView: View {
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 if !isAppStreamingOnlyHost {
-                    ForEach(desktopDisplays.isEmpty ? displayLayoutVM.displays : desktopDisplays) { display in
+                    let availableDisplays = desktopDisplays.isEmpty ? displayLayoutVM.displays : desktopDisplays
+                    ForEach(availableDisplays) { display in
                         Button { requestDesktop(to: display.id) } label: {
                             Label(display.name, systemImage: "display")
+                        }
+                    }
+                    if availableDisplays.count > 1, !showsAppBrowser, appStream.streamedWindow == nil {
+                        Divider()
+                        Button(action: toggleMultiDisplay) {
+                            Label(multiActive ? "Show One Display" : "Show All Displays",
+                                  systemImage: multiActive ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle")
                         }
                     }
                     Divider()
@@ -593,6 +606,7 @@ struct MacRemoteSessionView: View {
               frameSize.width > 0,
               frameSize.height > 0,
               let window = NSApp.keyWindow,
+              !window.styleMask.contains(.fullScreen),
               let screen = window.screen ?? NSScreen.main else { return }
 
         let currentContent = window.contentRect(forFrameRect: window.frame)
@@ -631,6 +645,7 @@ struct MacRemoteSessionView: View {
               frameSize.width > 0,
               frameSize.height > 0,
               let window = target ?? NSApp.keyWindow,
+              !window.styleMask.contains(.fullScreen),
               let screen = window.screen ?? NSScreen.main else { return }
 
         let scale = screen.backingScaleFactor
@@ -820,6 +835,12 @@ struct MacRemoteSessionView: View {
     }
 
     private func startSession() {
+        if sessionActivity == nil {
+            sessionActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleDisplaySleepDisabled, .userInitiatedAllowingIdleSystemSleep],
+                reason: "Active Vamp Control remote desktop session"
+            )
+        }
         startAppStreamingIfNeeded()
         inputController.sessionID = coordinator.activeSessionID
         inputController.isEnabled = inputReadiness.canSendInput
@@ -859,11 +880,14 @@ struct MacRemoteSessionView: View {
                 coordinator?.sendClipboardEnvelope(envelope)
             })
             terminalSession.activate(sessionID: sessionID, send: { [weak coordinator] envelope in
-                coordinator?.sendClipboardEnvelope(envelope)
+                try coordinator?.sendTerminalEnvelope(envelope)
             })
         }
         coordinator.onClipboardSync = { [weak clipboardSync] message in
             clipboardSync?.receive(message)
+        }
+        coordinator.onTerminalReady = { [weak terminalSession] message in
+            terminalSession?.receiveReady(message)
         }
         coordinator.onTerminalOutput = { [weak terminalSession] message in
             terminalSession?.receiveOutput(message)
@@ -907,7 +931,8 @@ struct MacRemoteSessionView: View {
     // MARK: - Remote unlock
 
     private var hostLockedOverlay: some View {
-        ZStack {
+        let canUnlock = MacDistributionPolicy.allowsRemoteChanges && coordinator.canOfferRemoteUnlock
+        return ZStack {
             Color.black.opacity(0.78).ignoresSafeArea()
             VStack(spacing: 16) {
                 Image(systemName: "lock.fill")
@@ -916,14 +941,16 @@ struct MacRemoteSessionView: View {
                 Text("Mac is locked")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(.white)
-                Text(MacDistributionPolicy.allowsRemoteChanges
+                Text(canUnlock
                      ? "Enter your Mac login password to unlock it remotely."
-                     : "Unlock this Mac in person. Remote unlock is not available in the App Store edition.")
+                     : (MacDistributionPolicy.allowsRemoteChanges
+                        ? "Unlock this Mac in person. Remote unlock is turned off on this Mac."
+                        : "Unlock this Mac in person. Remote unlock is not available in the App Store edition."))
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.8))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 300)
-                if MacDistributionPolicy.allowsRemoteChanges {
+                if canUnlock {
                     SecureField("Password", text: $unlockPasswordText)
                         .focused($unlockPasswordFieldFocused)
                         .textFieldStyle(.plain)
@@ -966,7 +993,7 @@ struct MacRemoteSessionView: View {
             .padding(36)
         }
         .onAppear {
-            focusUnlockPasswordField()
+            if canUnlock { focusUnlockPasswordField() }
         }
         .onChange(of: coordinator.hostLockState) { newState in
             if newState == .unlockedActiveSession {
@@ -974,14 +1001,17 @@ struct MacRemoteSessionView: View {
                 isUnlockSubmitting = false
                 unlockDidNotTake = false
                 unlockPasswordFieldFocused = false
-            } else if newState == .lockedOrLoginWindow {
+            } else if newState == .lockedOrLoginWindow, canUnlock {
                 focusUnlockPasswordField()
             }
         }
     }
 
     private func submitUnlock() {
-        guard MacDistributionPolicy.allowsRemoteChanges, !unlockPasswordText.isEmpty, !isUnlockSubmitting else { return }
+        guard MacDistributionPolicy.allowsRemoteChanges,
+              coordinator.canOfferRemoteUnlock,
+              !unlockPasswordText.isEmpty,
+              !isUnlockSubmitting else { return }
         isUnlockSubmitting = true
         unlockDidNotTake = false
         let password = unlockPasswordText
@@ -1004,6 +1034,10 @@ struct MacRemoteSessionView: View {
     }
 
     private func stopSession() {
+        if let sessionActivity {
+            ProcessInfo.processInfo.endActivity(sessionActivity)
+            self.sessionActivity = nil
+        }
         rendererVM.stopReceiving()
         rendererVM.onNeedsKeyframe = nil
         statsVM.stop()
@@ -1012,6 +1046,7 @@ struct MacRemoteSessionView: View {
         clipboardSync.deactivate()
         coordinator.onClipboardSync = nil
         terminalSession.deactivate()
+        coordinator.onTerminalReady = nil
         coordinator.onTerminalOutput = nil
         coordinator.onTerminalClose = nil
         isTerminalPresented = false

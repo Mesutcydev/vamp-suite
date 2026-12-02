@@ -16,6 +16,7 @@ struct AppStreamKeyboardOverlayView: View {
     }
 
     var mode: Mode = .standard
+    var isInputEnabled: Bool = true
     let onText: (String) -> Void
     let onKey: (UInt16, KeyboardModifierFlags) -> Void
     let onDismiss: () -> Void
@@ -27,6 +28,7 @@ struct AppStreamKeyboardOverlayView: View {
     @ViewBuilder var body: some View {
         if mode == .terminal {
             TerminalAppStreamKeyboardDeck(
+                isInputEnabled: isInputEnabled,
                 onText: onText,
                 onKey: onKey,
                 onDismiss: onDismiss)
@@ -39,11 +41,14 @@ struct AppStreamKeyboardOverlayView: View {
     /// screen rather than push itself off it. The composer and header keep a stable identity —
     /// they must not be torn down and rebuilt, or the field would lose first responder and the
     /// keyboard would drop out mid-sentence — while the optional rows below them degrade through
-    /// `ViewThatFits`: everything, then just the rows people actually type with, then the keys.
+    /// `ViewThatFits`: everything, then just the rows people actually type with, then the keys,
+    /// then empty in tight landscape.
     private var standardDeck: some View {
         VStack(spacing: AppSpacing.xs) {
             header
             composer
+                .disabled(!isInputEnabled)
+                .opacity(isInputEnabled ? 1 : 0.55)
 
             ViewThatFits(in: .vertical) {
                 VStack(spacing: AppSpacing.xs) {
@@ -63,7 +68,10 @@ struct AppStreamKeyboardOverlayView: View {
                     keyRow
                 }
                 keyRow
+                EmptyView()
             }
+            .disabled(!isInputEnabled)
+            .opacity(isInputEnabled ? 1 : 0.55)
         }
         .padding(.horizontal, AppSpacing.xs)
         .padding(.top, AppSpacing.xs)
@@ -393,6 +401,7 @@ struct AppStreamKeyboardOverlayView: View {
 /// two-step wire operation (type, then Return), while auxiliary keys remain discrete Mac key
 /// presses so shells, TUIs, editors, and multiplexers receive their native control sequences.
 private struct TerminalAppStreamKeyboardDeck: View {
+    var isInputEnabled: Bool = true
     let onText: (String) -> Void
     let onKey: (UInt16, KeyboardModifierFlags) -> Void
     let onDismiss: () -> Void
@@ -447,6 +456,8 @@ private struct TerminalAppStreamKeyboardDeck: View {
                 }
                 .padding(.horizontal, 1)
             }
+            .disabled(!isInputEnabled)
+            .opacity(isInputEnabled ? 1 : 0.55)
 
             HStack(spacing: AppSpacing.xxs) {
                 Button(action: pasteIntoCommand) {
@@ -497,6 +508,8 @@ private struct TerminalAppStreamKeyboardDeck: View {
                 .disabled(command.isEmpty)
                 .accessibilityLabel("Run command")
             }
+            .disabled(!isInputEnabled)
+            .opacity(isInputEnabled ? 1 : 0.55)
         }
         .padding(.horizontal, AppSpacing.xs)
         .padding(.vertical, AppSpacing.xs)

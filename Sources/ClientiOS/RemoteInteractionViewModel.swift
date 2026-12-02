@@ -323,7 +323,7 @@ final class RemoteInteractionViewModel: ObservableObject {
     // MARK: - Drag Lock
 
     func toggleDragLock(at viewPoint: DesktopPoint) {
-        guard let interpreter else { return }
+        guard gestureAllowed(), let interpreter else { return }
         if isDragLocked {
             if let cmd = interpreter.dragLockEnd(at: viewPoint) {
                 sendDiscrete(cmd)

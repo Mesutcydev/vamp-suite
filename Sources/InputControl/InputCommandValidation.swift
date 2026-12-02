@@ -114,7 +114,8 @@ public enum InputCommandValidation {
                 return .invalidContent("Button coordinates out of range")
             }
         case .scroll(let scroll):
-            if abs(scroll.deltaX) > maxScrollDelta || abs(scroll.deltaY) > maxScrollDelta {
+            if !scroll.deltaX.isFinite || !scroll.deltaY.isFinite
+                || abs(scroll.deltaX) > maxScrollDelta || abs(scroll.deltaY) > maxScrollDelta {
                 return .invalidContent("Scroll delta out of range")
             }
         case .text(let text):

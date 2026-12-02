@@ -20,14 +20,61 @@ private enum VampMiniHostStorage {
     static var trustedPeerDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let directory = base
-            .appendingPathComponent("RemoteDesktopTool", isDirectory: true)
-        #if VAMP_APP_STORE
-        return directory
-        #else
-        return directory.appendingPathComponent("Vamp Mini Host", isDirectory: true)
+        let directory = base.appendingPathComponent("RemoteDesktopTool", isDirectory: true)
+        #if !VAMP_APP_STORE
+        migrateMiniHostPeersIfNeeded(into: directory)
         #endif
+        return directory
     }
+
+    #if !VAMP_APP_STORE
+    /// Merges any peers saved in the earlier `Vamp Mini Host/trusted_peers.json` folder into
+    /// the shared `RemoteDesktopTool/trusted_peers.json` file (preserving all revocations) so
+    /// upgrading from either Vamp Host or earlier Vamp Sync never loses pairings or un-revokes peers.
+    private static func migrateMiniHostPeersIfNeeded(into sharedDirectory: URL) {
+        let fm = FileManager.default
+        let legacyMiniDir = sharedDirectory.appendingPathComponent("Vamp Mini Host", isDirectory: true)
+        let legacyMiniFile = legacyMiniDir.appendingPathComponent("trusted_peers.json")
+        guard fm.fileExists(atPath: legacyMiniFile.path) else { return }
+
+        let targetFile = sharedDirectory.appendingPathComponent("trusted_peers.json")
+        try? fm.createDirectory(at: sharedDirectory, withIntermediateDirectories: true)
+
+        if !fm.fileExists(atPath: targetFile.path) {
+            try? fm.copyItem(at: legacyMiniFile, to: targetFile)
+            return
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        guard let existingData = try? Data(contentsOf: targetFile),
+              let miniData = try? Data(contentsOf: legacyMiniFile),
+              var merged = try? decoder.decode([TrustedPeer].self, from: existingData),
+              let miniPeers = try? decoder.decode([TrustedPeer].self, from: miniData) else {
+            return
+        }
+
+        var changed = false
+        for miniPeer in miniPeers {
+            if let idx = merged.firstIndex(where: { $0.fingerprint == miniPeer.fingerprint || $0.id == miniPeer.id }) {
+                if miniPeer.isRevoked && !merged[idx].isRevoked {
+                    merged[idx].isRevoked = true
+                    changed = true
+                }
+            } else {
+                merged.append(miniPeer)
+                changed = true
+            }
+        }
+        if changed, let encoded = try? encoder.encode(merged) {
+            try? encoded.write(to: targetFile, options: .atomic)
+        }
+    }
+    #endif
 }
 
 @main
@@ -63,16 +110,16 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     private weak var statusDotView: VampSyncMenuBarStatusDotView?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if !VAMP_APP_STORE
         HostWatchdogInstaller.removeLegacyAgent()
+        #endif
         NSApp.setActivationPolicy(.accessory)
         updater.start()
         startRuntimeWhenReady(attempt: 0)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        Task { @MainActor in
-            await HostAppEnvironment.shared?.stopRuntime()
-        }
+        HostAppEnvironment.shared?.prepareForTerminationSync()
     }
 
     private func startRuntimeWhenReady(attempt: Int) {
@@ -147,6 +194,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         trustPromptObserver = environment.$pendingTrustPrompt
             .receive(on: RunLoop.main)
             .sink { [weak self] prompt in
+                self?.popover?.behavior = prompt == nil ? .transient : .semitransient
                 self?.updateStatusItem()
                 guard prompt != nil else { return }
                 DispatchQueue.main.async { [weak self] in
@@ -214,7 +262,11 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         } else {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             makePopoverWindowTransparent()
-            NSApp.activate(ignoringOtherApps: true)
+            if #available(macOS 14.0, *) {
+                NSApp.activate()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+            }
         }
     }
 
@@ -342,7 +394,11 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         if popover?.isShown != true {
             togglePopover(relativeTo: button)
         }
-        NSApp.activate(ignoringOtherApps: true)
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     @objc private func toggleRuntime() {
@@ -834,11 +890,16 @@ private struct VampSyncCompanionPopover: View {
     @AppStorage("vampSyncAppearance") private var appearance = VampSyncAppearance.system
     @AppStorage("host.remoteUnlock.enabled") private var remoteUnlockEnabled = false
 
-    /// The panel is as tall as what it is showing, between two bounds.
+    /// The panel is as tall as what it is showing, clamped to the current display's visible height.
     private var scrollHeight: CGFloat {
-        min(
+        let screenCap = max(
+            VampSyncCompanionDesign.minScrollHeight,
+            (NSScreen.main?.visibleFrame.height ?? 800) - 200
+        )
+        let maxHeight = min(VampSyncCompanionDesign.maxScrollHeight, screenCap)
+        return min(
             max(contentHeight, VampSyncCompanionDesign.minScrollHeight),
-            VampSyncCompanionDesign.maxScrollHeight
+            maxHeight
         )
     }
 
@@ -857,83 +918,96 @@ private struct VampSyncCompanionPopover: View {
                 onClose: onClose
             )
 
-            ScrollView {
-                // Not lazy: this is a small set of cards, and a LazyVStack only
-                // reports the height of what it has already realised — which is
-                // exactly the measurement this panel sizes itself from.
-                VStack(alignment: .leading, spacing: 12) {
-                    if let prompt = environment.pendingTrustPrompt {
-                        VampSyncCompanionApprovalCard(
-                            prompt: prompt,
-                            onReject: {
-                                guard environment.pendingTrustPrompt?.id == prompt.id else { return }
-                                environment.resolveTrustPrompt(approved: false)
-                            },
-                            onApprove: {
-                                guard environment.pendingTrustPrompt?.id == prompt.id else { return }
-                                _ = environment.resolveTrustPrompt(approved: true, matchingFingerprint: prompt.fingerprint)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    // Not lazy: this is a small set of cards, and a LazyVStack only
+                    // reports the height of what it has already realised — which is
+                    // exactly the measurement this panel sizes itself from.
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let prompt = environment.pendingTrustPrompt {
+                            VampSyncCompanionApprovalCard(
+                                prompt: prompt,
+                                onReject: {
+                                    guard environment.pendingTrustPrompt?.id == prompt.id else { return }
+                                    environment.resolveTrustPrompt(approved: false)
+                                },
+                                onApprove: {
+                                    guard environment.pendingTrustPrompt?.id == prompt.id else { return }
+                                    _ = environment.resolveTrustPrompt(approved: true, matchingFingerprint: prompt.fingerprint)
+                                }
+                            )
+                            .id(prompt.id)
+                        }
+
+                        // Ready is already stated in the header. Reserve a separate
+                        // card for an active stream, a transition, or needed action.
+                        if state != .ready {
+                            VampSyncCompanionStatusCard(
+                                state: state,
+                                framesPerSecond: activeFrameRate,
+                                linkName: tailscaleInfo == nil ? "Private LAN" : "Tailscale",
+                                usesLegacyToken: sessionCoordinator.activeClientUsesLegacyToken,
+                                onStart: start,
+                                onStop: stop,
+                                onRetry: restart
+                            )
+                        }
+
+                        if isRuntimeActive {
+                            VampSyncCompanionPairingCard(
+                                network: $pairingNetwork,
+                                tailscaleAvailable: tailscaleInfo != nil,
+                                pairingLink: pairingLink,
+                                pairingAddress: pairingAddress,
+                                fingerprint: environment.hostIdentity.publicKeyFingerprint,
+                                copiedValue: copiedValue,
+                                onCopy: copy
+                            )
+                        }
+
+                        #if VAMP_APP_STORE
+                        VampSyncWebsiteEditionCard()
+                        #endif
+
+                        VampSyncCompanionAccessCard(
+                            supportsRemoteUnlock: environment.runtimePolicy.supportsRemoteUnlock,
+                            supportsTerminalSessions: environment.runtimePolicy.supportsTerminalSessions,
+                            terminalModeEnabled: Binding(
+                                get: { environment.terminalModeEnabled },
+                                set: { environment.setTerminalModeEnabled($0) }
+                            ),
+                            statuses: permissionsViewModel.statuses,
+                            remoteUnlockEnabled: $remoteUnlockEnabled,
+                            isRefreshing: permissionsViewModel.isRefreshing,
+                            onRefresh: { Task { await refresh() } },
+                            onOpenSettings: { kind in
+                                Task { await permissionsViewModel.openSettings(for: kind) }
                             }
                         )
-                        .id(prompt.id)
-                    }
 
-                    // Ready is already stated in the header. Reserve a separate
-                    // card for an active stream, a transition, or needed action.
-                    if state != .ready {
-                        VampSyncCompanionStatusCard(
-                            state: state,
-                            framesPerSecond: activeFrameRate,
-                            linkName: tailscaleInfo == nil ? "Private LAN" : "Tailscale",
-                            usesLegacyToken: sessionCoordinator.activeClientUsesLegacyToken,
-                            onStart: start,
-                            onStop: stop,
-                            onRetry: restart
+                        VampSyncCompanionDevicesCard(
+                            trustedPeers: trustedPeers,
+                            revokedPeers: revokedPeers,
+                            isRefreshing: isRefreshing,
+                            onRevoke: { peerToRevoke = $0 },
+                            onPairAgain: pairAgain
                         )
                     }
-
-                    if isRuntimeActive {
-                        VampSyncCompanionPairingCard(
-                            network: $pairingNetwork,
-                            tailscaleAvailable: tailscaleInfo != nil,
-                            pairingLink: pairingLink,
-                            pairingAddress: pairingAddress,
-                            fingerprint: environment.hostIdentity.publicKeyFingerprint,
-                            copiedValue: copiedValue,
-                            onCopy: copy
-                        )
-                    }
-
-                    #if VAMP_APP_STORE
-                    VampSyncWebsiteEditionCard()
-                    #endif
-
-                    VampSyncCompanionAccessCard(
-                        supportsRemoteUnlock: environment.runtimePolicy.supportsRemoteUnlock,
-                        statuses: permissionsViewModel.statuses,
-                        remoteUnlockEnabled: $remoteUnlockEnabled,
-                        isRefreshing: permissionsViewModel.isRefreshing,
-                        onRefresh: { Task { await refresh() } },
-                        onOpenSettings: { kind in
-                            Task { await permissionsViewModel.openSettings(for: kind) }
+                    .padding(.horizontal, VampSyncCompanionDesign.inset)
+                    .padding(.bottom, 18)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: VampSyncCompanionContentHeight.self,
+                                value: proxy.size.height
+                            )
                         }
-                    )
-
-                    VampSyncCompanionDevicesCard(
-                        trustedPeers: trustedPeers,
-                        revokedPeers: revokedPeers,
-                        isRefreshing: isRefreshing,
-                        onRevoke: { peerToRevoke = $0 },
-                        onPairAgain: pairAgain
-                    )
+                    }
                 }
-                .padding(.horizontal, VampSyncCompanionDesign.inset)
-                .padding(.bottom, 18)
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: VampSyncCompanionContentHeight.self,
-                            value: proxy.size.height
-                        )
+                .onChange(of: environment.pendingTrustPrompt?.id) { promptID in
+                    guard let promptID else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo(promptID, anchor: .top)
                     }
                 }
             }
@@ -945,6 +1019,11 @@ private struct VampSyncCompanionPopover: View {
             VampSyncCompanionFooter(
                 trustedCount: trustedPeers.count,
                 isRuntimeActive: isRuntimeActive,
+                supportsTerminalSessions: environment.runtimePolicy.supportsTerminalSessions,
+                terminalModeEnabled: Binding(
+                    get: { environment.terminalModeEnabled },
+                    set: { environment.setTerminalModeEnabled($0) }
+                ),
                 updater: updater,
                 appearance: $appearance,
                 onRefresh: { Task { await refresh() } },
@@ -1048,7 +1127,7 @@ private struct VampSyncCompanionPopover: View {
     }
 
     private var activeFrameRate: Int? {
-        guard sessionCoordinator.activeApplicationName != nil else { return nil }
+        guard sessionCoordinator.phase == .streaming || sessionCoordinator.activeApplicationName != nil else { return nil }
         return framesPerSecond
     }
 
@@ -1315,11 +1394,11 @@ private struct VampSyncCompanionStatusCard: View {
                         .accessibilityIdentifier("sync.legacyClientNotice")
                 }
 
-                if case .streaming = state {
+                if isClientAttached {
                     Rectangle().fill(palette.border).frame(height: 0.6)
                     HStack {
                         VampSyncCompanionMetric(label: "FRAME", value: framesPerSecond.map { "\($0) fps" } ?? "—")
-                        VampSyncCompanionMetric(label: "STREAM", value: "App window")
+                        VampSyncCompanionMetric(label: "STREAM", value: streamKindLabel)
                         VampSyncCompanionMetric(label: "LINK", value: linkName)
                     }
                 }
@@ -1336,9 +1415,14 @@ private struct VampSyncCompanionStatusCard: View {
         }
     }
 
+    private var streamKindLabel: String {
+        if case .streaming = state { return "App window" }
+        return "Desktop"
+    }
+
     private var title: String {
         switch state {
-        case .stopped: "App Stream host is off"
+        case .stopped: "\(VampProductIdentity.syncName) host is off"
         case .starting: "Starting secure host…"
         case .ready: "Ready to connect"
         case .connected(let client): "\(client) is connected"
@@ -1352,8 +1436,8 @@ private struct VampSyncCompanionStatusCard: View {
         switch state {
         case .stopped: "Pairing and private transport are offline."
         case .starting: "Preparing signed discovery and authenticated transport."
-        case .ready: "Pair Control or Stream, then choose a Mac app."
-        case .connected: "Choose a Mac app in Control or Stream to begin."
+        case .ready: "Pair Control or Stream to share this Mac."
+        case .connected(let client): "Sharing this Mac with \(client)."
         case .streaming(_, let client): "Only the selected app window is visible to \(client)."
         case .permissionMissing: "Grant access in System Settings, then re-check."
         case .error(let message): message
@@ -1552,7 +1636,16 @@ private struct VampSyncCompanionPairingCard: View {
                         .foregroundStyle(pairingAddress == nil ? palette.secondary : palette.primary)
                         .textSelection(.enabled)
                     Spacer(minLength: 0)
-                    if network == .tailscale, !tailscaleAvailable {
+                    if let pairingAddress {
+                        Button {
+                            onCopy(pairingAddress)
+                        } label: {
+                            Label(copiedValue == pairingAddress ? "Copied" : "Copy",
+                                  systemImage: copiedValue == pairingAddress ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(VampSyncCapsuleButtonStyle(kind: .quiet))
+                        .accessibilityLabel("Copy pairing address")
+                    } else if network == .tailscale, !tailscaleAvailable {
                         Button("Open Tailscale") { _ = openTailscaleApplication() }
                             .buttonStyle(VampSyncCapsuleButtonStyle(kind: .secondary))
                     }
@@ -1748,9 +1841,9 @@ private struct VampSyncWebsiteEditionCard: View {
     private var dismissButton: some View {
         Button { confirming = true } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 9.5, weight: .bold))
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(palette.secondary)
-                .frame(width: 22, height: 22)
+                .frame(width: 26, height: 26)
                 .background(palette.primary.opacity(0.08), in: Circle())
                 .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.5))
                 .contentShape(Circle())
@@ -1820,6 +1913,8 @@ private struct VampSyncWebsiteEditionCard: View {
 
 private struct VampSyncCompanionAccessCard: View {
     let supportsRemoteUnlock: Bool
+    let supportsTerminalSessions: Bool
+    @Binding var terminalModeEnabled: Bool
     let statuses: [FriendlyPermissionStatus]
     @Binding var remoteUnlockEnabled: Bool
     let isRefreshing: Bool
@@ -1859,8 +1954,31 @@ private struct VampSyncCompanionAccessCard: View {
                             onSettings: { onOpenSettings(status.kind) }
                         )
                         .help(status.kind == .screenRecording
-                              ? "Shares the selected app window."
+                              ? "Shares your desktop or selected app window."
                               : "Allows touch and keyboard control from your paired device.")
+                    }
+
+                    if supportsTerminalSessions {
+                        if !statuses.isEmpty { VampSyncRowDivider() }
+                        HStack(alignment: .center, spacing: 11) {
+                            VampSyncIconTile(systemImage: "terminal")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Terminal Mode")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.primary)
+                                Text("Allow remote shells, agent prompts, and browser terminal control.")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 6)
+                            Toggle("Terminal Mode", isOn: $terminalModeEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                        }
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 12)
                     }
 
                     if supportsRemoteUnlock {
@@ -2031,7 +2149,7 @@ private struct VampSyncCompanionDeviceRow: View {
             }
             Spacer(minLength: 8)
             Button(actionTitle, role: isDestructive ? .destructive : nil, action: action)
-                .buttonStyle(VampSyncCapsuleButtonStyle(kind: isDestructive ? .quiet : .secondary))
+                .buttonStyle(VampSyncCapsuleButtonStyle(kind: isDestructive ? .end : .secondary))
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 12)
@@ -2054,6 +2172,8 @@ private struct VampSyncCompanionDeviceRow: View {
 private struct VampSyncCompanionFooter: View {
     let trustedCount: Int
     let isRuntimeActive: Bool
+    let supportsTerminalSessions: Bool
+    @Binding var terminalModeEnabled: Bool
     @ObservedObject var updater: VampSyncUpdater
     @Binding var appearance: VampSyncAppearance
     let onRefresh: () -> Void
@@ -2061,6 +2181,7 @@ private struct VampSyncCompanionFooter: View {
     let onToggleRuntime: () -> Void
     let onQuit: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(HostSessionTokenPolicy.legacyClientsDefaultsKey) private var allowLegacyClients = true
 
     var body: some View {
         HStack(spacing: 8) {
@@ -2081,6 +2202,11 @@ private struct VampSyncCompanionFooter: View {
             Menu {
                 Button("Refresh status", action: onRefresh)
                 Button("Restart host", action: onRestart)
+                Divider()
+                if supportsTerminalSessions {
+                    Toggle("Terminal Mode", isOn: $terminalModeEnabled)
+                }
+                Toggle("Allow Older Vamp Apps (unsealed token)", isOn: $allowLegacyClients)
                 Divider()
                 Button(VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…", action: updater.checkForUpdates)
                     .disabled(!updater.canCheckForUpdates)

@@ -11,7 +11,7 @@ import os
 public final class WebRTCSessionManager: @unchecked Sendable {
     private let peerConnectionProvider: any PeerConnectionProviding
     private let configuration: WebRTCConfiguration
-    fileprivate let maxInboundControlMessageBytes = 128 * 1024
+    fileprivate let maxInboundControlMessageBytes = DataChannelEnvelope.maxWirePayloadBytes
     private var controlChannelAuthTokenHex: String?
     private var outboundControlAuthCounter: UInt64 = 0
     fileprivate let lock = NSLock()
@@ -178,6 +178,7 @@ public final class WebRTCSessionManager: @unchecked Sendable {
         _lossLastSeq = nil
         _lastClientLossPermille = 0
         lock.unlock()
+        videoFrameReassembler.reset()
     }
 
     private func storeAcceptedSessionID(_ sessionID: UUID) {
@@ -224,6 +225,7 @@ public final class WebRTCSessionManager: @unchecked Sendable {
         _lossLastSeq = nil
         _lastClientLossPermille = 0
         lock.unlock()
+        videoFrameReassembler.reset()
         return snapshot
     }
 

@@ -185,7 +185,7 @@ struct ControlHomeView: View {
                 MirrorFullscreenStreamView(environment: environment, rendererVM: renderer, statsVM: stats,
                                            onClose: closeSession, onOpenApps: openApps,
                                            restoresDesktop: restoresDesktop, onMinimize: minimizeSession)
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(.container)
                     .preferredColorScheme(.dark)
                     // Session chrome keeps the monospaced voice it was laid out and tested with.
                     .fontDesign(.monospaced)
@@ -199,6 +199,17 @@ struct ControlHomeView: View {
                                        onRefresh: { await companion.refreshStatus() })
                         .preferredColorScheme(.dark)
                         .fontDesign(.monospaced)
+                } else {
+                    VStack(spacing: 16) {
+                        Text("Connection ended")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Button("Back to Macs", action: closeSession)
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(ControlDesign.canvas.ignoresSafeArea())
+                    .preferredColorScheme(.dark)
                 }
             }
         }
@@ -220,10 +231,9 @@ struct ControlHomeView: View {
             await companion.refreshAvailability()
         }
         .onDisappear {
-            if destination == nil {
+            if destination == nil && !isLive && connectingHost == nil {
                 stats.stop()
                 renderer.stopReceiving()
-                connectionTask?.cancel()
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -281,6 +291,7 @@ struct ControlHomeView: View {
             // Companion sessions stream the Mac too, so they use the same daily allowance.
             guard address != nil else {
                 if coordinator.phase != .receiving { usage.stopSession() }
+                if destination == .companion { destination = nil }
                 return
             }
             guard allowsNewSession else {
@@ -992,7 +1003,7 @@ private struct ControlScreenCard: View {
             ZStack {
                 Color.black
                 VideoFrameRendererView(pixelBuffer: nil, renderer: renderer)
-                if renderer.latestPixelBuffer == nil { ProgressView().tint(.white) }
+                if !renderer.hasDecodedFrame { ProgressView().tint(.white) }
             }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 6) {
@@ -1293,13 +1304,24 @@ final class ControlHostThumbnails: ObservableObject {
     static let shared = ControlHostThumbnails()
     @Published private(set) var images: [UUID: UIImage] = [:]
     private static let context = CIContext(options: [.useSoftwareRenderer: false])
+    private static let renderQueue = DispatchQueue(label: "com.mesutcy.remotedesktop.control.thumbnails", qos: .utility)
+    private var inFlightHostIDs: Set<UUID> = []
 
     func record(_ frame: CVPixelBuffer, for hostID: UUID) {
-        let image = CIImage(cvPixelBuffer: frame)
-        let scale = min(1, 640 / max(image.extent.width, 1))
-        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cg = Self.context.createCGImage(small, from: small.extent) else { return }
-        images[hostID] = UIImage(cgImage: cg)
+        guard !inFlightHostIDs.contains(hostID) else { return }
+        inFlightHostIDs.insert(hostID)
+        Self.renderQueue.async {
+            let image = CIImage(cvPixelBuffer: frame)
+            let scale = min(1, 640 / max(image.extent.width, 1))
+            let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let cg = Self.context.createCGImage(small, from: small.extent)
+            Task { @MainActor in
+                self.inFlightHostIDs.remove(hostID)
+                if let cg {
+                    self.images[hostID] = UIImage(cgImage: cg)
+                }
+            }
+        }
     }
 
     #if SCREENSHOTS

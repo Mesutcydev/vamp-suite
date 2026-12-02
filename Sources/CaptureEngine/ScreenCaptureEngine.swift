@@ -348,7 +348,13 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         installStream(scStream, handler: handler)
         lock.withLock { streamConfiguration = streamConfig }
 
-        try await scStream.startCapture()
+        do {
+            try await scStream.startCapture()
+        } catch {
+            _ = takeCurrentStream()
+            lock.withLock { streamConfiguration = nil }
+            throw error
+        }
         transitionState(.running)
     }
 
@@ -417,7 +423,7 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
     /// Create the ordered audio stream + single consumer Task. Must be called with `lock` held.
     private func startAudioConduitLocked() {
         audioConsumerTask?.cancel()
-        let (stream, continuation) = AsyncStream<CMSampleBuffer>.makeStream(bufferingPolicy: .unbounded)
+        let (stream, continuation) = AsyncStream<CMSampleBuffer>.makeStream(bufferingPolicy: .bufferingNewest(16))
         audioConduitContinuation = continuation
         audioConsumerTask = Task { [weak self] in
             for await buffer in stream {

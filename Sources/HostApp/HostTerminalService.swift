@@ -197,7 +197,7 @@ final class HostTerminalService: @unchecked Sendable {
                         self._teardown(session, reason: "detached-retention-expired", notifyClient: false)
                     }
                     self.detachedSessions.remove(sessionID)
-                    self.logger.info("Detached retention expired — session \\(sessionID.uuidString) terminals torn down")
+                    self.logger.info("Detached retention expired — session \(sessionID.uuidString) terminals torn down")
                 }
             }
         }
@@ -488,9 +488,16 @@ final class HostTerminalService: @unchecked Sendable {
     }
 
     private func writeStartupCommand(_ command: String, to session: ActiveSession) {
+        // Re-enforce single-line + length bounds here in case the message arrived over the wire.
+        let singleLine = command
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !singleLine.isEmpty,
+              singleLine.utf8.count <= TerminalOpenMessage.maxStartupCommandLength else { return }
         // Startup commands are typed into an interactive PTY. Enter is CR,
         // not LF; TUIs and line editors are not required to submit on LF.
-        let data = Data((command + "\r").utf8)
+        let data = Data((singleLine + "\r").utf8)
         guard data.count <= TerminalInputMessage.maxChunkBytes else { return }
         write(data, to: session)
     }
@@ -1354,12 +1361,15 @@ final class HostWorkspaceService: @unchecked Sendable {
         process.arguments = arguments
         process.currentDirectoryURL = directory
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
+            // Drain stdout BEFORE waitUntilExit() so >64 KB output cannot deadlock on a full pipe.
+            try? pipe.fileHandleForWriting.close()
+            let outputData = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
-            return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            return String(data: outputData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             return nil

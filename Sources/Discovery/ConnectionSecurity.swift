@@ -19,6 +19,7 @@ public enum ConnectionSecurity {
     // loopback test negotiated TLS_PSK_WITH_AES_128_GCM_SHA256 (0x00A8) with these parameters, which
     // has no forward secrecy. The key is the per-session token, so anyone who learns the key can read a
     // recorded session. This port's key is public (the host fingerprint), so it authenticates nobody.
+    private static let tlsECDHEPSKCiphersuite = tls_ciphersuite_t(rawValue: UInt16(0xCCAC))
     private static let tlsPSKCiphersuite = tls_ciphersuite_t(rawValue: UInt16(0x00AD))
 
     // MARK: - TLS Parameters
@@ -27,6 +28,10 @@ public enum ConnectionSecurity {
     /// Uses `.default` TLS with peer-to-peer support.
     public static func tlsTCPParameters(psk: SymmetricKey? = nil) -> NWParameters {
         let tlsOptions = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(
+            tlsOptions.securityProtocolOptions,
+            .TLSv12
+        )
 
         if let psk {
             // Set pre-shared key for the TLS handshake
@@ -42,6 +47,12 @@ public enum ConnectionSecurity {
                     DispatchData(bytes: $0) as __DispatchData
                 }
             )
+            if let tlsECDHEPSKCiphersuite {
+                sec_protocol_options_append_tls_ciphersuite(
+                    tlsOptions.securityProtocolOptions,
+                    tlsECDHEPSKCiphersuite
+                )
+            }
             if let tlsPSKCiphersuite {
                 sec_protocol_options_append_tls_ciphersuite(
                     tlsOptions.securityProtocolOptions,

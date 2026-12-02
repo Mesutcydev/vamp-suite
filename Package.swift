@@ -96,16 +96,39 @@ let package = Package(
                 .linkedFramework("Foundation")
             ]
         ),
-        .target(name: "SharedUtilities", dependencies: ["SharedModels", "RDObjCSupport"]),
+        .target(
+            name: "SharedUtilities",
+            dependencies: ["SharedModels", "RDObjCSupport"],
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
         .target(name: "CaptureEngine", dependencies: ["SharedModels"]),
         .target(name: "EncodeEngine", dependencies: ["SharedModels"]),
         .target(name: "TransportWebRTC", dependencies: ["SharedModels", "SharedProtocol", "SharedUtilities"]),
-        .target(name: "InputControl", dependencies: ["SharedModels"]),
-        .target(name: "Permissions", dependencies: ["SharedModels"]),
+        .target(
+            name: "InputControl",
+            dependencies: ["SharedModels"],
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
+        .target(
+            name: "Permissions",
+            dependencies: ["SharedModels"],
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
         .target(name: "Discovery", dependencies: ["SharedModels", "SharedProtocol", "SharedUtilities", "TransportWebRTC", "Permissions"]),
-        .target(name: "Diagnostics", dependencies: ["SharedModels"]),
-        .target(name: "HostWidgetShared"),
-        .target(name: "SharedUI", dependencies: ["SharedModels"]),
+        .target(
+            name: "Diagnostics",
+            dependencies: ["SharedModels"],
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
+        .target(
+            name: "HostWidgetShared",
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
+        .target(
+            name: "SharedUI",
+            dependencies: ["SharedModels"],
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
         .executableTarget(
             name: "HostApp",
             dependencies: [
@@ -146,7 +169,6 @@ let package = Package(
                 "AnnotationOverlayStore.swift",
                 "AppIntents.swift",
                 "AppLockService.swift",
-                "AppLockView.swift",
                 "Assets.xcassets",
                 "BackgroundKeepaliveService.swift",
                 "BluetoothInputController.swift",
@@ -156,7 +178,7 @@ let package = Package(
                 "DesignSystem",
                 "KeyboardOverlayView.swift",
                 "LiveActivityService.swift",
-                "Onboarding",
+                "LocalCursorOverlay.swift",
                 "PrivacyInfo.xcprivacy",
                 "ReceivedFileSaveSheet.swift",
                 "RemoteInteractionViewModel.swift",

@@ -73,14 +73,14 @@ final class SessionRecordingService: ObservableObject, @unchecked Sendable {
             }
 
             if writer.status == .failed {
-                publish(.failed(writer.error?.localizedDescription ?? "Recording failed."))
+                publishLocked(.failed(writer.error?.localizedDescription ?? "Recording failed."))
                 return
             }
 
             guard writerInput.isReadyForMoreMediaData else { return }
             _ = adaptor.append(pixelBuffer, withPresentationTime: presentationTime)
         } catch {
-            publish(.failed(error.localizedDescription))
+            publishLocked(.failed(error.localizedDescription))
         }
     }
 
@@ -168,11 +168,17 @@ final class SessionRecordingService: ObservableObject, @unchecked Sendable {
     }
 
     private func publish(_ newState: RecordingState) {
+        lock.withLock {
+            publishLocked(newState)
+        }
+    }
+
+    private func publishLocked(_ newState: RecordingState) {
         // Keep the lock-guarded fast-path flag in sync with the published state so the capture
         // queue can check "are we recording?" without a main-thread hop.
         let active: Bool
         if case .recording = newState { active = true } else { active = false }
-        lock.withLock { isRecordingActive = active }
+        isRecordingActive = active
         Task { @MainActor [weak self] in
             self?.state = newState
         }

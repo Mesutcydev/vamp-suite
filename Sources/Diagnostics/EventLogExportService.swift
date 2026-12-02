@@ -60,15 +60,16 @@ private struct ExportItem: Codable {
 
     private static func redact(_ text: String) -> String {
         let patterns = [
-            "(?i)(token|secret|password|fingerprint|sessionToken)=([^\\s,;]+)",
+            "(?i)(token|secret|password|passcode|pin|fingerprint|sessionToken|authorization|privateKey)(\\s*[:=]\\s*)([^\\s,;\"']+)",
             "(?i)(bearer\\s+)([A-Za-z0-9._\\-]+)",
             "(?i)(key\\s*:\\s*)([A-Za-z0-9._\\-]+)"
         ]
 
         return patterns.reduce(text) { partial, pattern in
-            partial.replacingOccurrences(
+            let template = pattern.contains("[:=]") ? "$1$2[REDACTED]" : "$1[REDACTED]"
+            return partial.replacingOccurrences(
                 of: pattern,
-                with: "$1[REDACTED]",
+                with: template,
                 options: .regularExpression
             )
         }

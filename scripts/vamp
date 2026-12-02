@@ -84,7 +84,7 @@ resolve_app_path() {
   # Vamp Host first, so `VAMP_HOST_BUNDLE_ID=...terminalhost vamp pending`
   # silently inspected the wrong app and could never approve the light host.
   if [[ -n "$HOST_BUNDLE_ID_OVERRIDE" ]]; then
-    for candidate in "/Applications/Vamp Host.app" "/Applications/Vamp Terminal Host.app" "/Applications/MacPair Host.app" "/Applications/ScreenHarbor Host.app"; do
+    for candidate in "/Applications/Vamp Sync.app" "/Applications/Vamp Host.app" "/Applications/Vamp Terminal Host.app" "/Applications/MacPair Host.app" "/Applications/ScreenHarbor Host.app"; do
       if [[ -d "$candidate" ]]; then
         candidate_bundle=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$candidate/Contents/Info.plist" 2>/dev/null || true)
         if [[ "$candidate_bundle" == "$HOST_BUNDLE_ID_OVERRIDE" ]]; then
@@ -109,7 +109,7 @@ resolve_app_path() {
 
   # Direct-download installs are often not indexed by Spotlight yet. Prefer the
   # conventional app locations before falling back to metadata search.
-  for candidate in "/Applications/Vamp Host.app" "/Applications/Vamp Terminal Host.app" "/Applications/MacPair Host.app" "/Applications/ScreenHarbor Host.app"; do
+  for candidate in "/Applications/Vamp Sync.app" "/Applications/Vamp Host.app" "/Applications/Vamp Terminal Host.app" "/Applications/MacPair Host.app" "/Applications/ScreenHarbor Host.app"; do
     if [[ -d "$candidate" ]]; then
       if [[ "$candidate" == "/Applications/Vamp Terminal Host.app" && -z "$HOST_BUNDLE_ID_OVERRIDE" ]]; then
         BUNDLE_ID="$LIGHT_BUNDLE_ID"
@@ -149,16 +149,27 @@ resolve_app_path() {
 # and the snapshot file all address the same installed host.
 apply_resolved_app_identity() {
   local app_path="$1"
+  local detected_scheme=""
+  if [[ -f "$app_path/Contents/Info.plist" ]]; then
+    detected_scheme=$(/usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes:0" "$app_path/Contents/Info.plist" 2>/dev/null || true)
+  fi
   if [[ "$app_path" == *"/Vamp Terminal Host.app" ]]; then
     BUNDLE_ID="$LIGHT_BUNDLE_ID"
-    [[ -n "$URL_SCHEME_OVERRIDE" ]] || URL_SCHEME="vampterminalhost"
+    [[ -n "$URL_SCHEME_OVERRIDE" ]] || URL_SCHEME="${detected_scheme:-vampterminalhost}"
     [[ -n "$HOST_DISPLAY_OVERRIDE" ]] || APP_DISPLAY_NAME="Vamp Terminal Host"
     if [[ -z "${VAMP_HOST_SNAPSHOT_FILE:-}" ]]; then
       SNAPSHOT_FILE="${HOME}/Library/Application Support/Vamp Terminal Host/host.widget.snapshot.json"
     fi
+  elif [[ "$app_path" == *"/Vamp Sync.app" ]]; then
+    BUNDLE_ID="$FULL_BUNDLE_ID"
+    [[ -n "$URL_SCHEME_OVERRIDE" ]] || URL_SCHEME="${detected_scheme:-vampminihost}"
+    [[ -n "$HOST_DISPLAY_OVERRIDE" ]] || APP_DISPLAY_NAME="Vamp Sync"
+    if [[ -z "${VAMP_HOST_SNAPSHOT_FILE:-}" ]]; then
+      SNAPSHOT_FILE="${HOME}/Library/Application Support/Vamp Host/host.widget.snapshot.json"
+    fi
   else
     BUNDLE_ID="$FULL_BUNDLE_ID"
-    [[ -n "$URL_SCHEME_OVERRIDE" ]] || URL_SCHEME="vamphost"
+    [[ -n "$URL_SCHEME_OVERRIDE" ]] || URL_SCHEME="${detected_scheme:-vamphost}"
     [[ -n "$HOST_DISPLAY_OVERRIDE" ]] || APP_DISPLAY_NAME="Vamp Host"
     if [[ -z "${VAMP_HOST_SNAPSHOT_FILE:-}" ]]; then
       SNAPSHOT_FILE="${HOME}/Library/Application Support/Vamp Host/host.widget.snapshot.json"

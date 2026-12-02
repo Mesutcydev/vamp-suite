@@ -102,6 +102,7 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
     private var listenerPort: UInt16?
     private var pendingRemoteEndpoint: (host: String, port: UInt16)?
     private var connectAttempt: Int = 0
+    private var isClosed = false
 
     // State
     private var _connectionState: PeerConnectionState = .new
@@ -201,13 +202,20 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                 return
             }
 
-            conn.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { [weak self] payloadData, _, _, error in
+            conn.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { [weak self] payloadData, _, isComplete, error in
                 guard let self else { return }
                 if let payloadData {
                     self.dispatchFrame(tag: tag, payload: payloadData)
                 }
-                if let error, !self.isCancellationError(error) {
-                    self.handleConnectionError(error)
+                if let error {
+                    if !self.isCancellationError(error) {
+                        self.handleConnectionError(error)
+                    }
+                    return
+                }
+                if payloadData == nil && isComplete {
+                    self.handleConnectionError(nil)
+                    conn.cancel()
                     return
                 }
                 self.receiveFrame(on: conn)
@@ -508,15 +516,17 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                     if self.pendingAcceptedConnection === newConn {
                         self.pendingAcceptedConnection = nil
                     }
-                    return (self.connection != nil, self.connection === newConn)
+                    let isActive = self.connection === newConn
+                    if isActive {
+                        self.connection = nil
+                    }
+                    return (self.connection != nil || isActive, isActive)
                 }
-                if !hadActiveConnection {
+                if isActive || !hadActiveConnection {
                     self.transitionState(.failed)
                 }
-                // A failed connection that never became the active one is referenced only
-                // by this handler, which Network.framework releases on cancel. Cancel it so
-                // it and its socket are freed. The active one keeps its existing handling.
-                if !isActive { newConn.cancel() }
+                // Always cancel the failed connection so Network.framework releases its handler and socket.
+                newConn.cancel()
             case .cancelled:
                 let shouldClose = self.lock.withLock { () -> Bool in
                     if self.pendingAcceptedConnection === newConn {
@@ -544,6 +554,10 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
 
     private func connectToHost(host: String, port: UInt16) {
         lock.lock()
+        guard !isClosed else {
+            lock.unlock()
+            return
+        }
         pendingRemoteEndpoint = (host, port)
         connectAttempt += 1
         let attempt = connectAttempt
@@ -586,6 +600,7 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                 self.logger.error("Client connect failed: \(error.localizedDescription)")
                 self.transitionState(.failed)
                 self.scheduleReconnectIfNeeded(failedConnection: conn)
+                conn.cancel()
             case .waiting(let error):
                 // On LAN with peer-to-peer, .waiting is a normal transient
                 // state before .ready.  Just log it — the connection will
@@ -622,6 +637,7 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
         let delay = delays[min(connectAttempt, delays.count - 1)]
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, let retryInfo else { return }
+            guard !self.lock.withLock({ self.isClosed }) else { return }
             self.connectToHost(host: retryInfo.host, port: retryInfo.port)
         }
     }
@@ -651,8 +667,8 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                 let channel = LANDataChannel(label: label, channelTag: tag, connection: self)
                 channels[label] = channel
                 channelsByTag[tag] = channel
-                // Ensure nextChannelTag stays above any mapped tag
-                if tag >= nextChannelTag { nextChannelTag = tag + 1 }
+                // Ensure nextChannelTag stays above any mapped tag without overflowing UInt8
+                if tag >= nextChannelTag { nextChannelTag = tag < UInt8.max ? tag + 1 : UInt8.max }
             }
         }
         let snapshot = (Array(channels.values), delegate)
@@ -762,9 +778,12 @@ extension LANPeerConnection: PeerConnectionProtocol {
 
     public func close() {
         lock.lock()
+        isClosed = true
         let conn = connection
+        let pending = pendingAcceptedConnection
         let l = listener
         connection = nil
+        pendingAcceptedConnection = nil
         listener = nil
         pendingRemoteEndpoint = nil
         connectAttempt = 0
@@ -774,6 +793,7 @@ extension LANPeerConnection: PeerConnectionProtocol {
         lock.unlock()
 
         for ch in chs { ch.transitionState(.closed) }
+        pending?.cancel()
         conn?.cancel()
         l?.cancel()
         transitionState(.closed)

@@ -1094,6 +1094,8 @@ final class BeetCodeVideoRendererViewModel: ObservableObject {
         frameRateWindowCount = 0
     }
 
+    private static let jpegCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
     private static func pixelBuffer(from data: Data) -> CVPixelBuffer? {
         guard let image = CIImage(data: data), image.extent.width > 0, image.extent.height > 0 else { return nil }
         let width = Int(image.extent.width.rounded())
@@ -1108,7 +1110,7 @@ final class BeetCodeVideoRendererViewModel: ObservableObject {
             attributes as CFDictionary,
             &pixelBuffer) == kCVReturnSuccess,
             let pixelBuffer else { return nil }
-        CIContext().render(image, to: pixelBuffer)
+        jpegCIContext.render(image, to: pixelBuffer)
         return pixelBuffer
     }
 }

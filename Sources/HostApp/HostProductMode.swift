@@ -89,9 +89,11 @@ enum HostProductMode: String, CaseIterable, Sendable {
             var flags: HostCapabilityFlags = [
                 .supportsH264,
                 .supportsVideoFragmentation,
-                .supportsDesktopControl,
                 .supportsCursorlessCapture
             ]
+            #if !VAMP_APP_STORE
+            flags.insert(.supportsDesktopControl)
+            #endif
             if #available(macOS 14, *) { flags.insert(.supportsAppStreaming) }
             return flags
         case .terminalOnly:

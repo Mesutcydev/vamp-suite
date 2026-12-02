@@ -554,12 +554,26 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handleSessionSyncRequestEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard allowsShellFeatures else {
+            rejectCommand(reason: "Session sync request rejected: Terminal Mode is disabled")
+            return
+        }
         guard validateControlEnvelopeAuth(envelope),
               let activeSessionID = withLock({ _activeSessionID }),
               let message = try? envelope.decodeSessionSyncRequest(),
               envelope.sessionID == activeSessionID,
               message.sessionID == activeSessionID else {
             rejectCommand(reason: "Invalid session sync request")
+            return
+        }
+        let rejection = InputCommandValidation.validateRouting(
+            commandSessionID: message.sessionID,
+            activeSessionID: activeSessionID,
+            isRouterEnabled: isEnabled,
+            connectionState: webRTCSessionManager.connectionState
+        )
+        if let rejection {
+            rejectCommand(reason: "Session sync request rejected: \(rejection)")
             return
         }
         onSessionSyncRequest?(message)
@@ -745,6 +759,10 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handleTerminalInputEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard allowsShellFeatures else {
+            rejectCommand(reason: "Terminal input rejected: Terminal Mode is disabled")
+            return
+        }
         guard envelope.hasAcceptableTimestamp else { return }
         guard validateControlEnvelopeAuth(envelope) else { return }
         guard let message = try? envelope.decodeTerminalInput() else { return }
@@ -765,6 +783,10 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handleTerminalResizeEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard allowsShellFeatures else {
+            rejectCommand(reason: "Terminal resize rejected: Terminal Mode is disabled")
+            return
+        }
         guard envelope.hasAcceptableTimestamp else { return }
         guard validateControlEnvelopeAuth(envelope) else { return }
         guard let message = try? envelope.decodeTerminalResize() else { return }
@@ -783,6 +805,10 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handleTerminalCloseEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard allowsShellFeatures else {
+            rejectCommand(reason: "Terminal close rejected: Terminal Mode is disabled")
+            return
+        }
         guard envelope.hasAcceptableTimestamp else { return }
         guard validateControlEnvelopeAuth(envelope) else { return }
         guard let message = try? envelope.decodeTerminalClose() else { return }
@@ -866,6 +892,14 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handleFileTransferEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard !modeProvider.currentMode.blocksRemoteInput else {
+            rejectCommand(reason: "File transfer rejected in View Only mode")
+            return
+        }
+        guard !lockStateProvider().blocksRemoteInput else {
+            rejectCommand(reason: "File transfer rejected while Mac is locked")
+            return
+        }
         guard envelope.hasAcceptableTimestamp else {
             rejectCommand(reason: "File transfer timestamp out of acceptable window")
             return
@@ -900,7 +934,14 @@ final class HostInputCommandRouter: @unchecked Sendable {
             return
         }
 
-        await onFileTransferMessage(message)
+        if case .offer = message {
+            // An offer may await interactive user approval for up to 120s; never stall the
+            // control-channel receive loop (pings, input, terminal, window switches).
+            let handler = onFileTransferMessage
+            Task { await handler(message) }
+        } else {
+            await onFileTransferMessage(message)
+        }
     }
 
     private func handleDisplaySwitchEnvelope(_ envelope: DataChannelEnvelope) async {

@@ -31,6 +31,7 @@ final class StreamingUnlockStore: ObservableObject {
     var isEffectivelyUnlocked: Bool { isPurchased || debugUnlockEnabled }
 
     init() {
+        guard Self.isEnforced else { return }
         updatesTask = Task { [weak self] in
             for await update in Transaction.updates {
                 await self?.handle(update)

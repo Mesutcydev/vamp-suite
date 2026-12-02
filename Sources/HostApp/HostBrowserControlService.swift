@@ -260,7 +260,12 @@ final class HostBrowserControlService: @unchecked Sendable {
     var requestWorkspaceAccess: ((@escaping @Sendable (Bool) -> Void) -> Void)?
 
     deinit {
-        stop()
+        idleSweepTimer?.cancel()
+        pairingCodeExpiryWorkItem?.cancel()
+        listener?.cancel()
+        for client in clients.values {
+            client.connection.cancel()
+        }
     }
 
     func start(port: UInt16 = HostBrowserControlService.defaultPort, tailscaleHost: String? = nil) {
@@ -278,6 +283,22 @@ final class HostBrowserControlService: @unchecked Sendable {
     func stop() {
         queue.async { [weak self] in
             self?._stop()
+        }
+    }
+
+    func stopSync() {
+        queue.sync {
+            _stop()
+        }
+    }
+
+    func revokeSessionsForTerminalModeDisabled() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.revokeBrowserSessions(reason: "terminal-disabled")
+            self.browserToken = nil
+            self.browserTokenExpiresAt = nil
+            self.publishStatus()
         }
     }
 

@@ -5,7 +5,10 @@ public enum FileTransferSanitizer {
         let fallback = "transfer.bin"
         let separators = CharacterSet(charactersIn: "/:\\")
 
-        let filteredScalars = fileName.precomposedStringWithCanonicalMapping.unicodeScalars.map { scalar -> Character in
+        let filteredScalars = fileName.precomposedStringWithCanonicalMapping.unicodeScalars.compactMap { scalar -> Character? in
+            if scalar.properties.isDefaultIgnorableCodePoint {
+                return nil
+            }
             if CharacterSet.controlCharacters.contains(scalar)
                 || separators.contains(scalar)
                 || scalar.properties.isBidiControl {
@@ -31,14 +34,16 @@ public enum FileTransferSanitizer {
             .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
 
         let noLeadingDots = String(trimmedPunctuation.drop(while: { $0 == "." }))
-        let normalized = noLeadingDots.isEmpty ? fallback : noLeadingDots
+        let bounded = String(noLeadingDots.prefix(120))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let normalized = bounded.isEmpty ? fallback : bounded
         let hasMeaningfulCharacters = normalized
             .replacingOccurrences(of: "_", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty == false
         guard hasMeaningfulCharacters else { return fallback }
-        let result = String(normalized.prefix(120))
-        guard result != "." && result != ".." else { return fallback }
-        return result
+        guard normalized != "." && normalized != ".." else { return fallback }
+        return normalized
     }
 }

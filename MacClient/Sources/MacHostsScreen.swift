@@ -299,7 +299,9 @@ struct MacHostsScreen: View {
             VStack(alignment: .leading, spacing: 18) {
                 pageHeader(meta: networkMeta,
                            title: "Your Macs",
-                           lede: "Pick a Mac to see and control it. Vamp Sync needs to be open on that Mac.")
+                           lede: MacDistributionPolicy.isAppStoreEdition
+                               ? "Pick a Mac to view it. Vamp Sync needs to be open on that Mac."
+                               : "Pick a Mac to see and control it. Vamp Sync needs to be open on that Mac.")
 
                 if let message = errorBannerMessage {
                     noticeBanner(message)
@@ -688,10 +690,10 @@ struct MacHostsScreen: View {
         }
     }
 
-    /// A relay host is reachable only over Tailscale (a ts.net name or 100.x CGNAT
-    /// address), so connecting to one needs the VPN up first.
+    /// A relay host is reachable only over Tailscale (a ts.net name, 100.64.0.0/10 CGNAT,
+    /// or fd7a:115c:a1e0:: IPv6), so connecting to one needs the VPN up first.
     private func isRelay(_ row: DiscoveredHostRow) -> Bool {
-        row.endpoint.hostname.contains("ts.net") || row.endpoint.hostname.hasPrefix("100.")
+        MacDistributionPolicy.isTailnetDestination(row.endpoint.hostname)
     }
 
     /// Opens the Tailscale app via its URL scheme (macOS uses NSWorkspace, not UIApplication).

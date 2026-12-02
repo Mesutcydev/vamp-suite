@@ -373,8 +373,10 @@ final class AppStreamInputController: ObservableObject {
                 onFailure: { [weak self, webRTC] reason in
                     self?.lastError = reason
                     self?.onFailure(reason)
-                    // A delivery failure invalidates this attachment. Do not continue
-                    // sending later commands after a potentially missing release.
+                    // A delivery failure invalidates this attachment. Reset `sender` so a
+                    // subsequent reconnect builds a fresh OrderedCommandSender instead of
+                    // dropping every future command into the terminated stream.
+                    self?.sender = nil
                     webRTC.configureControlChannelAuth(sessionTokenHex: nil)
                     Task { await webRTC.closeSession() }
                 }

@@ -46,7 +46,7 @@ final class ClientTrustedHostsViewModel: ObservableObject {
             if HostsListViewModel.pinnedMacs().contains(where: { $0.id == host.id }) {
                 HostsListViewModel.forgetSavedMac(host.id)
             }
-            try? await peerStore.revokePeer(id: host.id)
+            try await peerStore.revokePeer(id: host.id)
             await refresh()
         } catch {
             errorMessage = "Failed to forget: \(error.localizedDescription)"

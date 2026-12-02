@@ -340,6 +340,22 @@ public struct TerminalOpenMessage: Codable, Hashable, Sendable {
         }
         self.launchArguments = Array(launchArguments.prefix(32)).map { String($0.prefix(512)) }
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            sessionID: try container.decode(UUID.self, forKey: .sessionID),
+            terminalID: try container.decode(UUID.self, forKey: .terminalID),
+            cols: try container.decode(UInt16.self, forKey: .cols),
+            rows: try container.decode(UInt16.self, forKey: .rows),
+            term: try container.decodeIfPresent(String.self, forKey: .term),
+            startupCommand: try container.decodeIfPresent(String.self, forKey: .startupCommand),
+            workspaceID: try container.decodeIfPresent(UUID.self, forKey: .workspaceID),
+            workingDirectory: try container.decodeIfPresent(String.self, forKey: .workingDirectory),
+            launchExecutable: try container.decodeIfPresent(String.self, forKey: .launchExecutable),
+            launchArguments: try container.decodeIfPresent([String].self, forKey: .launchArguments) ?? []
+        )
+    }
 }
 
 /// Sent by the host after a PTY has been created successfully. This explicit

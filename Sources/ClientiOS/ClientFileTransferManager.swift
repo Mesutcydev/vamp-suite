@@ -731,10 +731,24 @@ final class ClientFileTransferManager: ObservableObject {
 
     private func handleOutgoingCancel(_ cancel: FileTransferCancelMessage) {
         guard cancel.transferID == currentOutgoingTransferID else { return }
+        acceptTimeoutTask?.cancel()
+        progressTimeoutTask?.cancel()
         completionTimeoutTask?.cancel()
+        acceptTimeoutTask = nil
+        progressTimeoutTask = nil
         completionTimeoutTask = nil
-        completionContinuation?.resume(returning: .failed(cancel.reason))
-        completionContinuation = nil
+        if let accept = acceptContinuation {
+            acceptContinuation = nil
+            accept.resume(returning: .failed(cancel.reason))
+        }
+        if let progress = progressContinuation {
+            progressContinuation = nil
+            progress.resume(returning: nil)
+        }
+        if let completion = completionContinuation {
+            completionContinuation = nil
+            completion.resume(returning: .failed(cancel.reason))
+        }
     }
 
     private func handleOutgoingError(_ error: FileTransferErrorMessage) {
@@ -783,7 +797,8 @@ final class ClientFileTransferManager: ObservableObject {
         acceptTimeoutTask?.cancel()
         acceptTimeoutTask = Task { [weak self] in
             let timeout = UInt64((self?.acceptTimeoutSeconds ?? 30) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: timeout)
+            do { try await Task.sleep(nanoseconds: timeout) } catch { return }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, let continuation = self.acceptContinuation else { return }
                 continuation.resume(returning: .failed("The Mac did not respond to the transfer request in time."))
@@ -797,7 +812,8 @@ final class ClientFileTransferManager: ObservableObject {
         progressTimeoutTask?.cancel()
         progressTimeoutTask = Task { [weak self] in
             let timeout = UInt64((self?.progressTimeoutSeconds ?? 20) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: timeout)
+            do { try await Task.sleep(nanoseconds: timeout) } catch { return }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, let continuation = self.progressContinuation else { return }
                 continuation.resume(returning: nil)
@@ -811,7 +827,8 @@ final class ClientFileTransferManager: ObservableObject {
         completionTimeoutTask?.cancel()
         completionTimeoutTask = Task { [weak self] in
             let timeout = UInt64((self?.completionTimeoutSeconds ?? 30) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: timeout)
+            do { try await Task.sleep(nanoseconds: timeout) } catch { return }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, let continuation = self.completionContinuation else { return }
                 continuation.resume(returning: .failed("The Mac did not confirm the transfer in time."))

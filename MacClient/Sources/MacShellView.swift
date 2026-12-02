@@ -26,12 +26,14 @@ struct MacShellView: View {
     @State private var showOnboarding = false
 
     /// Free 15-minute daily allowance and the Vamp Pro unlock that removes it (store builds only).
-    @StateObject private var usage = DailyStreamingUsage()
-    @StateObject private var unlock = StreamingUnlockStore()
+    @ObservedObject var usage: DailyStreamingUsage
+    @ObservedObject var unlock: StreamingUnlockStore
     @State private var showsPaywall = false
 
-    init(environment: ClientAppEnvironment) {
+    init(environment: ClientAppEnvironment, usage: DailyStreamingUsage, unlock: StreamingUnlockStore) {
         self.environment = environment
+        self.usage = usage
+        self.unlock = unlock
         self.coordinator = environment.sessionCoordinator
         _reconnectCoordinator = StateObject(wrappedValue: ClientReconnectCoordinator(
             webRTCSessionManager: environment.webRTCSessionManager,

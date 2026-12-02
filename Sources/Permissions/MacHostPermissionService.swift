@@ -3,15 +3,27 @@ import SharedModels
 
 #if os(macOS)
 import AppKit
-import ApplicationServices
+@preconcurrency import ApplicationServices
 import CoreGraphics
 import ScreenCaptureKit
+
+private final class ProcessPromptGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var promptedKinds: Set<PermissionKind> = []
+
+    func claim(_ kind: PermissionKind) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if promptedKinds.contains(kind) { return false }
+        promptedKinds.insert(kind)
+        return true
+    }
+}
 
 public final class MacHostPermissionService: PermissionServiceProtocol {
     private let policy: MacHostRuntimePolicy
     /// Hard cap: each permission kind may present at most one OS sheet per process.
-    private static let osPromptLock = NSLock()
-    private static var osPromptedKinds: Set<PermissionKind> = []
+    private static let promptGuard = ProcessPromptGuard()
 
     public init(policy: MacHostRuntimePolicy = .current) {
         self.policy = policy
@@ -51,7 +63,11 @@ public final class MacHostPermissionService: PermissionServiceProtocol {
                 return await screenRecordingState()
             }
             await MainActor.run {
-                NSApplication.shared.activate(ignoringOtherApps: true)
+                if #available(macOS 14.0, *) {
+                    NSApplication.shared.activate()
+                } else {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                }
                 _ = CGRequestScreenCaptureAccess()
             }
         case .accessibility:
@@ -64,9 +80,9 @@ public final class MacHostPermissionService: PermissionServiceProtocol {
             guard Self.claimOSPrompt(for: .accessibility) else {
                 return refreshStateSync(for: kind)
             }
-            let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            let options = [promptKey: true] as CFDictionary
             await MainActor.run {
+                let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+                let options = [promptKey: true] as CFDictionary
                 _ = AXIsProcessTrustedWithOptions(options)
             }
         case .localNetwork, .microphone:
@@ -76,11 +92,7 @@ public final class MacHostPermissionService: PermissionServiceProtocol {
     }
 
     private static func claimOSPrompt(for kind: PermissionKind) -> Bool {
-        osPromptLock.lock()
-        defer { osPromptLock.unlock() }
-        if osPromptedKinds.contains(kind) { return false }
-        osPromptedKinds.insert(kind)
-        return true
+        promptGuard.claim(kind)
     }
 
     public func friendlyStatuses() async -> [FriendlyPermissionStatus] {
@@ -163,56 +175,44 @@ public final class MacHostPermissionService: PermissionServiceProtocol {
 
         // Once preflight is granted, SCK is only a settling/availability check;
         // trust the grant if the probe is still catching up after System Settings.
-        return await withCheckedContinuation { continuation in
-            let lock = NSLock()
-            var resumed = false
-            var shareableContent: ScreenRecordingPermissionResolver.ShareableContentSignal?
-            var timedOut = false
-
-            @inline(__always)
-            func withLock<T>(_ body: () -> T) -> T {
-                lock.lock()
-                defer { lock.unlock() }
-                return body()
-            }
-
-            func considerResolve() {
-                let result: PermissionAuthorizationState? = withLock {
-                    guard !resumed else { return nil }
-                    guard let state = ScreenRecordingPermissionResolver.resolve(
-                        preflight: .granted,
-                        shareableContent: shareableContent,
-                        timedOut: timedOut
-                    ) else { return nil }
-                    resumed = true
-                    return state
-                }
-                guard let result else { return }
-                continuation.resume(returning: PermissionState(
-                    kind: .screenRecording,
-                    authorizationState: result,
-                    lastCheckedAt: Date()
-                ))
-            }
-
-            Task {
+        let resolved: PermissionAuthorizationState = await withTaskGroup(of: PermissionAuthorizationState?.self) { group in
+            group.addTask {
+                let signal: ScreenRecordingPermissionResolver.ShareableContentSignal
                 do {
                     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                    withLock {
-                        shareableContent = content.displays.isEmpty ? .deniedEmptyDisplays : .granted
-                    }
+                    signal = content.displays.isEmpty ? .deniedEmptyDisplays : .granted
                 } catch {
-                    withLock { shareableContent = .error }
+                    signal = .error
                 }
-                considerResolve()
+                return ScreenRecordingPermissionResolver.resolve(
+                    preflight: .granted,
+                    shareableContent: signal,
+                    timedOut: false
+                )
             }
-
-            Task {
+            group.addTask {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                withLock { timedOut = true }
-                considerResolve()
+                guard !Task.isCancelled else { return nil }
+                return ScreenRecordingPermissionResolver.resolve(
+                    preflight: .granted,
+                    shareableContent: nil,
+                    timedOut: true
+                )
             }
+            for await candidate in group {
+                if let candidate {
+                    group.cancelAll()
+                    return candidate
+                }
+            }
+            return .granted
         }
+
+        return PermissionState(
+            kind: .screenRecording,
+            authorizationState: resolved,
+            lastCheckedAt: Date()
+        )
     }
 
     private func settingsURL(for kind: PermissionKind) -> URL? {

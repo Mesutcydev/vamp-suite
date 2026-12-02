@@ -9,11 +9,12 @@ DERIVED="${VAMP_SYNC_RELEASE_DERIVED_DIR:-$ROOT/.derived-vampsync-sparkle}"
 OUTPUT="$ROOT/dist/VampStreamHost"
 IDENTITY="${VAMP_SYNC_SIGN_IDENTITY:-}"
 TEAM="${VAMP_SYNC_TEAM_ID:-}"
-NOTARY_KEY="${VAMP_NOTARY_KEY:-$HOME/.appstoreconnect/private_keys/AuthKey_K5DU2QVCV8.p8}"
-NOTARY_KEY_ID="${VAMP_NOTARY_KEY_ID:-K5DU2QVCV8}"
-NOTARY_ISSUER="${VAMP_NOTARY_ISSUER:-5ddc2a8a-c374-4f06-b9bd-916f198652be}"
+PROFILE="${VAMP_NOTARY_PROFILE:-}"
+NOTARY_KEY="${VAMP_NOTARY_KEY:-}"
+NOTARY_KEY_ID="${VAMP_NOTARY_KEY_ID:-}"
+NOTARY_ISSUER="${VAMP_NOTARY_ISSUER:-}"
 ARCHS="${VAMP_HOST_ARCHS:-arm64 x86_64}"
-ACCOUNT="${VAMP_SYNC_SPARKLE_ACCOUNT:-ed25519}"
+ACCOUNT="${VAMP_SYNC_SPARKLE_ACCOUNT:-vamp-sync}"
 EXPORTED_APP=""
 DOWNLOAD_PREFIX=""
 ALLOW_DIRTY=0
@@ -109,7 +110,15 @@ PY
     -exportOptionsPlist "$EXPORT_PLIST"
   EXPORTED_APP="$WORK/export/Vamp Sync.app"
   ditto -c -k --sequesterRsrc --keepParent "$EXPORTED_APP" "$WORK/notarization.zip"
-  xcrun notarytool submit "$WORK/notarization.zip" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
+  NOTARY_ARGS=()
+  if [[ -n "$PROFILE" ]]; then
+    NOTARY_ARGS=(--keychain-profile "$PROFILE")
+  else
+    [[ -n "$NOTARY_KEY" && -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER" ]] \
+      || fail "Provide --notary-profile or set VAMP_NOTARY_KEY, VAMP_NOTARY_KEY_ID, and VAMP_NOTARY_ISSUER"
+    NOTARY_ARGS=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+  fi
+  xcrun notarytool submit "$WORK/notarization.zip" "${NOTARY_ARGS[@]}" \
     --wait --output-format json > "$WORK/notarization-result.json"
   python3 - "$WORK/notarization-result.json" <<'PY'
 import json, sys
@@ -156,8 +165,16 @@ ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname 'Vamp Sync' -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 DMG_NOTARIZED=false
 if [[ "$ARCHIVE_ONLY" -eq 0 ]]; then
+  NOTARY_ARGS=()
+  if [[ -n "$PROFILE" ]]; then
+    NOTARY_ARGS=(--keychain-profile "$PROFILE")
+  else
+    [[ -n "$NOTARY_KEY" && -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER" ]] \
+      || fail "Provide --notary-profile or set VAMP_NOTARY_KEY, VAMP_NOTARY_KEY_ID, and VAMP_NOTARY_ISSUER"
+    NOTARY_ARGS=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+  fi
   codesign --force --sign "$IDENTITY" --timestamp "$DMG"
-  xcrun notarytool submit "$DMG" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait \
+  xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait \
     --output-format json > "$WORK/dmg-notarization-result.json"
   python3 - "$WORK/dmg-notarization-result.json" <<'PY'
 import json, sys

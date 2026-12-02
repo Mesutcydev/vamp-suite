@@ -669,6 +669,7 @@ private struct VampSplashLauncher: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 
+    @MainActor
     final class Coordinator {
         var presented = false
         private var splash: NSWindow?
@@ -690,16 +691,22 @@ private struct VampSplashLauncher: NSViewRepresentable {
             parent.addChildWindow(window, ordered: .above)
             splash = window
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + minimumDuration) { [weak self, weak parent] in
+            Task { @MainActor [weak self, weak parent] in
+                try? await Task.sleep(nanoseconds: UInt64(max(0, minimumDuration) * 1_000_000_000))
                 guard let self, let window = self.splash else { return }
-                NSAnimationContext.runAnimationGroup({ ctx in
+                let capturedParent = parent
+                NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.5
                     window.animator().alphaValue = 0
-                }, completionHandler: {
-                    parent?.removeChildWindow(window)
-                    window.orderOut(nil)
-                    self.splash = nil
-                })
+                } completionHandler: { [weak coordinator = self, weak capturedParent, weak window] in
+                    Task { @MainActor in
+                        if let window {
+                            capturedParent?.removeChildWindow(window)
+                            window.orderOut(nil)
+                        }
+                        coordinator?.splash = nil
+                    }
+                }
             }
         }
     }

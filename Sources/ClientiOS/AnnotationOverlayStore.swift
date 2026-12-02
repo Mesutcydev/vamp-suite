@@ -113,32 +113,48 @@ struct AnnotationCanvasOverlay: View {
                     }
                 }
         )
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: .bottom) {
             HStack(spacing: 8) {
                 ForEach(AnnotationOverlayStore.Tool.allCases, id: \.self) { tool in
                     Button {
                         store.selectedTool = tool
                     } label: {
                         Image(systemName: tool.icon)
-                            .font(.caption.weight(.semibold))
+                            .font(.callout.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(10)
+                            .frame(width: 44, height: 44)
                             .background(
-                                (store.selectedTool == tool ? Color.orange : Color.black.opacity(0.55)),
+                                (store.selectedTool == tool ? Color.orange : Color.black.opacity(0.65)),
                                 in: Circle()
                             )
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tool.title)
+                    .accessibilityAddTraits(store.selectedTool == tool ? .isSelected : [])
                 }
                 Button("Clear") {
                     store.clear()
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.black.opacity(0.55), in: Capsule())
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(.black.opacity(0.65), in: Capsule())
+                .buttonStyle(.plain)
+
+                Button("Done") {
+                    store.isVisible = false
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(Color.white, in: Capsule())
+                .buttonStyle(.plain)
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 20)
         }
     }
 }

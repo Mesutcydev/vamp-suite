@@ -111,9 +111,9 @@ public final class ConnectionDebugger {
             .map { "  \($0.key) = \($0.value)" }
         logger.error("""
         \(summary, privacy: .public)
-        \(detailLines.joined(separator: "\n"), privacy: .public)
+        \(detailLines.joined(separator: "\n"), privacy: .private)
         Recent timeline:
-        \(combined["timeline"] ?? "(empty)", privacy: .public)
+        \(combined["timeline"] ?? "(empty)", privacy: .private)
         """)
 
         Task {

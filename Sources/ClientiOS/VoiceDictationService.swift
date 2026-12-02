@@ -29,7 +29,7 @@ final class VoiceDictationService: ObservableObject {
     func start() async {
         guard !isRecording else { return }
         guard await Self.authorize() else {
-            errorMessage = "Allow Speech Recognition in Settings to dictate."
+            errorMessage = "Allow Microphone and Speech Recognition in Settings to dictate."
             return
         }
         guard let recognizer, recognizer.isAvailable else {
@@ -38,7 +38,7 @@ final class VoiceDictationService: ObservableObject {
         }
         do {
             let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .mixWithOthers])
             try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
 
             let request = SFSpeechAudioBufferRecognitionRequest()
@@ -47,7 +47,13 @@ final class VoiceDictationService: ObservableObject {
             self.request = request
 
             let input = audioEngine.inputNode
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak request] buffer, _ in
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                errorMessage = "Microphone input isn’t available right now."
+                teardown()
+                return
+            }
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
                 request?.append(buffer)
             }
             audioEngine.prepare()
@@ -62,7 +68,13 @@ final class VoiceDictationService: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     if let result { self.transcript = result.bestTranscription.formattedString }
-                    if error != nil || (result?.isFinal ?? false) { self.teardown() }
+                    if result?.isFinal == true {
+                        let finalText = self.transcript
+                        self.teardown()
+                        if !finalText.isEmpty { self.onText?(finalText) }
+                    } else if error != nil {
+                        self.teardown()
+                    }
                 }
             }
         } catch {
@@ -88,11 +100,13 @@ final class VoiceDictationService: ObservableObject {
         request = nil
         task = nil
         isRecording = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
     }
 
     private static func authorize() async -> Bool {
-        await withCheckedContinuation { cont in
+        let micGranted = await AVAudioApplication.requestRecordPermission()
+        guard micGranted else { return false }
+        return await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { cont.resume(returning: $0 == .authorized) }
         }
     }

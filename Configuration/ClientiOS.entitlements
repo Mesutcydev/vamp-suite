@@ -14,11 +14,7 @@
 	<string>2</string>
 	<key>com.apple.developer.networking.multicast</key>
 	<true/>
-	<key>com.apple.developer.private-cloud-compute</key>
-	<true/>
 	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
 	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
-	<key>com.apple.security.network.client</key>
-	<true/>
 </dict>
 </plist>

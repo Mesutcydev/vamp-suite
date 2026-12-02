@@ -42,26 +42,27 @@ public final class CryptoIdentityService: @unchecked Sendable {
     /// The P-256 private key (loaded from Keychain or freshly generated).
     public var privateKey: P256.Signing.PrivateKey {
         lock.lock()
+        defer { lock.unlock() }
         if let cachedPrivateKey {
-            lock.unlock()
             return cachedPrivateKey
         }
-        lock.unlock()
 
         if let existing = loadPersistedKey() {
-            lock.lock()
             cachedPrivateKey = existing
-            lock.unlock()
             return existing
         }
 
         let newKey = P256.Signing.PrivateKey()
-        savePersistedKey(newKey)
-        lock.lock()
-        cachedPrivateKey = newKey
-        lock.unlock()
+        // Never overwrite an existing Keychain item if the device is currently locked and
+        // Keychain read failed with errSecInteractionNotAllowed.
+        if !lastKeychainReadWasInteractionNotAllowed {
+            savePersistedKey(newKey)
+            cachedPrivateKey = newKey
+        }
         return newKey
     }
+
+    private var lastKeychainReadWasInteractionNotAllowed = false
 
     /// Load the persisted key. On iOS the data-protection Keychain is the right, secure store. On
     /// macOS we use a 0600 file in Application Support instead: a Developer-ID (non-App-Store) app
@@ -148,6 +149,7 @@ public final class CryptoIdentityService: @unchecked Sendable {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        lastKeychainReadWasInteractionNotAllowed = (status == errSecInteractionNotAllowed)
         guard status == errSecSuccess, let data = item as? Data else {
             return nil
         }

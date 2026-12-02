@@ -38,12 +38,8 @@ jobs:
       - name: Run core tests
         run: swift test
 
-      # Reviewed SwiftTerm 1.20.0 plugin only; keep fingerprint validation enabled.
-      # This build tool writes version metadata into its sandboxed output folder.
-      - name: Trust pinned SwiftTerm build plugin
-        run: |
-          mkdir -p "$HOME/Library/org.swift.swiftpm/security"
-          cp .github/swiftpm/plugins.json "$HOME/Library/org.swift.swiftpm/security/plugins.json"
+      - name: Verify appcast signatures
+        run: python3 scripts/verify-appcast-signatures.py
 
       - name: Generate active app projects from shared specs
         run: |
@@ -51,6 +47,7 @@ jobs:
           xcodegen generate --spec project.yml
           xcodegen generate --spec vampstream-project.yml
           xcodegen generate --spec macclient-project.yml
+          xcodegen generate --spec macclient-appstore-project.yml
 
       - name: Resolve app dependencies
         run: >-
@@ -58,7 +55,7 @@ jobs:
           -resolvePackageDependencies
           -project RemoteDesktopToolApps.xcodeproj
 
-      - name: Build host
+      - name: Build Vamp Sync host
         run: >-
           xcodebuild
           -project RemoteDesktopToolApps.xcodeproj
@@ -68,7 +65,7 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           build
 
-      - name: Build terminal-only macOS host
+      - name: Build terminal-only macOS host (shared-source verification)
         run: >-
           xcodebuild
           -project RemoteDesktopToolApps.xcodeproj
@@ -78,17 +75,7 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           build
 
-      - name: Build menu-bar mini host
-        run: >-
-          xcodebuild
-          -project RemoteDesktopToolApps.xcodeproj
-          -scheme VampMiniHost
-          -configuration Debug
-          -destination 'platform=macOS'
-          CODE_SIGNING_ALLOWED=NO
-          build
-
-      - name: Build iOS terminal client
+      - name: Build iOS terminal client (shared-source verification)
         run: >-
           xcodebuild
           -project RemoteDesktopToolApps.xcodeproj
@@ -111,11 +98,6 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           CODE_SIGNING_REQUIRED=NO
           build
-
-      - name: Generate Vamp Stream project
-        run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen generate --spec vampstream-project.yml
 
       - name: Build Vamp Stream (release device slice)
         # Stream owns sources outside the shared ClientiOS SwiftPM target.
@@ -150,11 +132,21 @@ jobs:
           -configuration Release -destination 'generic/platform=iOS'
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 
-      - name: Build Vamp Control macOS
-        run: >-
-          xcodebuild -quiet -project MacClient.xcodeproj -scheme MacClient
-          -configuration Release -destination 'generic/platform=macOS'
-          CODE_SIGNING_ALLOWED=NO build
+      - name: Build Vamp Control macOS & run MacClientTests
+        run: |
+          xcodebuild -quiet -project MacClient.xcodeproj -scheme MacClient \
+            -configuration Release -destination 'generic/platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -quiet -project MacClient.xcodeproj -scheme MacClient \
+            -configuration Debug -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO test
+
+      - name: Build Vamp Control macOS App Store edition
+        run: |
+          xcodebuild -quiet -project MacClient-AppStore.xcodeproj -scheme MacClientAppStore \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath .derived-store-control CODE_SIGNING_ALLOWED=NO build
+          python3 scripts/verify-vamp-store-bundle.py control '.derived-store-control/Build/Products/Release/Vamp Control.app'
 
   test-arm64:
     # Release hosts and IPAs ship arm64, but the main build job runs on an

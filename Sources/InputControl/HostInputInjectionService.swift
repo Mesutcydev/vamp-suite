@@ -55,10 +55,9 @@ public final class HostInputInjectionService: InputInjectionServiceProtocol, @un
 
         switch InputCoordinateTranslator.translateToGlobal(command, layout: layout) {
         case .success(let translated):
-            let confined = confinesPointerToLayout()
-                ? InputCoordinateTranslator.clamp(translated, to: layout.virtualBounds)
-                : translated
-            try executeCommand(confined)
+            let confinement = confinesPointerToLayout() ? layout.virtualBounds : nil
+            let confined = confinement.map { InputCoordinateTranslator.clamp(translated, to: $0) } ?? translated
+            try executeCommand(confined, confinedTo: confinement)
         case .failure(let error):
             logger.warning("Coordinate translation failed: \(error.localizedDescription)")
             throw error
@@ -88,17 +87,17 @@ public final class HostInputInjectionService: InputInjectionServiceProtocol, @un
 
     // MARK: - Command Execution
 
-    private func executeCommand(_ command: InputCommand) throws {
+    private func executeCommand(_ command: InputCommand, confinedTo confinement: DesktopRect? = nil) throws {
         switch command {
         case .pointerMove(let move):
             if move.isAbsolute {
                 try bridge.postMouseMove(to: move.location)
             } else {
-                try bridge.postMouseMoveRelative(deltaX: move.location.x, deltaY: move.location.y)
+                try bridge.postMouseMoveRelative(deltaX: move.location.x, deltaY: move.location.y, confinedTo: confinement)
             }
 
         case .pointerButton(let btn):
-            try bridge.postMouseButton(btn.button, action: btn.action, at: btn.location)
+            try bridge.postMouseButton(btn.button, action: btn.action, at: btn.location, confinedTo: confinement)
 
         case .scroll(let scroll):
             try bridge.postScroll(deltaX: scroll.deltaX, deltaY: scroll.deltaY, isPrecise: scroll.isPrecise)

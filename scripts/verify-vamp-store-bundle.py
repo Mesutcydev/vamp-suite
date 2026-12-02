@@ -31,8 +31,22 @@ assert info['CFBundleDisplayName'] == {
 assert info['VampDistributionChannel'] == args.channel, \
     f"Wrong distribution channel: {info['VampDistributionChannel']!r}, expected {args.channel!r}"
 assert all(info.get(key) for key in ['CFBundleShortVersionString', 'CFBundleVersion']), 'Missing version'
+assert 'ITSAppUsesNonExemptEncryption' in info, 'Missing ITSAppUsesNonExemptEncryption in Info.plist'
 resources = contents / 'Resources' if is_mac else contents
-assert (resources / 'PrivacyInfo.xcprivacy').is_file(), 'Missing privacy manifest'
+privacy_manifest = resources / 'PrivacyInfo.xcprivacy'
+assert privacy_manifest.is_file(), 'Missing privacy manifest'
+with privacy_manifest.open('rb') as source:
+    privacy = plistlib.load(source)
+declared_apis = {entry.get('NSPrivacyAccessedAPIType') for entry in privacy.get('NSPrivacyAccessedAPITypes', [])}
+required_apis = {
+    'NSPrivacyAccessedAPICategoryUserDefaults',
+    'NSPrivacyAccessedAPICategoryFileTimestamp',
+    'NSPrivacyAccessedAPICategorySystemBootTime',
+}
+if args.product == 'sync':
+    required_apis.add('NSPrivacyAccessedAPICategoryDiskSpace')
+missing_apis = sorted(required_apis - declared_apis)
+assert not missing_apis, f'Privacy manifest missing Required Reason APIs: {missing_apis}'
 updater_components = {'Sparkle.framework', 'Autoupdate', 'Updater.app',
                       'org.sparkle-project.Downloader.xpc', 'org.sparkle-project.Installer.xpc'}
 assert not any(path.name in updater_components for path in args.app.rglob('*')), 'External updater bundled'

@@ -114,6 +114,11 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
     }
 
     public func postMouseMoveRelative(deltaX: Double, deltaY: Double) throws {
+        try postMouseMoveRelative(deltaX: deltaX, deltaY: deltaY, confinedTo: nil)
+    }
+
+    public func postMouseMoveRelative(deltaX: Double, deltaY: Double, confinedTo rect: DesktopRect?) throws {
+        guard deltaX.isFinite, deltaY.isFinite else { return }
         // Anchor the delta to our internal last-posted position rather than re-reading the
         // live cursor each event. Seed from the live cursor only when the anchor is nil
         // (session start / first move after an absolute move), which avoids compounding
@@ -128,12 +133,19 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             anchor = currentEvent.location
         }
         var newPoint = CGPoint(x: anchor.x + deltaX, y: anchor.y + deltaY)
-        // Clamp to the union of all displays so a fast flick can't strand the
-        // cursor off-screen or warp it to a non-streamed display.
-        let bounds = Self.globalDisplayBounds()
+        // Clamp to the confinement rect when streaming a single window, or the union
+        // of all displays otherwise, so a fast flick can't escape the streamed region.
+        let bounds: CGRect
+        if let rect, rect.size.width > 0, rect.size.height > 0 {
+            bounds = CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+        } else {
+            bounds = Self.globalDisplayBounds()
+        }
         if !bounds.isInfinite, !bounds.isNull {
-            newPoint.x = min(max(newPoint.x, bounds.minX), bounds.maxX - 1)
-            newPoint.y = min(max(newPoint.y, bounds.minY), bounds.maxY - 1)
+            let maxX = max(bounds.minX, bounds.maxX - 1)
+            let maxY = max(bounds.minY, bounds.maxY - 1)
+            newPoint.x = min(max(newPoint.x, bounds.minX), maxX)
+            newPoint.y = min(max(newPoint.y, bounds.minY), maxY)
         }
 
         // Store the clamped position as the new anchor for the next relative delta.
@@ -201,7 +213,11 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
     // MARK: - Mouse Button
 
     public func postMouseButton(_ button: MouseButton, action: ButtonAction, at point: DesktopPoint?) throws {
-        let cgPoint: CGPoint
+        try postMouseButton(button, action: action, at: point, confinedTo: nil)
+    }
+
+    public func postMouseButton(_ button: MouseButton, action: ButtonAction, at point: DesktopPoint?, confinedTo rect: DesktopRect?) throws {
+        var cgPoint: CGPoint
         if let point {
             cgPoint = CGPoint(x: point.x, y: point.y)
             // A button at an explicit point moves the cursor there — treat it as an
@@ -209,6 +225,12 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             withStateLock { _lastPostedPoint = cgPoint }
         } else {
             cgPoint = CGEvent(source: nil)?.location ?? .zero
+        }
+        if let rect, rect.size.width > 0, rect.size.height > 0 {
+            let maxX = max(rect.origin.x, rect.origin.x + rect.size.width - 1)
+            let maxY = max(rect.origin.y, rect.origin.y + rect.size.height - 1)
+            cgPoint.x = min(max(cgPoint.x, rect.origin.x), maxX)
+            cgPoint.y = min(max(cgPoint.y, rect.origin.y), maxY)
         }
 
         let cgButton = cgMouseButton(for: button)
@@ -308,6 +330,7 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
     // MARK: - Scroll
 
     public func postScroll(deltaX: Double, deltaY: Double, isPrecise: Bool) throws {
+        guard deltaX.isFinite, deltaY.isFinite else { return }
         let units: CGScrollEventUnit = isPrecise ? .pixel : .line
 
         // Accumulate sub-unit deltas instead of truncating each event to zero.

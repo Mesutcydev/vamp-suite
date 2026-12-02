@@ -23,14 +23,17 @@ struct MacSettingsScreen: View {
     @AppStorage("client.clipboard.enabled") private var clipboardEnabled = true
     /// Vamp Assistant pairing is an experimental option for a future app, off by default.
     @AppStorage(MacExperiments.assistantKey) private var assistantEnabled = false
+    @AppStorage(MacMenuBarPreference.storageKey) private var menuBarPreference = MacMenuBarPreference.disabledValue
 
     // Vamp Pro tab (store builds only).
-    @StateObject private var unlock = StreamingUnlockStore()
-    @StateObject private var usage = DailyStreamingUsage()
+    @ObservedObject var unlock: StreamingUnlockStore
+    @ObservedObject var usage: DailyStreamingUsage
     @State private var showsPaywall = false
 
-    init(environment: ClientAppEnvironment) {
+    init(environment: ClientAppEnvironment, usage: DailyStreamingUsage, unlock: StreamingUnlockStore) {
         self.environment = environment
+        self.usage = usage
+        self.unlock = unlock
         _trustedHostsVM = StateObject(wrappedValue: ClientTrustedHostsViewModel(
             peerStore: environment.trustedPeerStore
         ))
@@ -164,17 +167,8 @@ struct MacSettingsScreen: View {
 
     private var menuBarItemEnabled: Binding<Bool> {
         Binding(
-            get: {
-                MacMenuBarPreference.isEnabled(
-                    UserDefaults.standard.string(forKey: MacMenuBarPreference.storageKey) ?? ""
-                )
-            },
-            set: {
-                UserDefaults.standard.set(
-                    MacMenuBarPreference.storedValue(enabled: $0),
-                    forKey: MacMenuBarPreference.storageKey
-                )
-            }
+            get: { MacMenuBarPreference.isEnabled(menuBarPreference) },
+            set: { menuBarPreference = MacMenuBarPreference.storedValue(enabled: $0) }
         )
     }
 

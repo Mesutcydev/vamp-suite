@@ -79,18 +79,21 @@ targets:
     settings:
       base:
         MARKETING_VERSION: 2.0.0
-        CURRENT_PROJECT_VERSION: 74
+        CURRENT_PROJECT_VERSION: 75
         VAMP_DISTRIBUTION_CHANNEL: website
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.macclient
         PRODUCT_NAME: Vamp Control macOS
         INFOPLIST_FILE: MacClient/Resources/MacClient-Info.plist
         GENERATE_INFOPLIST_FILE: NO
         # Non-sandboxed direct-distribution entitlements (mirrors the host website build).
-        # The sandboxed MacClient.entitlements is kept for the manual MAS build.
-        CODE_SIGN_ENTITLEMENTS: MacClient/Resources/MacClient-Release.entitlements
+        # Applied in Release only so Debug builds keep get-task-allow for LLDB debugging.
+        # The sandboxed MacClient.entitlements is kept for the Mac App Store build.
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: ControlGlassIcon
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS: MacClient/Resources/MacClient-Release.entitlements
     dependencies:
       - package: RemoteDesktopTool
         product: SharedModels
@@ -112,7 +115,7 @@ targets:
   MacClientTests:
     type: bundle.unit-test
     platform: macOS
-    deploymentTarget: "14.0"
+    deploymentTarget: "13.0"
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

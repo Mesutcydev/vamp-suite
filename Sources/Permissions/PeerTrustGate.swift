@@ -129,8 +129,15 @@ public actor PeerTrustGate {
             guard pendingPromptPeerID == nil else {
                 return false
             }
+            let token = UUID()
             pendingPromptPeerID = id
-            defer { pendingPromptPeerID = nil }
+            pendingPromptToken = token
+            defer {
+                if pendingPromptToken == token {
+                    pendingPromptPeerID = nil
+                    pendingPromptToken = nil
+                }
+            }
 
             guard let handler = approvalHandler else {
                 logger.warning("evaluateAndPrompt: approvalHandler is nil — peer \(id.uuidString, privacy: .public) rejected silently")
@@ -152,10 +159,13 @@ public actor PeerTrustGate {
         }
     }
 
+    private var pendingPromptToken: UUID?
+
     /// Cancel any pending approval prompt, clearing `pendingPromptPeerID` so
     /// future connections aren't silently rejected.
     public func cancelPendingPrompt() {
         pendingPromptPeerID = nil
+        pendingPromptToken = nil
     }
 
     /// Verify that a fingerprint matches a previously stored trusted peer.

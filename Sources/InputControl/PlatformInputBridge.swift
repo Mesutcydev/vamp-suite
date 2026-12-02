@@ -13,8 +13,14 @@ public protocol PlatformInputBridge: Sendable {
     /// Post a relative mouse move (delta) event.
     func postMouseMoveRelative(deltaX: Double, deltaY: Double) throws
 
+    /// Post a relative mouse move clamped to an optional global confinement rect (e.g. a streamed window).
+    func postMouseMoveRelative(deltaX: Double, deltaY: Double, confinedTo rect: DesktopRect?) throws
+
     /// Post a mouse button event (down / up / click / doubleClick).
     func postMouseButton(_ button: MouseButton, action: ButtonAction, at point: DesktopPoint?) throws
+
+    /// Post a mouse button event with an optional confinement rect for location-less clicks.
+    func postMouseButton(_ button: MouseButton, action: ButtonAction, at point: DesktopPoint?, confinedTo rect: DesktopRect?) throws
 
     /// Post a scroll wheel event (vertical and/or horizontal).
     func postScroll(deltaX: Double, deltaY: Double, isPrecise: Bool) throws
@@ -33,6 +39,12 @@ public protocol PlatformInputBridge: Sendable {
 }
 
 public extension PlatformInputBridge {
+    func postMouseMoveRelative(deltaX: Double, deltaY: Double, confinedTo rect: DesktopRect?) throws {
+        try postMouseMoveRelative(deltaX: deltaX, deltaY: deltaY)
+    }
+    func postMouseButton(_ button: MouseButton, action: ButtonAction, at point: DesktopPoint?, confinedTo rect: DesktopRect?) throws {
+        try postMouseButton(button, action: action, at: point)
+    }
     func releaseHeldPointerButton() {}
     func releaseHeldKeys() {}
 }

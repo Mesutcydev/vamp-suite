@@ -320,7 +320,6 @@ actor HostFileTransferManager {
                 isEnabled: settings.isEnabled,
                 maxBytes: settings.maxFileSizeBytes,
                 requireConfirmation: settings.requireConfirmation,
-                destination: settings.scopedSaveDirectory(),
                 destinationDescription: settings.effectiveSaveLocationDisplayName
             )
         }
@@ -333,13 +332,16 @@ actor HostFileTransferManager {
             await sendResponse(rejectEnvelope(reason: "File too large for this Mac.", offer: offer))
             return
         }
-        guard let scopedDirectory = settingsSnapshot.destination else {
-            await sendResponse(rejectEnvelope(reason: "Choose a save folder in Vamp Host settings first.", offer: offer))
+        guard let scopedDirectory = await MainActor.run(body: { settings.scopedSaveDirectory() }) else {
+            await sendResponse(rejectEnvelope(reason: "Choose a save folder in Vamp Sync settings first.", offer: offer))
             return
         }
         // Refuse a file that would fill the disk (a full startup volume breaks more than the transfer).
         if let free = Self.availableCapacity(at: scopedDirectory.url),
            offer.fileSize > free - Self.freeSpaceReserveBytes {
+            if scopedDirectory.stopAccessing {
+                scopedDirectory.url.stopAccessingSecurityScopedResource()
+            }
             await sendResponse(rejectEnvelope(reason: "Not enough free space on this Mac.", offer: offer))
             return
         }

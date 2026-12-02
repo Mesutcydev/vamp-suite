@@ -130,6 +130,7 @@ final class MacMenuBarController: NSObject, ObservableObject {
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu(title: "Connection Controls")
+        menu.autoenablesItems = false
         let status = NSMenuItem(title: tooltip, action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
@@ -156,7 +157,11 @@ final class MacMenuBarController: NSObject, ObservableObject {
     }
 
     @objc private func showApplication() {
-        NSApp.activate(ignoringOtherApps: true)
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         NSApp.windows.first(where: \.canBecomeKey)?.makeKeyAndOrderFront(nil)
     }
 

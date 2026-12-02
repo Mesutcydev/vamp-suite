@@ -2,31 +2,19 @@ import Combine
 import SwiftUI
 import SharedUI
 
-private struct OnChangeCompatModifier<Value: Equatable>: ViewModifier {
-    let value: Value
-    let action: (Value) -> Void
-
-    @State private var previousValue: Value?
-
-    func body(content: Content) -> some View {
-        content.onReceive(Just(value)) { newValue in
-            guard let previousValue else {
-                self.previousValue = newValue
-                return
-            }
-            guard previousValue != newValue else { return }
-            self.previousValue = newValue
-            action(newValue)
-        }
-    }
-}
-
 extension View {
+    @ViewBuilder
     func onChangeCompat<Value: Equatable>(
         of value: Value,
         perform action: @escaping (Value) -> Void
     ) -> some View {
-        modifier(OnChangeCompatModifier(value: value, action: action))
+        if #available(iOS 17.0, macOS 14.0, *) {
+            onChange(of: value) { _, newValue in
+                action(newValue)
+            }
+        } else {
+            onChange(of: value, perform: action)
+        }
     }
 }
 
@@ -95,11 +83,18 @@ struct ClientiOSApp: App {
                 if !observersInstalled {
                     observersInstalled = true
                     keepaliveService.installObservers()
-                    keepaliveService.onWakeRequested = { [weak environment = environment] in
-                        guard let environment else { return }
+                    keepaliveService.onWakeRequested = { [weak environment = environment, weak appLock = appLock] in
+                        guard let environment, appLock?.isLocked != true else { return }
                         Task { @MainActor in
                             await environment.sessionCoordinator.reconnectLast()
                         }
+                    }
+                }
+            }
+            .onChange(of: appLock.isLocked) { _, locked in
+                if !locked && scenePhase == .active {
+                    Task { @MainActor in
+                        await environment.sessionCoordinator.reconnectLast()
                     }
                 }
             }
@@ -124,6 +119,7 @@ struct ClientiOSApp: App {
                 case .active:
                     appLock.handleSceneActive()
                     keepaliveService.end()
+                    guard !appLock.isLocked else { return }
                     Task { @MainActor in
                         await environment.sessionCoordinator.reconnectLast()
                     }

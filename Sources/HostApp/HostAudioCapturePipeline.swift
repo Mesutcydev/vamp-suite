@@ -68,10 +68,10 @@ actor HostAudioCapturePipeline: @preconcurrency CaptureAudioReceiver {
         // own AudioFrameMessage. `encodeToOpus` returns nil only when Opus can't be used
         // for this stream (rate/channels) — then we fall through to AAC.
         if preferOpus, let packets = encodeToOpus(sampleBuffer, sampleRate: sampleRate, channelCount: channelCount) {
-            for packet in packets {
+            for (index, packet) in packets.enumerated() {
                 let message = AudioFrameMessage(
                     frameID: frameCounter,
-                    sampleTime: sampleTime,
+                    sampleTime: sampleTime + Double(index) * 0.020,
                     audioData: packet,
                     sampleRate: sampleRate,
                     channelCount: channelCount,

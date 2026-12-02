@@ -19,1515 +19,6 @@ private extension View {
         self.fullScreenCover(isPresented: isPresented, content: content)
 #endif
     }
-
-    @ViewBuilder
-    func liquidGlassPill() -> some View {
-        prGlassSurface(in: Capsule(style: .continuous))
-    }
-}
-
-@available(iOS 16.1, *)
-struct MirrorScreen: View {
-    let environment: ClientAppEnvironment
-
-    @StateObject private var rendererVM: VideoRendererViewModel
-    @StateObject private var statsVM: SessionStatsViewModel
-    @ObservedObject private var hostsVM: HostsListViewModel
-    @StateObject private var fileTransferManager: ClientFileTransferManager
-    @ObservedObject private var sessionCoordinator: ClientSessionCoordinator
-    @State private var pendingHostID: UUID?
-    @State private var isFullscreenPresented = false
-    @State private var isHostPickerPresented = false
-    @State private var screenshotStatus = ""
-    @State private var isDisconnectPending = false
-    @State private var isScanningHosts = false
-    @State private var diagFramesRx: UInt64 = 0
-    @State private var diagBytesRx: UInt64 = 0
-    @State private var diagDecodeErrors: UInt64 = 0
-    private let screenshotService = SessionScreenshotService()
-
-    init(environment: ClientAppEnvironment) {
-        self.environment = environment
-        self.sessionCoordinator = environment.sessionCoordinator
-        _rendererVM = StateObject(
-            wrappedValue: VideoRendererViewModel(webRTCSessionManager: environment.webRTCSessionManager)
-        )
-        _statsVM = StateObject(
-            wrappedValue: SessionStatsViewModel(
-                webRTCSessionManager: environment.webRTCSessionManager,
-                sessionCoordinator: environment.sessionCoordinator
-            )
-        )
-        self.hostsVM = environment.sharedHostsViewModel
-        _fileTransferManager = StateObject(
-            wrappedValue: ClientFileTransferManager(
-                webRTCSessionManager: environment.webRTCSessionManager,
-                sessionCoordinator: environment.sessionCoordinator,
-                clientIdentity: environment.clientIdentity
-            )
-        )
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            PRScreenHeader(
-                title: "mirror",
-                host: sessionCoordinator.connectedHostName ?? "no-host",
-                latency: statsVM.latencyText,
-                state: headerState
-            )
-
-            ScrollView {
-                VStack(spacing: 12) {
-                    PRCard("stream") {
-                        ZStack(alignment: .topTrailing) {
-                            RoundedRectangle(cornerRadius: PR.r8)
-                                .fill(Color.black)
-                                .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                                .contentShape(RoundedRectangle(cornerRadius: PR.r8))
-                                .onTapGesture {
-                                    presentFullscreenIfPossible()
-                                }
-                                .overlay {
-                                    if let frame = rendererVM.latestPixelBuffer {
-#if canImport(UIKit) && !os(macOS)
-                                        VideoFrameRendererView(pixelBuffer: frame, renderer: rendererVM)
-                                            .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-#elseif os(macOS)
-                                        VideoFrameRendererViewMac(pixelBuffer: frame)
-                                            .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-#endif
-                                    } else {
-                                        VStack(spacing: 6) {
-                                            Image(systemName: "display")
-                                                .font(.system(size: 22, weight: .semibold))
-                                                .foregroundColor(PR.dim)
-                                            Text("waiting for frame")
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .foregroundColor(PR.dim)
-                                            if sessionCoordinator.activeSessionID != nil {
-                                                MirrorStreamDiagPanel(
-                                                    framesReceived: diagFramesRx,
-                                                    bytesReceived: diagBytesRx,
-                                                    framesDecoded: rendererVM.framesDecoded,
-                                                    decodeErrors: diagDecodeErrors
-                                                )
-                                                .padding(.top, 2)
-                                            }
-                                        }
-                                    }
-                                }
-
-                            if environment.showsStatsOverlay {
-                                MirrorHUD(
-                                    isDismissible: false,
-                                    fps: statsVM.fpsText,
-                                    latency: statsVM.latencyText,
-                                    bandwidth: statsVM.bitrateText,
-                                    onClose: nil
-                                )
-                                .padding(10)
-                            }
-                        }
-
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                            MirrorControlButton(icon: "desktopcomputer", label: "hosts", combo: "H") {
-                                isHostPickerPresented = true
-                            }
-                            MirrorControlButton(icon: "character.cursor.ibeam", label: "keys", combo: "K") {
-                                NotificationCenter.default.post(name: .prRequestTabChange, object: PRAppTab.keys.rawValue)
-                            }
-                            MirrorControlButton(icon: "rectangle.3.offgrid", label: "screens", combo: "S") {
-                                NotificationCenter.default.post(name: .prRequestTabChange, object: PRAppTab.screens.rawValue)
-                            }
-                            MirrorControlButton(icon: "camera", label: "capture", combo: "◉") {
-                                captureScreenshot()
-                            }
-                            MirrorControlButton(icon: "chart.bar", label: "stats", combo: "FPS") {
-                                environment.showsStatsOverlay.toggle()
-                            }
-                            MirrorControlButton(icon: "folder.badge.plus", label: "file", combo: "UP") {
-                                fileTransferManager.isImporterPresented = true
-                            }
-                            MirrorControlButton(icon: "arrow.left.arrow.right", label: "switch", combo: "⇥") {
-                                cycleDisplay()
-                            }
-                            MirrorControlButton(
-                                icon: isScanningHosts ? "dot.radiowaves.left.and.right" : "arrow.clockwise",
-                                label: isScanningHosts ? "scanning" : "scan",
-                                combo: "⟳"
-                            ) {
-                                scanHosts()
-                            }
-                            .disabled(isScanningHosts)
-                        }
-
-                        Button {
-                            presentFullscreenIfPossible()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text("fullscreen")
-                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                Spacer()
-                                Text("mouse + keyboard")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundColor(PR.dim)
-                            }
-                            .foregroundColor(sessionCoordinator.activeSessionID == nil ? PR.dim : PR.accent)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(PR.bg2)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: PR.r8)
-                                    .strokeBorder(sessionCoordinator.activeSessionID == nil ? PR.border : PR.accent.opacity(0.45))
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(sessionCoordinator.activeSessionID == nil || isFullscreenPresented)
-
-                        Button(action: primaryAction) {
-                            Text(primaryActionTitle)
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundColor(primaryActionEnabled ? PR.bg : PR.dim)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(primaryActionEnabled ? PR.accent : PR.bg2)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: PR.r8)
-                                        .strokeBorder(primaryActionEnabled ? PR.accent.opacity(0.45) : PR.border)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!primaryActionEnabled)
-
-                        if !streamHint.isEmpty {
-                            Text(LocalizedStringKey(streamHint))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(PR.dim)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        if !screenshotStatus.isEmpty {
-                            Text(screenshotStatus)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(PR.accent)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 14)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PR.bg.ignoresSafeArea())
-        .task {
-            rendererVM.onNeedsKeyframe = { [weak sessionCoordinator = sessionCoordinator] in
-                sessionCoordinator?.requestKeyframeRefresh(reason: "decode error")
-            }
-            rendererVM.startReceiving()
-            statsVM.start(refreshInterval: 1.0)
-            await hostsVM.start()
-        }
-        .task(id: sessionCoordinator.activeSessionID) {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                let d = environment.webRTCSessionManager.streamDiagnostics
-                diagFramesRx = d.framesReceived
-                diagBytesRx = d.bytesReceived
-                diagDecodeErrors = rendererVM.decoder.decodeErrors
-            }
-        }
-        .onDisappear {
-            if !isFullscreenPresented {
-                rendererVM.stopReceiving()
-            }
-            statsVM.stop()
-        }
-        .prFullscreenCompat(isPresented: $isFullscreenPresented) {
-            MirrorFullscreenStreamView(
-                environment: environment,
-                rendererVM: rendererVM,
-                statsVM: statsVM,
-                onClose: { isFullscreenPresented = false }
-            )
-            .ignoresSafeArea()
-        }
-        .onChangeCompat(of: sessionCoordinator.phase) { phase in
-            if phase != .receiving {
-                isDisconnectPending = false
-            }
-            if phase == .receiving, let id = pendingHostID {
-                hostsVM.markHostConnected(id)
-                pendingHostID = nil
-            }
-        }
-        .onChangeCompat(of: sessionCoordinator.activeSessionID) { sessionID in
-            guard sessionID != nil else { return }
-            // Resubscribe for each new session; frame stream tasks can end on disconnect.
-            rendererVM.startReceiving()
-        }
-        .confirmationDialog("available hosts", isPresented: $isHostPickerPresented, titleVisibility: .visible) {
-            if hostPickerHosts.isEmpty {
-                Button("No hosts found") {}
-                    .disabled(true)
-            } else {
-                ForEach(hostPickerHosts) { host in
-                    Button(hostPickerTitle(for: host)) {
-                        connect(to: host)
-                    }
-                }
-            }
-            Button("Open hosts tab") {
-                NotificationCenter.default.post(name: .prRequestTabChange, object: PRAppTab.hosts.rawValue)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            if hostPickerHosts.isEmpty {
-                if !terminalOnlyHosts.isEmpty {
-                    Text("No Vamp Host targets are available. This Mac is running Vamp Terminal Host; use Vamp Terminal for terminal tabs.")
-                } else {
-                    Text("Scan from the hosts tab if nothing appears here.")
-                }
-            } else {
-                Text("Select a Mac without leaving mirror.")
-            }
-        }
-        .fileImporter(
-            isPresented: $fileTransferManager.isImporterPresented,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                fileTransferManager.sendFile(url: url)
-            }
-        }
-    }
-
-    private var isConnecting: Bool {
-        if isStreamActive {
-            return false
-        }
-        switch sessionCoordinator.phase {
-        case .connecting, .signalingConnected, .negotiating, .waitingForMedia:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private var isStreamActive: Bool {
-        sessionCoordinator.phase == .receiving
-    }
-
-    private var primaryActionTitle: LocalizedStringKey {
-        if isDisconnectPending {
-            return "disconnecting..."
-        }
-        if isStreamActive || isConnecting {
-            return isConnecting ? "connecting..." : "disconnect"
-        }
-        if remoteControlHosts.isEmpty {
-            return terminalOnlyHosts.isEmpty ? "start stream (scan hosts first)" : "install Vamp Host to stream"
-        }
-        return "start stream"
-    }
-
-    private var primaryActionEnabled: Bool {
-        if isDisconnectPending { return false }
-        if isConnecting { return false }
-        if isStreamActive { return true }
-        return !remoteControlHosts.isEmpty
-    }
-
-    private var streamHint: String {
-        if sessionCoordinator.phase == .error {
-            return sessionCoordinator.blockedState?.message
-                ?? sessionCoordinator.errorMessage
-                ?? "stream failed to start"
-        }
-        if hostPickerHosts.isEmpty {
-            return "Open hosts tab and scan LAN, then return here to start stream."
-        }
-        return ""
-    }
-
-    private func cycleDisplay() {
-        let displays = environment.displayLayoutViewModel.displays
-        guard !displays.isEmpty else { return }
-
-        if let currentID = environment.displayLayoutViewModel.selectedDisplayID,
-           let idx = displays.firstIndex(where: { $0.id == currentID }) {
-            let next = displays[(idx + 1) % displays.count]
-            environment.displayLayoutViewModel.selectDisplay(id: next.id)
-        } else if let primary = environment.displayLayoutViewModel.primaryDisplay ?? displays.first {
-            environment.displayLayoutViewModel.selectDisplay(id: primary.id)
-        }
-    }
-
-    private func presentFullscreenIfPossible() {
-        guard sessionCoordinator.activeSessionID != nil else { return }
-        guard !isFullscreenPresented else { return }
-        isFullscreenPresented = true
-    }
-
-    private func captureScreenshot() {
-        guard let pixelBuffer = rendererVM.latestPixelBuffer else {
-            screenshotStatus = "no frame to capture"
-            return
-        }
-
-        do {
-            let url = try screenshotService.capture(pixelBuffer: pixelBuffer)
-            screenshotStatus = "saved: \(url.lastPathComponent)"
-            Task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                screenshotStatus = ""
-            }
-        } catch {
-            screenshotStatus = "screenshot failed"
-        }
-    }
-
-    private func primaryAction() {
-        if isStreamActive {
-            isDisconnectPending = true
-            Task { await sessionCoordinator.disconnect() }
-            return
-        }
-
-        guard let target = hostPickerHosts.first else {
-            return
-        }
-
-        connect(to: target)
-    }
-
-    private func scanHosts() {
-        guard !isScanningHosts else { return }
-        isScanningHosts = true
-        AppHaptics.selection()
-        Task {
-            await hostsVM.refresh()
-            await MainActor.run {
-                isScanningHosts = false
-            }
-        }
-    }
-
-    private var hostPickerHosts: [DiscoveredHostRow] {
-        // One entry per physical Mac (collapses old/new LAN IPs + the relay sibling).
-        remoteControlHosts
-    }
-
-    private var remoteControlHosts: [DiscoveredHostRow] {
-        hostsVM.displayHosts.filter { !$0.isTerminalOnlyHost }
-    }
-
-    private var terminalOnlyHosts: [DiscoveredHostRow] {
-        hostsVM.displayHosts.filter(\.isTerminalOnlyHost)
-    }
-
-    private func hostPickerTitle(for host: DiscoveredHostRow) -> String {
-        let status = host.isAvailable ? "online" : "saved"
-        return "\(host.title) · \(status)"
-    }
-
-    private func connect(to host: DiscoveredHostRow) {
-        guard !host.isTerminalOnlyHost else {
-            // Keep the mirror flow deterministic even if a terminal-only row is
-            // supplied by a stale picker or a future entry point.
-            return
-        }
-        pendingHostID = host.id
-        hostsVM.connect(to: host)
-        Task {
-            if isStreamActive || isConnecting || sessionCoordinator.activeSessionID != nil {
-                await sessionCoordinator.disconnect()
-            }
-            await sessionCoordinator.connect(
-                to: host.endpoint,
-                qualityPreset: environment.effectivePreferredQualityPreset
-            )
-        }
-    }
-
-    private var headerState: PRScreenHeader.State {
-        switch sessionCoordinator.phase {
-        case .receiving:
-            return .live
-        case .error:
-            return .error
-        default:
-            return isStreamActive ? .live : .idle
-        }
-    }
-}
-
-// MARK: - Simple Mode Home
-
-/// Simple Mode: an easier, friendlier front-end over the *same* functionality.
-/// Saved/discovered Macs show up as laptop tiles — tap one and it connects, then
-/// the exact same fullscreen stream (`MirrorFullscreenStreamView`) opens with
-/// identical controls. Nothing is removed: advanced config (quality, security,
-/// app lock and quality controls stay one tap away behind the gear. Built with the shared PR
-/// design language so it matches the rest of the app.
-@available(iOS 16.1, *)
-struct SimpleHomeView: View {
-    let environment: ClientAppEnvironment
-    @ObservedObject var appLock: AppLockService
-
-    @StateObject private var rendererVM: VideoRendererViewModel
-    @StateObject private var statsVM: SessionStatsViewModel
-    @ObservedObject private var hostsVM: HostsListViewModel
-    @ObservedObject private var sessionCoordinator: ClientSessionCoordinator
-    @Environment(\.scenePhase) private var scenePhase
-    /// When on, a connected session shows the live mirror inline on this home screen
-    /// (tap to go fullscreen) instead of auto-opening fullscreen. Mirrors the old
-    /// developer "stream" card. Off keeps the simple straight-to-fullscreen flow.
-    @AppStorage("client.ui.inlineStreamPreview") private var inlineStreamPreview = false
-    /// Set once the user confirms that Vamp Host is installed —
-    /// permanently hides the host download cards on the home screen. Settings still shows them.
-    @AppStorage("client.ui.vampHostInstalled") private var vampHostInstalled = false
-
-    @State private var manualAddress = ""
-    @State private var showManualConnect = false
-    @State private var showSettings = false
-    @State private var showStream = false
-    @State private var connectingHostID: UUID?
-    @State private var isScanning = false
-    @State private var wakingHostID: UUID?
-    @State private var wakeFeedback: String?
-    @State private var wakeFeedbackIsError = false
-    @State private var errorText: String?
-    @State private var pendingTailscaleHost: DiscoveredHostRow?
-    /// Set when the user taps a sleeping host that the OS can't wake remotely (Apple-Silicon on
-    /// Wi-Fi). Drives a guidance alert instead of a doomed wake.
-    @State private var pendingUnwakeableHost: DiscoveredHostRow?
-    /// Home host-promo dismissal: a session-only hide ("Not yet") plus the confirm prompt.
-    @State private var promoDismissedThisSession = false
-    @State private var showInstalledPrompt = false
-
-    private let columns = [
-        GridItem(.adaptive(minimum: 146, maximum: 220), spacing: 12)
-    ]
-
-    init(environment: ClientAppEnvironment, appLock: AppLockService) {
-        self.environment = environment
-        self.appLock = appLock
-        self.sessionCoordinator = environment.sessionCoordinator
-        self.hostsVM = environment.sharedHostsViewModel
-        _rendererVM = StateObject(
-            wrappedValue: VideoRendererViewModel(webRTCSessionManager: environment.webRTCSessionManager)
-        )
-        _statsVM = StateObject(
-            wrappedValue: SessionStatsViewModel(
-                webRTCSessionManager: environment.webRTCSessionManager,
-                sessionCoordinator: environment.sessionCoordinator
-            )
-        )
-    }
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            ScrollView {
-                VStack(spacing: 14) {
-                    if let errorText {
-                        errorBanner(errorText)
-                    }
-
-                    if inlineStreamPreview && sessionCoordinator.phase == .receiving {
-                        streamPreviewCard
-                    }
-
-                    if hosts.isEmpty {
-                        emptyState
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(hosts) { host in
-                                laptopTile(host)
-                            }
-                        }
-                    }
-
-                    connectByIPButton
-
-                    if !hosts.isEmpty && !vampHostInstalled && !promoDismissedThisSession {
-                        homeHostPromo
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 85)
-                .padding(.bottom, 28)
-            }
-            .refreshable { await scan() }
-
-            header
-                .zIndex(1)
-        }
-        .background { PRAppBackground() }
-        .overlay(alignment: .bottom) {
-            if let wakeFeedback {
-                wakeToast(wakeFeedback, isError: wakeFeedbackIsError)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .task {
-            rendererVM.onNeedsKeyframe = { [weak sessionCoordinator = sessionCoordinator] in
-                sessionCoordinator?.requestKeyframeRefresh(reason: "decode error")
-            }
-            rendererVM.startReceiving()
-            statsVM.start(refreshInterval: 1.0)
-            await hostsVM.start()
-        }
-        .onDisappear {
-            statsVM.stop()
-            if !showStream {
-                rendererVM.stopReceiving()
-            }
-        }
-        .onChangeCompat(of: scenePhase) { phase in
-            guard phase == .active else { return }
-            Task { await hostsVM.handleSceneBecameActive() }
-        }
-        .onChangeCompat(of: sessionCoordinator.activeSessionID) { sessionID in
-            guard sessionID != nil else { return }
-            // Resubscribe for each new session; the frame stream ends on disconnect.
-            rendererVM.startReceiving()
-        }
-        .onChangeCompat(of: sessionCoordinator.phase) { phase in
-            switch phase {
-            case .receiving:
-                connectingHostID = nil
-                errorText = nil
-                // Inline-preview mode shows the live mirror on this screen instead of
-                // jumping straight to fullscreen.
-                if !inlineStreamPreview && !showStream { showStream = true }
-            case .error:
-                connectingHostID = nil
-                showStream = false
-                // Prefer the host-permission-blocked message: when the Mac lacks Screen Recording /
-                // Accessibility, the accurate guidance is in blockedState — falling back to the
-                // generic network message here told users to check Wi-Fi for a permission problem.
-                errorText = sessionCoordinator.blockedState?.message
-                    ?? sessionCoordinator.errorMessage
-                    ?? "Couldn’t reach that Mac. Make sure Vamp Host is open on the same network."
-            case .idle:
-                connectingHostID = nil
-                showStream = false
-            default:
-                break
-            }
-        }
-        .prFullscreenCompat(isPresented: $showStream) {
-            MirrorFullscreenStreamView(
-                environment: environment,
-                rendererVM: rendererVM,
-                statsVM: statsVM,
-                onClose: {
-                    showStream = false
-                    // With the inline preview on, closing fullscreen returns to the inline
-                    // mirror — keep the session alive; its disconnect button ends it.
-                    if !inlineStreamPreview {
-                        Task { await sessionCoordinator.disconnect() }
-                    }
-                }
-            )
-            .ignoresSafeArea()
-        }
-        .overlay {
-            if connectingHostID != nil {
-                connectingOverlay
-            }
-        }
-        .sheet(isPresented: $showManualConnect) {
-            manualConnectSheet
-        }
-        .sheet(isPresented: $showSettings) {
-            ConfigScreen(environment: environment, appLock: appLock)
-                .presentationDragIndicator(.visible)
-        }
-        .alert("Turn on Tailscale", isPresented: Binding(
-            get: { pendingTailscaleHost != nil },
-            set: { if !$0 { pendingTailscaleHost = nil } }
-        )) {
-            Button("Open Tailscale") {
-                openTailscaleApp()
-                pendingTailscaleHost = nil
-            }
-            Button("Connect anyway") {
-                let host = pendingTailscaleHost
-                pendingTailscaleHost = nil
-                if let host { startConnect(host) }
-            }
-            Button("Cancel", role: .cancel) { pendingTailscaleHost = nil }
-        } message: {
-            Text("This looks like a Tailscale address. Make sure the Tailscale VPN is connected on this iPhone, then try again — otherwise the host can’t be reached.")
-        }
-        .alert("This Mac can’t be woken remotely", isPresented: Binding(
-            get: { pendingUnwakeableHost != nil },
-            set: { if !$0 { pendingUnwakeableHost = nil } }
-        )) {
-            Button("Wake anyway") {
-                let host = pendingUnwakeableHost
-                pendingUnwakeableHost = nil
-                if let host { wake(host) }
-            }
-            Button("Cancel", role: .cancel) { pendingUnwakeableHost = nil }
-        } message: {
-            Text("It’s an Apple-Silicon Mac on Wi-Fi, which macOS can’t wake from sleep over the network without an Apple TV/HomePod acting as a Sleep Proxy.\n\nFix: on the Mac, open Vamp Host → Settings → turn on “Keep Mac Awake & Reachable” (so it never sleeps), or connect it via Ethernet. Tap “Wake anyway” to try regardless (works if a Sleep Proxy is on the network).")
-        }
-        .alert("Is Vamp Host installed on your Mac?", isPresented: $showInstalledPrompt) {
-            Button("Yes, it’s installed") {
-                vampHostInstalled = true
-                AppHaptics.selection()
-            }
-            Button("Not yet") {
-                promoDismissedThisSession = true
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Vamp Host is the Mac app this controls. If it’s already installed, we’ll stop showing the download card here. You can still find it in settings.")
-        }
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(spacing: 11) {
-            ZStack {
-                Circle()
-                    .fill(headerDot.opacity(0.16))
-                    .frame(width: 34, height: 34)
-                Circle()
-                    .fill(headerDot)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: headerDot.opacity(0.55), radius: 4)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Vamp Control")
-                    .font(.headline)
-                    .foregroundColor(PR.fg)
-                Text(headerSubtitle)
-                    .font(.caption)
-                    .foregroundColor(PR.fg2)
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            headerButton(icon: isScanning ? "dot.radiowaves.left.and.right" : "arrow.clockwise") {
-                Task { await scan() }
-            }
-            .disabled(isScanning)
-
-            headerButton(icon: "slider.horizontal.3") {
-                showSettings = true
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .prGlassSurface(
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-    }
-
-    private func headerButton(icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(PR.accent)
-                .frame(width: 36, height: 36)
-                .background(PR.fg.opacity(0.06), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(PRGlassPressButtonStyle())
-    }
-
-    private var headerDot: Color {
-        switch sessionCoordinator.phase {
-        case .receiving: return PR.accent
-        case .error: return PR.err
-        default: return connectingHostID != nil ? PR.warn : PR.accent2
-        }
-    }
-
-    private var headerSubtitle: String {
-        if sessionCoordinator.phase == .receiving {
-            return sessionCoordinator.connectedHostName ?? "live session"
-        }
-        let remoteCount = remoteControlHosts.filter(\.isAvailable).count
-        let terminalCount = terminalOnlyHosts.filter(\.isAvailable).count
-        if remoteCount == 0, terminalCount > 0 {
-            return "no remote-control hosts · \(terminalCount) terminal host"
-        }
-        if terminalCount > 0 {
-            return "tap a laptop to connect · \(remoteCount) remote · \(terminalCount) terminal"
-        }
-        return "tap a laptop to connect · \(remoteCount) online"
-    }
-
-    // MARK: Inline stream preview
-
-    /// The "stream starts when connected" view brought over from the old developer mode:
-    /// a live mirror inline on the home screen, tappable to go fullscreen, plus fullscreen
-    /// and disconnect controls. Only shown while connected and when the option is enabled.
-    private var streamPreviewCard: some View {
-        VStack(spacing: 10) {
-            ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: PR.r8)
-                    .fill(Color.black)
-                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                    .contentShape(RoundedRectangle(cornerRadius: PR.r8))
-                    .onTapGesture { showStream = true }
-                    .overlay {
-                        if let frame = rendererVM.latestPixelBuffer {
-#if canImport(UIKit) && !os(macOS)
-                            VideoFrameRendererView(pixelBuffer: frame, renderer: rendererVM)
-                                .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-#elseif os(macOS)
-                            VideoFrameRendererViewMac(pixelBuffer: frame)
-                                .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-#endif
-                        } else {
-                            VStack(spacing: 6) {
-                                Image(systemName: "display")
-                                    .font(.system(size: 22, weight: .semibold))
-                                    .foregroundColor(PR.dim)
-                                Text("waiting for frame")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(PR.dim)
-                            }
-                        }
-                    }
-
-                if environment.showsStatsOverlay {
-                    MirrorHUD(
-                        isDismissible: false,
-                        fps: statsVM.fpsText,
-                        latency: statsVM.latencyText,
-                        bandwidth: statsVM.bitrateText,
-                        onClose: nil
-                    )
-                    .padding(10)
-                }
-            }
-
-            HStack(spacing: 10) {
-                streamPreviewButton(icon: "arrow.up.left.and.arrow.down.right", label: "fullscreen", tint: PR.accent) {
-                    showStream = true
-                }
-                streamPreviewButton(icon: "stop.circle", label: "disconnect", tint: PR.err) {
-                    Task { await sessionCoordinator.disconnect() }
-                }
-            }
-        }
-        .padding(14)
-        .prGlassSurface(
-            in: RoundedRectangle(cornerRadius: PR.rCard, style: .continuous)
-        )
-    }
-
-    private func streamPreviewButton(icon: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-            }
-            .foregroundColor(tint)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .prGlassSurface(
-                in: RoundedRectangle(cornerRadius: PR.r8, style: .continuous),
-                isInteractive: true
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PRGlassPressButtonStyle())
-    }
-
-    // MARK: Laptop tiles
-
-    @ViewBuilder
-    private func laptopTile(_ host: DiscoveredHostRow) -> some View {
-        if host.isTerminalOnlyHost {
-            TerminalOnlyHostTile(
-                title: host.title,
-                hostname: host.endpoint.hostname,
-                isOnline: host.isAvailable
-            )
-        } else {
-            let online = host.isAvailable
-            let isConnecting = connectingHostID == host.id
-            let isWaking = wakingHostID == host.id
-            let wakeable = canWake(host)
-
-            Button {
-                tapTile(host)
-            } label: {
-                VStack(spacing: 12) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "laptopcomputer")
-                            .font(.system(size: 48, weight: .regular))
-                            .foregroundColor(online ? PR.accent : PR.dim)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 4)
-
-                        if host.isSaved {
-                            Image(systemName: "checkmark.shield.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(PR.accent)
-                        }
-                    }
-
-                    VStack(spacing: 3) {
-                        Text(host.title)
-                            .font(.headline)
-                            .foregroundColor(HostNameColor.color(for: host.id))
-                            .lineLimit(1)
-                        Text(host.endpoint.hostname)
-                            .font(.caption2.monospaced())
-                            .foregroundColor(PR.dim)
-                            .lineLimit(1)
-                    }
-
-                    tileStatus(host, online: online, isConnecting: isConnecting, isWaking: isWaking, wakeable: wakeable)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
-                .padding(.horizontal, 10)
-                .prGlassSurface(
-                    in: RoundedRectangle(cornerRadius: PR.rCard, style: .continuous),
-                    isInteractive: true
-                )
-                .opacity(online || wakeable ? 1 : 0.6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PRGlassPressButtonStyle())
-            .disabled(isConnecting || isWaking)
-            .contextMenu {
-                if wakeable {
-                    Button(isWaking ? "Waking…" : "Wake Host") { wake(host) }
-                        .disabled(isWaking)
-                }
-                if host.isSaved {
-                    Button(role: .destructive) {
-                        hostsVM.removeSavedHost(host.id)
-                    } label: {
-                        Label("Remove Saved Host", systemImage: "trash")
-                    }
-                } else {
-                    Button { hostsVM.saveHost(host.id) } label: {
-                        Label("Save Host", systemImage: "star")
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func tileStatus(_ host: DiscoveredHostRow, online: Bool, isConnecting: Bool, isWaking: Bool, wakeable: Bool) -> some View {
-        if isConnecting {
-            tilePill("connecting…", tint: PR.warn)
-        } else if isWaking {
-            tilePill("waking…", tint: PR.warn)
-        } else if online {
-            tilePill(signalLabel(for: host).lowercased(), tint: signalTint(for: host))
-        } else if wakeable {
-            tilePill("offline · wake", tint: PR.warn)
-        } else {
-            tilePill("offline", tint: PR.err)
-        }
-    }
-
-    private func tilePill(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.system(size: 9, weight: .bold, design: .monospaced))
-            .foregroundColor(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(tint.opacity(0.12))
-            .overlay(Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1))
-            .clipShape(Capsule())
-    }
-
-    // MARK: Connect by IP
-
-    private var connectByIPButton: some View {
-        Button {
-            showManualConnect = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "globe")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(PR.accent2)
-                    .frame(width: 38, height: 38)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("connect by address")
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundColor(PR.fg)
-                    Text("ip, hostname, or tailscale")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(PR.dim)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(PR.dim)
-            }
-            .padding(14)
-            .prGlassSurface(
-                in: RoundedRectangle(cornerRadius: PR.rCard, style: .continuous),
-                isInteractive: true
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PRGlassPressButtonStyle())
-    }
-
-    // MARK: Empty state
-
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: isScanning ? "dot.radiowaves.left.and.right" : "laptopcomputer.slash")
-                .font(.system(size: 40, weight: .regular))
-                .foregroundColor(PR.dim)
-                .padding(.top, 24)
-            Text(isScanning ? "scanning for macs…" : "no macs found yet")
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.fg)
-            Text("open Vamp Host on your Mac and make sure both devices share the same Wi-Fi, then scan. Away from your network? Tap “connect by address” below and enter the Mac’s Tailscale address.")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(PR.dim)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-
-            Button {
-                Task { await scan() }
-            } label: {
-                HStack(spacing: 8) {
-                    if isScanning {
-                        ProgressView().controlSize(.mini).tint(PR.bg)
-                    }
-                    Text(isScanning ? "scanning…" : "scan network")
-                }
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.bg)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .background(PR.accent)
-                .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-            }
-            .buttonStyle(.plain)
-            .disabled(isScanning)
-
-            HowItWorksCard()
-                .padding(.top, 4)
-
-            if !vampHostInstalled {
-                VampHostPromoCard.direct
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
-    }
-
-    // MARK: Home host promo (dismissible)
-
-    /// The Vamp Host download card shown on the home screen below "connect by address".
-    /// Dismissible: tapping ✕ asks whether the host is installed; "yes" hides it for good
-    /// (`vampHostInstalled`), "not yet" hides it until the next launch.
-    private var homeHostPromo: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("GET VAMP HOST")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .tracking(1.5)
-                    .foregroundColor(PR.dim)
-                Spacer()
-                Button {
-                    showInstalledPrompt = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(PR.dim)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(PR.bg2))
-                        .overlay(Circle().strokeBorder(PR.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-            }
-            VampHostPromoCard.direct
-        }
-    }
-
-    // MARK: Error banner
-
-    private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(PR.err)
-            Text(message)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(PR.fg)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 6)
-            Button {
-                errorText = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(PR.dim)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: PR.rCard, style: .continuous)
-                .fill(PR.err.opacity(0.10))
-                .overlay(RoundedRectangle(cornerRadius: PR.rCard).strokeBorder(PR.err.opacity(0.4)))
-        )
-    }
-
-    // MARK: Connecting overlay
-
-    private var connectingOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.45).ignoresSafeArea()
-            VStack(spacing: 16) {
-                ProgressView().controlSize(.large).tint(PR.accent)
-                Text("connecting…")
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundColor(PR.fg)
-                if let host = connectingHost {
-                    Text(host.title)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(PR.dim)
-                }
-                Button("cancel") {
-                    connectingHostID = nil
-                    Task { await sessionCoordinator.disconnect() }
-                }
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.err)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 9)
-                .overlay(Capsule().strokeBorder(PR.err.opacity(0.45), lineWidth: 1))
-            }
-            .padding(28)
-            .prGlassSurface(in: RoundedRectangle(cornerRadius: PR.rCard, style: .continuous))
-        }
-    }
-
-    // MARK: Manual connect sheet
-
-    private var manualConnectSheet: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("connect by address")
-                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                    .foregroundColor(PR.fg)
-                Spacer()
-                Button("done") { showManualConnect = false }
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundColor(PR.accent)
-                    .buttonStyle(.plain)
-            }
-            .padding(16)
-            .background(PR.bg2)
-            .overlay(Divider().overlay(PR.border), alignment: .bottom)
-
-            VStack(alignment: .leading, spacing: 12) {
-                TextField("192.168.1.42  ·  my-mac.tailnet.ts.net", text: $manualAddress)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundColor(PR.fg)
-#if canImport(UIKit) && !os(macOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-#endif
-                    .submitLabel(.go)
-                    .onSubmit { connectManualAddress() }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 12)
-                    .background(PR.bg2)
-                    .overlay(RoundedRectangle(cornerRadius: PR.r8).strokeBorder(PR.border, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-
-                Button {
-                    connectManualAddress()
-                } label: {
-                    Text("connect")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundColor(manualEnabled ? PR.bg : PR.dim)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(manualEnabled ? PR.accent : PR.bg2)
-                        .overlay(RoundedRectangle(cornerRadius: PR.r8).strokeBorder(manualEnabled ? PR.accent.opacity(0.45) : PR.border))
-                        .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-                }
-                .buttonStyle(.plain)
-                .disabled(!manualEnabled)
-
-                Text("default port is 9471 if you don’t specify one. for outside-lan access use the mac’s tailscale address.")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(PR.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-            }
-            .padding(16)
-        }
-        .background(PR.bg.ignoresSafeArea())
-        .presentationDetents([.medium])
-    }
-
-    private var manualEnabled: Bool {
-        !manualAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    // MARK: Data / actions
-
-    private var hosts: [DiscoveredHostRow] {
-        // One tile per physical Mac (collapses old/new LAN IPs + the relay sibling).
-        hostsVM.displayHosts
-    }
-
-    private var remoteControlHosts: [DiscoveredHostRow] {
-        hosts.filter { !$0.isTerminalOnlyHost }
-    }
-
-    private var terminalOnlyHosts: [DiscoveredHostRow] {
-        hosts.filter(\.isTerminalOnlyHost)
-    }
-
-    private var connectingHost: DiscoveredHostRow? {
-        guard let id = connectingHostID else { return nil }
-        return hosts.first { $0.id == id }
-    }
-
-    private func tapTile(_ host: DiscoveredHostRow) {
-        guard !host.isTerminalOnlyHost else {
-            // A terminal-only host is intentionally visible so the user knows
-            // it is installed, but it is not a valid remote-control target.
-            // Do not start a doomed WebRTC attempt just to discover that fact.
-            AppHaptics.warning()
-            return
-        }
-        if !host.isAvailable && canWake(host) {
-            // The host told us a magic packet can't wake it (Apple-Silicon on Wi-Fi). Don't burn a
-            // doomed 40s wake attempt — steer the user to "Keep Mac Awake" / Ethernet first, with a
-            // "Wake anyway" escape hatch for the case where a Sleep Proxy is actually present.
-            if host.endpoint.metadata.magicWakeCapable == false {
-                pendingUnwakeableHost = host
-                return
-            }
-            wake(host)
-            return
-        }
-        // Offline and only reachable over Tailscale: a wake signal can't travel over Tailscale,
-        // so be honest instead of attempting a doomed connect to a sleeping Mac.
-        if isWakeBlockedByRelay(host) {
-            showWakeInfo("Can’t wake over Tailscale — a wake signal only travels on the same Wi-Fi. Wake this Mac from its local network, or keep it awake in Vamp Host → Settings.", isError: true)
-            return
-        }
-        // Remind to enable the VPN before attempting a Tailscale/relay address —
-        // it won't resolve without Tailscale connected.
-        if isRelay(host) && sessionCoordinator.tailscaleVPNStatus == .inactive {
-            pendingTailscaleHost = host
-            return
-        }
-        startConnect(host)
-    }
-
-    private func isRelay(_ host: DiscoveredHostRow) -> Bool {
-        host.endpoint.hostname.contains("ts.net") || host.endpoint.hostname.hasPrefix("100.")
-    }
-
-    private func openTailscaleApp() {
-        #if canImport(UIKit) && !os(macOS)
-        if let url = URL(string: "tailscale://") {
-            UIApplication.shared.open(url)
-        }
-        #endif
-    }
-
-    private func startConnect(_ host: DiscoveredHostRow) {
-        AppHaptics.impact(.medium)
-        errorText = nil
-        connectingHostID = host.id
-        hostsVM.connect(to: host)
-        // Do NOT persist the host here. Saving on tap wrote typo'd / unreachable / rejected
-        // attempts to the saved list forever, and — because the tapped row carries no verified
-        // fingerprint yet — created a duplicate tile once Bonjour later discovered the same Mac
-        // with its real identity. Persistence now happens only after the host's signed answer is
-        // verified (HostsListViewModel.recordVerifiedHostIdentity), keyed by the canonical
-        // fingerprint, so it can never duplicate or save a failed attempt.
-        Task {
-            if sessionCoordinator.activeSessionID != nil {
-                await sessionCoordinator.disconnect()
-            }
-            await sessionCoordinator.connect(
-                to: host.endpoint,
-                qualityPreset: environment.effectivePreferredQualityPreset
-            )
-        }
-    }
-
-    private func connectManualAddress() {
-        guard let added = hostsVM.addManualHost(address: manualAddress), added.isAvailable else { return }
-        showManualConnect = false
-        if isRelay(added) && sessionCoordinator.tailscaleVPNStatus == .inactive {
-            pendingTailscaleHost = added
-            return
-        }
-        startConnect(added)
-    }
-
-    private func scan() async {
-        guard !isScanning else { return }
-        isScanning = true
-        AppHaptics.selection()
-        await hostsVM.refresh()
-        isScanning = false
-    }
-
-    private func canWake(_ host: DiscoveredHostRow) -> Bool {
-        // Wake-on-LAN is an L2 broadcast and Bonjour wake-on-resolve needs the Mac on the local
-        // network — neither can traverse Tailscale/relay (100.x / ts.net) or a routed subnet. Only
-        // offer wake when we have a LAN target AND the address isn't a Tailscale/relay one.
-        !host.isAvailable
-            && !isRelay(host)
-            && (host.endpoint.metadata.macAddress != nil || host.endpoint.bonjourServiceName != nil)
-    }
-
-    /// True when an offline host has a wake target but is only reachable via Tailscale/relay,
-    /// so wake can't work over this path (needs the same Wi-Fi).
-    private func isWakeBlockedByRelay(_ host: DiscoveredHostRow) -> Bool {
-        !host.isAvailable
-            && isRelay(host)
-            && (host.endpoint.metadata.macAddress != nil || host.endpoint.bonjourServiceName != nil)
-    }
-
-    private func wake(_ host: DiscoveredHostRow) {
-        let mac = host.endpoint.metadata.macAddress
-        let bonjourName = host.endpoint.bonjourServiceName
-        guard mac != nil || bonjourName != nil else { return }
-        AppHaptics.impact(.rigid)
-        wakingHostID = host.id
-        let targetHost = host.endpoint.hostname
-        Task {
-            // WakeCoordinator runs both wake paths, captures errors, and reports what was dispatched.
-            let outcome = await WakeCoordinator().wake(
-                macAddress: mac,
-                bonjourServiceName: bonjourName,
-                targetHost: targetHost,
-                wakeSupported: host.endpoint.metadata.wakeSupported
-            )
-            showWakeFeedback(outcome)
-            // If nothing was dispatched (error), just refresh once and stop.
-            guard !outcome.isError else {
-                if wakingHostID == host.id { wakingHostID = nil }
-                await hostsVM.refresh()
-                return
-            }
-            // The wake signals were sent — but the Mac takes ~5–30s to come up and re-advertise.
-            // Previously we stopped here and the user had to keep tapping; nothing followed through.
-            // Poll Bonjour and auto-connect the moment the host reappears. Bounded so a host that
-            // can't actually be woken (Apple-Silicon on Wi-Fi without a Sleep Proxy, or "Wake for
-            // network access" off) clears the spinner and leaves the honest wake-guidance toast.
-            await pollAndConnectAfterWake(host)
-        }
-    }
-
-    /// After a wake is dispatched, re-scan for the host and connect as soon as it's reachable.
-    private func pollAndConnectAfterWake(_ host: DiscoveredHostRow) async {
-        let deadline = Date().addingTimeInterval(40)
-        while Date() < deadline {
-            // Bail if the user cancelled (the spinner was cleared elsewhere) or a session started.
-            guard wakingHostID == host.id else { return }
-            if sessionCoordinator.phase == .receiving { wakingHostID = nil; return }
-            await hostsVM.refresh() // refresh() itself waits ~1.5s for Bonjour before returning
-            if let live = wokenHostNowOnline(host) {
-                wakingHostID = nil
-                startConnect(live)
-                return
-            }
-            try? await Task.sleep(for: .seconds(3))
-        }
-        if wakingHostID == host.id {
-            wakingHostID = nil
-            // The Mac never came back. Give actionable guidance instead of leaving a silent failure —
-            // the usual cause is an Apple-Silicon Mac on Wi-Fi that can't be woken remotely.
-            withAnimation(.easeOut(duration: 0.2)) {
-                wakeFeedback = "Your Mac didn’t respond. Apple-Silicon Macs on Wi-Fi can’t be woken remotely — on the Mac, open Vamp Host → Settings → turn on “Keep Mac Awake & Reachable”, or connect it via Ethernet."
-                wakeFeedbackIsError = true
-            }
-            let shown = wakeFeedback
-            Task {
-                try? await Task.sleep(for: .seconds(7))
-                if wakeFeedback == shown {
-                    withAnimation(.easeOut(duration: 0.25)) { wakeFeedback = nil }
-                }
-            }
-        }
-    }
-
-    /// The now-online row for the same physical Mac as `host`, if it has come back. Matches on the
-    /// stable id, then MAC, then display name, since a fresh Bonjour sighting may carry a different
-    /// row id than the offline saved entry we woke.
-    private func wokenHostNowOnline(_ host: DiscoveredHostRow) -> DiscoveredHostRow? {
-        let mac = host.endpoint.metadata.macAddress?.lowercased()
-        let name = host.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return hosts.first { row in
-            guard row.isAvailable else { return false }
-            if row.id == host.id { return true }
-            if let mac, let rowMac = row.endpoint.metadata.macAddress?.lowercased(), mac == rowMac { return true }
-            return !name.isEmpty && row.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
-        }
-    }
-
-    /// Show a transient wake-guidance toast (used for cases we short-circuit before dispatching).
-    private func showWakeInfo(_ message: String, isError: Bool) {
-        if isError { AppHaptics.warning() }
-        withAnimation(.easeOut(duration: 0.2)) {
-            wakeFeedback = message
-            wakeFeedbackIsError = isError
-        }
-        Task {
-            try? await Task.sleep(for: .seconds(5))
-            if wakeFeedback == message {
-                withAnimation(.easeOut(duration: 0.25)) { wakeFeedback = nil }
-            }
-        }
-    }
-
-    private func showWakeFeedback(_ outcome: WakeCoordinator.Outcome) {
-        if outcome.isError { AppHaptics.error() } else { AppHaptics.success() }
-        let message = outcome.userMessage
-        withAnimation(.easeOut(duration: 0.2)) {
-            wakeFeedback = message
-            wakeFeedbackIsError = outcome.isError
-        }
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            if wakeFeedback == message {
-                withAnimation(.easeOut(duration: 0.25)) { wakeFeedback = nil }
-            }
-        }
-    }
-
-    private func wakeToast(_ message: String, isError: Bool) -> some View {
-        let tint = isError ? PR.err : PR.accent2
-        return HStack(spacing: 8) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "bolt.horizontal.fill")
-                .font(.system(size: 11, weight: .bold))
-            Text(message)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .foregroundColor(tint)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PR.bg2)
-        .overlay(
-            RoundedRectangle(cornerRadius: PR.r8).strokeBorder(tint.opacity(0.45), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-    }
-
-    private func signalLabel(for host: DiscoveredHostRow) -> String {
-        if host.endpoint.hostname.contains("ts.net") || host.endpoint.hostname.hasPrefix("100.") { return "RELAY" }
-        return "LAN"
-    }
-
-    private func signalTint(for host: DiscoveredHostRow) -> Color {
-        if !host.isAvailable { return PR.err }
-        return signalLabel(for: host) == "RELAY" ? PR.warn : PR.accent
-    }
-}
-
-/// A discovered terminal-only host remains visible as an installed companion,
-/// but is deliberately not a remote-control button. This prevents a product
-/// mismatch from becoming a failed connection flow.
-@available(iOS 16.1, *)
-private struct TerminalOnlyHostTile: View {
-    let title: String
-    let hostname: String
-    let isOnline: Bool
-
-    private var statusColor: Color { isOnline ? PR.warn : PR.dim }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(statusColor.opacity(0.12))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "terminal.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(statusColor)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(PR.fg)
-                        .lineLimit(1)
-                    Text(hostname)
-                        .font(.caption2.monospaced())
-                        .foregroundColor(PR.dim)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-                Text("TERMINAL HOST")
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundColor(statusColor)
-                    .multilineTextAlignment(.trailing)
-            }
-
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 7, height: 7)
-                Text(isOnline ? "Use Vamp Terminal for terminal tabs" : "Terminal host offline")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundColor(PR.fg2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 154, alignment: .leading)
-        .padding(.vertical, 18)
-        .padding(.horizontal, 12)
-        .background(PR.bg2.opacity(0.72))
-        .overlay(
-            RoundedRectangle(cornerRadius: PR.rCard, style: .continuous)
-                .strokeBorder(statusColor.opacity(0.35), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: PR.rCard, style: .continuous))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), terminal-only host")
-        .accessibilityHint("Open Vamp Terminal to use terminal tabs")
-    }
 }
 
 @available(iOS 16.1, *)
@@ -1550,7 +41,10 @@ struct MirrorFullscreenStreamView: View {
     @ObservedObject private var sessionCoordinator: ClientSessionCoordinator
     @ObservedObject private var displayLayoutViewModel: DisplayLayoutViewModel
     @State private var isKeyboardOverlayPresented = false
-    @State private var keyboardOverlayBottomPad: CGFloat = 0
+    @State private var isSystemKeyboardVisible = false
+    private var keyboardOverlayBottomPad: CGFloat {
+        isSystemKeyboardVisible ? 0 : deviceSafeAreaInsets.bottom
+    }
     @State private var viewportZoom: CGFloat = 1.0
     @State private var viewportOffset: CGSize = .zero
     /// View-only magnification of the modern Pointer-mode preview (the trackpad still drives the
@@ -1630,7 +124,7 @@ struct MirrorFullscreenStreamView: View {
     // `.overlay(alignment: .bottom)`). Two bottom overlays previously stacked, so this one
     // sat on top of the controls and ate their taps.
     @ViewBuilder private var multiDisplayBar: some View {
-        if displayLayoutViewModel.displays.count > 1 {
+        if displayLayoutViewModel.displays.count > 1 && !isKeyboardOverlayPresented {
             VStack(spacing: 8) {
                 Button(action: toggleMultiDisplay) {
                     Label(multiActive ? "Showing All Displays" : "Show All Displays",
@@ -1645,7 +139,6 @@ struct MirrorFullscreenStreamView: View {
                     MultiDisplayThumbnailStrip(multi: multiDisplay, onFocus: focusDisplay)
                 }
             }
-            .padding(.top, 52)
             .opacity(isControlsHidden ? 0 : 1)
             .allowsHitTesting(!isControlsHidden)
         }
@@ -1701,20 +194,20 @@ struct MirrorFullscreenStreamView: View {
             }
 #endif
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: fold?.isHalfOpen)
-            .overlay(alignment: .top) { multiDisplayBar }
-            // The screenshot result was set but never drawn here, so the camera button
-            // gave no sign of whether a file was saved.
             .overlay(alignment: .top) {
-                if !screenshotStatus.isEmpty {
-                    Text(screenshotStatus)
-                        .font(.footnote.weight(.medium))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Capsule().fill(Color.black.opacity(0.72)))
-                        .padding(.top, proxy.safeAreaInsets.top + 52)
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
+                VStack(spacing: 8) {
+                    multiDisplayBar
+                    if !screenshotStatus.isEmpty {
+                        Text(screenshotStatus)
+                            .font(.footnote.weight(.medium))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(Capsule().fill(Color.black.opacity(0.72)))
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
+                    }
                 }
+                .padding(.top, max(deviceSafeAreaInsets.top, proxy.safeAreaInsets.top, 12) + 8)
             }
             .onDisappear { multiDisplay.stopAll() }
             .onAppear {
@@ -1747,9 +240,24 @@ struct MirrorFullscreenStreamView: View {
             // The input mapping was only rebuilt on a size change, so after switching
             // displays taps kept going to the previous one until the phone was rotated,
             // and a layout that arrived after this view appeared left input off.
-            .onChangeCompat(of: displayLayoutViewModel.selectedDisplayID) { _ in interactionVM.refreshMapping() }
-            .onChangeCompat(of: displayLayoutViewModel.streamConfiguration) { _ in interactionVM.refreshMapping() }
-            .onChangeCompat(of: displayLayoutViewModel.layout) { _ in interactionVM.refreshMapping() }
+            .onChangeCompat(of: displayLayoutViewModel.selectedDisplayID) { _ in
+                interactionVM.refreshMapping()
+                if let rect = interactionVM.cursorContentRect {
+                    cursorModel.setSurface(size: proxy.size, contentRect: rect)
+                }
+            }
+            .onChangeCompat(of: displayLayoutViewModel.streamConfiguration) { _ in
+                interactionVM.refreshMapping()
+                if let rect = interactionVM.cursorContentRect {
+                    cursorModel.setSurface(size: proxy.size, contentRect: rect)
+                }
+            }
+            .onChangeCompat(of: displayLayoutViewModel.layout) { _ in
+                interactionVM.refreshMapping()
+                if let rect = interactionVM.cursorContentRect {
+                    cursorModel.setSurface(size: proxy.size, contentRect: rect)
+                }
+            }
         }
         .task {
             rendererVM.onNeedsKeyframe = { [weak sessionCoordinator = sessionCoordinator] in
@@ -1823,12 +331,20 @@ struct MirrorFullscreenStreamView: View {
             bluetoothInput.stopObserving()
             audioRenderer.stop()
             sessionCoordinator.onAudioFrame = nil
-            terminalSession.deactivate()
+            // Keep remote PTYs detached (persistent-sessions contract) while the session itself stays alive.
+            if sessionCoordinator.phase == .receiving || sessionCoordinator.activeSessionID != nil {
+                terminalSession.suspendForReattach()
+            } else {
+                terminalSession.deactivate()
+            }
             clipboardSync.deactivate()
             sessionCoordinator.onTerminalOutput = nil
             sessionCoordinator.onTerminalReady = nil
             sessionCoordinator.onTerminalClose = nil
             sessionCoordinator.onClipboardSync = nil
+        }
+        .onChange(of: shouldPauseBluetoothKeyboard) { _, paused in
+            bluetoothInput.sink = paused ? nil : interactionVM
         }
         .prFullscreenCompat(isPresented: $isTerminalModePresented) {
             TerminalModeView(session: terminalSession)
@@ -1844,21 +360,25 @@ struct MirrorFullscreenStreamView: View {
             )
         }
 #if canImport(UIKit) && !os(macOS)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.keyboardWillChangeFrameNotification)) { notif in
-            guard let end = (notif.userInfo?[UIApplication.keyboardFrameEndUserInfoKey] as? CGRect) else { return }
-            // The notification's screen is the active panel on a foldable; UIScreen.main may not be.
-            guard let screenH = (notif.object as? UIScreen)?.bounds.height else { return }
-            let kbH = max(0, screenH - end.origin.y)
-            withAnimation(.easeOut(duration: 0.25)) {
-                keyboardOverlayBottomPad = kbH
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.22)) {
+                isSystemKeyboardVisible = true
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.keyboardWillHideNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             withAnimation(.easeOut(duration: 0.22)) {
-                keyboardOverlayBottomPad = 0
+                isSystemKeyboardVisible = false
             }
         }
 #endif
+    }
+
+    private var shouldPauseBluetoothKeyboard: Bool {
+        isKeyboardOverlayPresented
+            || isTerminalModePresented
+            || showScreenAITools
+            || isBluetoothStatusPresented
+            || sessionCoordinator.hostLockState == .lockedOrLoginWindow
     }
 
     /// The modern theme now handles BOTH orientations (a dedicated landscape layout lives in
@@ -1893,17 +413,22 @@ struct MirrorFullscreenStreamView: View {
             }
         }
         .overlay(alignment: fold?.isVertical == true ? .bottomTrailing : .bottom) {
-            if let fold, fold.isVertical {
-                // Open flat like a book: the controls stay on the right page, off the crease.
-                fullscreenBottomChrome(bottomInset: max(safeAreaInsets.bottom, deviceSafeAreaInsets.bottom))
-                    .frame(width: max(viewSize.width - fold.crease - ControlFold.gutter - deviceSafeAreaInsets.trailing, 0))
-                    .padding(.trailing, deviceSafeAreaInsets.trailing)
-            } else {
-                fullscreenBottomChrome(bottomInset: safeAreaInsets.bottom)
+            if !isKeyboardOverlayPresented
+                && !annotationStore.isVisible
+                && sessionCoordinator.hostLockState != .lockedOrLoginWindow {
+                let effectiveBottom = max(safeAreaInsets.bottom, deviceSafeAreaInsets.bottom)
+                if let fold, fold.isVertical {
+                    // Open flat like a book: the controls stay on the right page, off the crease.
+                    fullscreenBottomChrome(bottomInset: effectiveBottom)
+                        .frame(width: max(viewSize.width - fold.crease - ControlFold.gutter - deviceSafeAreaInsets.trailing, 0))
+                        .padding(.trailing, deviceSafeAreaInsets.trailing)
+                } else {
+                    fullscreenBottomChrome(bottomInset: effectiveBottom)
+                }
             }
         }
         .overlay(alignment: .bottom) {
-            if isKeyboardOverlayPresented {
+            if isKeyboardOverlayPresented && sessionCoordinator.hostLockState != .lockedOrLoginWindow {
                 KeyboardOverlayView(
                     interactionVM: interactionVM,
                     onDismiss: { isKeyboardOverlayPresented = false }
@@ -1968,10 +493,13 @@ struct MirrorFullscreenStreamView: View {
             let fitted = CGSize(width: host.width * scale, height: host.height * scale)
             let rect = CGRect(x: (geo.size.width - fitted.width) / 2, y: (geo.size.height - fitted.height) / 2,
                               width: fitted.width, height: fitted.height)
-            let _ = cursorModel.setSurface(size: geo.size, contentRect: rect)
             VideoFrameRendererView(pixelBuffer: rendererVM.latestPixelBuffer, displayMode: .fitDisplay,
                                    renderer: rendererVM, pictureInPicture: pictureInPicture)
                 .frame(width: geo.size.width, height: geo.size.height)
+                .onAppear { cursorModel.setSurface(size: geo.size, contentRect: rect) }
+                .onChange(of: rect) { _, newRect in
+                    cursorModel.setSurface(size: geo.size, contentRect: newRect)
+                }
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
@@ -2006,7 +534,9 @@ struct MirrorFullscreenStreamView: View {
             } else {
                 Spacer(minLength: 0)
             }
-            chromePill
+            if !isKeyboardOverlayPresented && !annotationStore.isVisible {
+                chromePill
+            }
         }
         .sheet(isPresented: $isBluetoothStatusPresented) {
             BluetoothInputStatusView(controller: bluetoothInput, onDismiss: { isBluetoothStatusPresented = false })
@@ -2511,55 +1041,72 @@ struct MirrorFullscreenStreamView: View {
     }
 
     private var hostLockedOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.72).ignoresSafeArea()
-            VStack(spacing: 16) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 44))
-                    .foregroundStyle(.white)
-                Text("Mac is locked")
-                    .font(.system(size: 20, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                Text("Enter your Mac login password to unlock remotely.")
-                    .font(.system(size: 14, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 280)
-                SecureField("Password", text: $unlockPasswordText)
-                    .font(.system(size: 15))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: 280)
-                    .onSubmit { submitUnlock() }
-                if unlockDidNotTake && !isUnlockSubmitting {
-                    Text("The Mac is still locked. Check the password and try again.")
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.orange)
+        let canUnlock = sessionCoordinator.canOfferRemoteUnlock && effectiveSessionMode != .viewOnly
+        return ZStack {
+            Color.black.opacity(0.76).ignoresSafeArea()
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 44))
+                        .foregroundStyle(.white)
+                    Text("Mac is locked")
+                        .font(.system(size: 20, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                    Text(canUnlock
+                         ? "Enter your Mac login password to unlock remotely."
+                         : "Unlock your Mac directly to resume this session.")
+                        .font(.system(size: 14, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.8))
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 280)
+                    if canUnlock {
+                        SecureField("Password", text: $unlockPasswordText)
+                            .font(.system(size: 15))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: 280)
+                            .onSubmit { submitUnlock() }
+                        if unlockDidNotTake && !isUnlockSubmitting {
+                            Text("The Mac is still locked. Check the password and try again.")
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.orange)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 280)
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        if canUnlock {
+                            Button("Unlock") { submitUnlock() }
+                                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 20)
+                                .frame(minHeight: 44)
+                                .background(
+                                    Color.accentColor.opacity(unlockPasswordText.isEmpty || isUnlockSubmitting ? 0.4 : 1.0),
+                                    in: Capsule()
+                                )
+                                .disabled(unlockPasswordText.isEmpty || isUnlockSubmitting)
+                        }
+                        Button("Refresh") { sessionCoordinator.sendConnectionProbe() }
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: 44)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    Button(onMinimize != nil ? "Back to Macs" : "Disconnect") {
+                        (onMinimize ?? onClose)()
+                    }
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(minHeight: 44)
                 }
-                HStack(spacing: 12) {
-                    Button("Unlock") { submitUnlock() }
-                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 8)
-                        .background(
-                            Color.accentColor.opacity(unlockPasswordText.isEmpty || isUnlockSubmitting ? 0.4 : 1.0),
-                            in: Capsule()
-                        )
-                        .disabled(unlockPasswordText.isEmpty || isUnlockSubmitting)
-                    Button("Refresh") { sessionCoordinator.sendConnectionProbe() }
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
+                .padding(32)
+                .frame(maxWidth: .infinity, minHeight: 320)
             }
-            .padding(32)
+            .scrollDismissesKeyboard(.interactively)
         }
         .onChangeCompat(of: sessionCoordinator.hostLockState) { newState in
             if newState == .unlockedActiveSession {
@@ -2571,7 +1118,10 @@ struct MirrorFullscreenStreamView: View {
     }
 
     private func submitUnlock() {
-        guard !unlockPasswordText.isEmpty, !isUnlockSubmitting else { return }
+        guard sessionCoordinator.canOfferRemoteUnlock,
+              effectiveSessionMode != .viewOnly,
+              !unlockPasswordText.isEmpty,
+              !isUnlockSubmitting else { return }
         isUnlockSubmitting = true
         unlockDidNotTake = false
         let password = unlockPasswordText
@@ -2601,13 +1151,6 @@ struct MirrorFullscreenStreamView: View {
     private func videoLayer(viewSize: CGSize) -> some View {
 #if canImport(UIKit) && !os(macOS)
         ZStack {
-            // The mapper's fitted rect is only valid once display info arrives; re-feeding
-            // the cursor surface on every body pass (displayLayoutViewModel is observed)
-            // seeds/updates it the moment geometry exists, without an extra onChange.
-            // setSurface ignores zero rects, so an unready mapper is a no-op here.
-            let _ = cursorModel.setSurface(
-                size: viewSize,
-                contentRect: interactionVM.cursorContentRect ?? .zero)
             VideoFrameRendererView(
                 pixelBuffer: rendererVM.latestPixelBuffer,
                 displayMode: interactionVM.displayMode,
@@ -2726,6 +1269,7 @@ struct MirrorFullscreenStreamView: View {
                         .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Show controls")
             }
             .padding(.horizontal, 18)
             .padding(.bottom, max(bottomInset, 0) + 14)
@@ -2821,12 +1365,19 @@ struct MirrorFullscreenStreamView: View {
                         Button(annotationStore.isVisible ? "Hide annotation" : "Annotate", systemImage: "pencil.tip") {
                             annotationStore.isVisible.toggle()
                         }
+                        #if !VAMP_APP_STORE
                         Button("Send clipboard to Mac", systemImage: "doc.on.clipboard") { clipboardSync.pushToHost() }
                         Button("Get clipboard from Mac", systemImage: "arrow.down.doc") { clipboardSync.requestFromHost() }
+                        #endif
                     } label: { Label("Tools", systemImage: "wrench.and.screwdriver") }
                 }
                 Button("Mouse & keyboard", systemImage: "magicmouse") { isBluetoothStatusPresented = true }
                 Button(audioRenderer.isMuted ? "Unmute audio" : "Mute audio", systemImage: "speaker.wave.2") { audioRenderer.isMuted.toggle() }
+                if environment.showsStatsOverlay {
+                    Button(isStatsVisible ? "Hide stats" : "Show stats", systemImage: "gauge.with.dots.needle.67percent") {
+                        isStatsVisible.toggle()
+                    }
+                }
                 Button("Hide controls", systemImage: "eye.slash") {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { isControlsHidden = true }
                 }
@@ -3056,43 +1607,6 @@ private struct MirrorVideoPlaceholder: View {
 }
 #endif
 
-private struct MirrorStreamDiagPanel: View {
-    let framesReceived: UInt64
-    let bytesReceived: UInt64
-    let framesDecoded: UInt64
-    var decodeErrors: UInt64 = 0
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            diagRow("rx", "\(framesReceived)f · \(formattedBytes(bytesReceived))")
-            diagRow("decoded", "\(framesDecoded)")
-            if decodeErrors > 0 {
-                diagRow("err", "\(decodeErrors) (no keyframe)")
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.black.opacity(0.45))
-        .clipShape(RoundedRectangle(cornerRadius: 5))
-    }
-
-    private func diagRow(_ key: String, _ value: String) -> some View {
-        HStack(spacing: 5) {
-            Text(key)
-                .foregroundColor(PR.dim)
-            Text(value)
-                .foregroundColor(PR.accent)
-        }
-        .font(.system(size: 9, design: .monospaced))
-    }
-
-    private func formattedBytes(_ b: UInt64) -> String {
-        if b < 1024 { return "\(b)B" }
-        if b < 1024 * 1024 { return "\(b / 1024)KB" }
-        return "\(b / (1024 * 1024))MB"
-    }
-}
-
 private struct MirrorHUD: View {
     let isDismissible: Bool
     let fps: String
@@ -3112,10 +1626,14 @@ private struct MirrorHUD: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 8, weight: .bold))
                             .foregroundColor(PR.dim)
-                            .frame(width: 16, height: 16)
-                            .background(Color.white.opacity(0.06), in: Circle())
+                            .frame(width: 20, height: 20)
+                            .background(Color.white.opacity(0.08), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .frame(width: 20, height: 20)
+                    .accessibilityLabel("Hide stats")
                 }
             }
             hudLine("fps", fps)
@@ -3427,12 +1945,23 @@ private struct MirrorFullscreenGestureView: UIViewRepresentable {
 
         // MARK: Inertial (momentum) scroll
 
+        private var lastMomentumTimestamp: CFTimeInterval = 0
+
+        private final class WeakDisplayLinkTarget: NSObject {
+            weak var owner: Coordinator?
+            init(_ owner: Coordinator) { self.owner = owner }
+            @objc func step(_ link: CADisplayLink) {
+                owner?.momentumTick(link)
+            }
+        }
+
         private func startMomentum() {
             let speed = (scrollVelocity.width * scrollVelocity.width
                          + scrollVelocity.height * scrollVelocity.height).squareRoot()
             guard speed > 1.5 else { return }
             momentumLink?.invalidate()
-            let link = CADisplayLink(target: self, selector: #selector(momentumTick))
+            lastMomentumTimestamp = 0
+            let link = CADisplayLink(target: WeakDisplayLinkTarget(self), selector: #selector(WeakDisplayLinkTarget.step(_:)))
             link.add(to: .main, forMode: .common)
             momentumLink = link
         }
@@ -3440,13 +1969,23 @@ private struct MirrorFullscreenGestureView: UIViewRepresentable {
         private func cancelMomentum() {
             momentumLink?.invalidate()
             momentumLink = nil
+            lastMomentumTimestamp = 0
             scrollVelocity = .zero
         }
 
-        @objc private func momentumTick() {
-            onScroll(Double(scrollVelocity.width), Double(scrollVelocity.height))
-            scrollVelocity = CGSize(width: scrollVelocity.width * 0.92,
-                                    height: scrollVelocity.height * 0.92)
+        private func momentumTick(_ link: CADisplayLink) {
+            let dt: Double
+            if lastMomentumTimestamp > 0 {
+                dt = min(max(link.timestamp - lastMomentumTimestamp, 1.0 / 240.0), 1.0 / 20.0)
+            } else {
+                dt = 1.0 / 60.0
+            }
+            lastMomentumTimestamp = link.timestamp
+            let frameScale = dt * 60.0
+            onScroll(Double(scrollVelocity.width) * frameScale, Double(scrollVelocity.height) * frameScale)
+            let decay = CGFloat(pow(0.92, frameScale))
+            scrollVelocity = CGSize(width: scrollVelocity.width * decay,
+                                    height: scrollVelocity.height * decay)
             let speed = (scrollVelocity.width * scrollVelocity.width
                          + scrollVelocity.height * scrollVelocity.height).squareRoot()
             if speed < 0.4 { cancelMomentum() }
@@ -3520,70 +2059,3 @@ private struct MirrorFullscreenGestureView: UIViewRepresentable {
 }
 #endif
 
-private struct MirrorControlButton: View {
-    let icon: String
-    let label: String
-    let combo: String
-    let action: () -> Void
-
-    private var accent: Color { ControlDesign.ink }
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                PRKeycap(combo: combo, tint: accent)
-                Text(label)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(accent)
-                Spacer()
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .foregroundColor(accent)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(PR.bg2)
-            .overlay(
-                RoundedRectangle(cornerRadius: PR.r8)
-                    .strokeBorder(accent.opacity(0.35), lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: PR.r8))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private extension Color {
-    func mix(with other: Color, by amount: CGFloat) -> Color {
-        let t = max(0, min(1, amount))
-#if canImport(UIKit)
-        let a = UIColor(self)
-        let b = UIColor(other)
-        var ar: CGFloat = 0
-        var ag: CGFloat = 0
-        var ab: CGFloat = 0
-        var aa: CGFloat = 0
-        var br: CGFloat = 0
-        var bg: CGFloat = 0
-        var bb: CGFloat = 0
-        var ba: CGFloat = 0
-        a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
-        b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
-        return Color(
-            .sRGB,
-            red: Double(ar + (br - ar) * t),
-            green: Double(ag + (bg - ag) * t),
-            blue: Double(ab + (bb - ab) * t),
-            opacity: Double(aa + (ba - aa) * t)
-        )
-#else
-        return self
-#endif
-    }
-}
-
-#Preview("MirrorScreen") {
-    if #available(iOS 16.1, *) {
-        MirrorScreen(environment: ClientAppEnvironment.makeDefault(clientName: "Vamp Control"))
-    }
-}

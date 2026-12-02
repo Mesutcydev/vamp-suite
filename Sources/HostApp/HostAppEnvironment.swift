@@ -20,6 +20,7 @@ import HostWidgetShared
 #if os(macOS)
 import AppKit
 import ServiceManagement
+import SystemConfiguration
 import IOKit.pwr_mgt
 import ApplicationServices
 #endif
@@ -408,16 +409,19 @@ final class HostAppEnvironment: ObservableObject {
         #endif
         self.inputCommandRouter.onClipboardSync = { text in
             #if os(macOS)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
             #endif
         }
         self.inputCommandRouter.onClipboardRequest = { [weak self] in
             #if os(macOS)
-            guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
             Task { @MainActor [weak self] in
                 guard let self,
-                      let sessionID = self.sessionCoordinator.activeSessionID else { return }
+                      let sessionID = self.sessionCoordinator.activeSessionID,
+                      let text = NSPasteboard.general.string(forType: .string),
+                      !text.isEmpty else { return }
                 let message = ClipboardSyncMessage(sessionID: sessionID, text: text, source: "host")
                 guard let envelope = try? DataChannelEnvelope.clipboardSync(message) else { return }
                 try? self.webRTCSessionManager.sendDataMessage(envelope)
@@ -598,8 +602,8 @@ final class HostAppEnvironment: ObservableObject {
         }
 
         #if os(macOS)
-        self.browserControlService.terminalModeProvider = { [weak self] in
-            self?.terminalModeEnabled ?? false
+        self.browserControlService.terminalModeProvider = { [weak router = self.inputCommandRouter] in
+            router?.terminalModeEnabled ?? false
         }
         self.browserControlService.workspaceService = self.workspaceService
         self.browserControlService.requestWorkspaceAccess = { [weak self] completion in
@@ -608,12 +612,21 @@ final class HostAppEnvironment: ObservableObject {
                 self.chooseAdditionalWorkspaceFolder(completion: completion)
             }
         }
-        self.browserControlService.readClipboard = {
-            NSPasteboard.general.string(forType: .string)
+        self.browserControlService.readClipboard = { [weak lockMonitor = self.lockStateMonitor] in
+            if lockMonitor?.currentLockState.blocksRemoteInput == true { return nil }
+            if Thread.isMainThread {
+                return NSPasteboard.general.string(forType: .string)
+            }
+            return DispatchQueue.main.sync {
+                NSPasteboard.general.string(forType: .string)
+            }
         }
-        self.browserControlService.writeClipboard = { text in
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+        self.browserControlService.writeClipboard = { [weak lockMonitor = self.lockStateMonitor] text in
+            if lockMonitor?.currentLockState.blocksRemoteInput == true { return }
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
         }
         self.browserControlService.onStatusChange = { [weak self] status in
             Task { @MainActor [weak self] in
@@ -681,7 +694,7 @@ final class HostAppEnvironment: ObservableObject {
             displayName: currentHostDisplayName(),
             modelName: "Mac",
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            appVersion: "0.1",
+            appVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.0.0",
             publicKeyFingerprint: fingerprint
         )
         let services = PlaceholderHostServices()
@@ -790,9 +803,10 @@ final class HostAppEnvironment: ObservableObject {
 
     private static func currentHostDisplayName() -> String {
         #if os(macOS)
-        if let localizedName = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !localizedName.isEmpty {
-            return localizedName
+        if let computerName = (SCDynamicStoreCopyComputerName(nil, nil) as String?)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !computerName.isEmpty {
+            return computerName
         }
         #endif
 
@@ -917,11 +931,26 @@ final class HostAppEnvironment: ObservableObject {
     func stopRuntime() async {
         runtimeStarted = false
         #if os(macOS)
-        browserControlService.stop()
+        terminalService.sessionDidEnd(notifyClient: true, reason: "host-quit")
+        agentSemanticService.sessionDidEnd()
+        sessionJournal.flushAll()
+        browserControlService.stopSync()
         #endif
         await sessionCoordinator.stopSession()
         await discoveryAdvertiserViewModel.stop()
     }
+
+    #if os(macOS)
+    /// Synchronous teardown for `applicationWillTerminate` so PTYs/agents are closed and
+    /// buffered journal events are flushed before macOS exits the process.
+    func prepareForTerminationSync() {
+        runtimeStarted = false
+        terminalService.sessionDidEnd(notifyClient: false, reason: "host-quit")
+        agentSemanticService.sessionDidEnd()
+        sessionJournal.flushAll()
+        browserControlService.stopSync()
+    }
+    #endif
 
     #if os(macOS)
     func rotateBrowserPairingCode() {
@@ -933,8 +962,13 @@ final class HostAppEnvironment: ObservableObject {
 
     func retryBrowserControl() {
         guard runtimePolicy.supportsBrowserControl else { return }
-        let tailscaleHost = getTailscaleConnectionInfo()?.ipAddress
-        browserControlService.start(tailscaleHost: tailscaleHost)
+        Task { [weak self] in
+            let tailscaleHost = await Task.detached(priority: .utility) {
+                getTailscaleConnectionInfo()?.ipAddress
+            }.value
+            guard let self, self.runtimePolicy.supportsBrowserControl else { return }
+            self.browserControlService.start(tailscaleHost: tailscaleHost)
+        }
     }
 
     /// Adds one operator-approved directory to the workspace roots. The host
@@ -1112,10 +1146,11 @@ final class HostAppEnvironment: ObservableObject {
         inputCommandRouter.setTerminalModeEnabled(isEnabled)
         UserDefaults.standard.set(isEnabled, forKey: Keys.terminalModeEnabled)
         #if os(macOS)
-        // Turning the feature off mid-session must kill any live shell.
+        // Turning the feature off mid-session must kill any live shell (WebRTC + Safari browser).
         if !isEnabled {
             terminalService.sessionDidEnd(notifyClient: true, reason: "terminal-disabled")
             agentSemanticService.sessionDidEnd()
+            browserControlService.revokeSessionsForTerminalModeDisabled()
         }
         #endif
         Task {

@@ -4,10 +4,120 @@ import Foundation
 import SharedProtocol
 import SharedUtilities
 
-/// Receives AudioFrameMessage packets from the Mac host, decodes AAC-LC to Float32 PCM,
-/// and plays them via AVAudioEngine + AVAudioPlayerNode.
+/// Serializes Opus and AAC decoding off the main actor so audio frames never stall UI rendering.
+private final class AudioDecodeWorker: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.mesutcy.remotedesktop.audio-decode", qos: .userInitiated)
+    private var aacDecoder: AVAudioConverter?
+    private var aacDecoderKey: String = ""
+    private var opusDecoder: OpusAudioDecoder?
+    private var opusDecoderKey: String = ""
+
+    func reset() {
+        queue.async {
+            self.aacDecoder = nil
+            self.aacDecoderKey = ""
+            self.opusDecoder = nil
+            self.opusDecoderKey = ""
+        }
+    }
+
+    func decode(
+        _ message: AudioFrameMessage,
+        format: AVAudioFormat,
+        completion: @escaping @Sendable (AVAudioPCMBuffer?) -> Void
+    ) {
+        queue.async {
+            let buffer: AVAudioPCMBuffer?
+            if message.codec == "opus" {
+                buffer = self.decodeOpus(message, format: format)
+            } else {
+                buffer = self.decodeAAC(message, format: format)
+            }
+            completion(buffer)
+        }
+    }
+
+    private func decodeOpus(_ message: AudioFrameMessage, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let key = "\(message.sampleRate)_\(message.channelCount)"
+        if opusDecoderKey != key {
+            opusDecoderKey = key
+            opusDecoder = OpusAudioDecoder(sampleRate: Int(message.sampleRate), channelCount: message.channelCount)
+        }
+        guard let dec = opusDecoder, let interleaved = dec.decode(message.audioData), !interleaved.isEmpty else { return nil }
+        let channels = message.channelCount
+        let frames = interleaved.count / channels
+        guard frames > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let chans = buffer.floatChannelData else { return nil }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for f in 0..<frames {
+            for c in 0..<channels {
+                chans[c][f] = interleaved[f * channels + c]
+            }
+        }
+        return buffer
+    }
+
+    private func decodeAAC(_ message: AudioFrameMessage, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let key = "\(message.sampleRate)_\(message.channelCount)"
+        if aacDecoderKey != key {
+            aacDecoderKey = key
+            aacDecoder = makeAACDecoder(sampleRate: message.sampleRate, channelCount: message.channelCount, pcmFormat: format)
+        }
+        guard let converter = aacDecoder else { return nil }
+        let data = message.audioData
+        let compressedBuffer = AVAudioCompressedBuffer(
+            format: converter.inputFormat,
+            packetCapacity: 1,
+            maximumPacketSize: data.count
+        )
+        data.copyBytes(to: compressedBuffer.data.assumingMemoryBound(to: UInt8.self), count: data.count)
+        compressedBuffer.byteLength = UInt32(data.count)
+        compressedBuffer.packetCount = 1
+        compressedBuffer.packetDescriptions?[0] = AudioStreamPacketDescription(
+            mStartOffset: 0,
+            mVariableFramesInPacket: 0,
+            mDataByteSize: UInt32(data.count)
+        )
+        guard let pcmBuffer = AVAudioPCMBuffer(
+            pcmFormat: converter.outputFormat,
+            frameCapacity: 1024
+        ) else { return nil }
+
+        var inputConsumed = false
+        var error: NSError?
+        let status = converter.convert(to: pcmBuffer, error: &error) { _, inputStatus in
+            if inputConsumed {
+                inputStatus.pointee = .noDataNow
+                return nil
+            }
+            inputConsumed = true
+            inputStatus.pointee = .haveData
+            return compressedBuffer
+        }
+        guard status != .error, pcmBuffer.frameLength > 0 else { return nil }
+        return pcmBuffer
+    }
+
+    private func makeAACDecoder(sampleRate: Double, channelCount: Int, pcmFormat: AVAudioFormat) -> AVAudioConverter? {
+        var aacASBD = AudioStreamBasicDescription()
+        aacASBD.mSampleRate = sampleRate
+        aacASBD.mFormatID = kAudioFormatMPEG4AAC
+        aacASBD.mFormatFlags = 2 // kMPEG4Object_AAC_LC
+        aacASBD.mChannelsPerFrame = UInt32(channelCount)
+        aacASBD.mFramesPerPacket = 1024
+        guard let aacFormat = AVAudioFormat(streamDescription: &aacASBD) else { return nil }
+        return AVAudioConverter(from: aacFormat, to: pcmFormat)
+    }
+}
+
+/// Receives AudioFrameMessage packets from the Mac host, decodes Opus or AAC-LC to Float32 PCM
+/// off the main actor, and plays them via AVAudioEngine + AVAudioPlayerNode.
 @MainActor
 final class ClientAudioRenderer: ObservableObject {
+
+    private static let maxQueuedBuffers = 6
+    private static let maxEngineRetries = 8
 
     @Published private(set) var isActive = false
     @Published var isMuted = false
@@ -16,14 +126,16 @@ final class ClientAudioRenderer: ObservableObject {
     private var playerNode: AVAudioPlayerNode?
     private var playbackFormat: AVAudioFormat?
     private var lastFrameID: UInt64 = 0
+    private var sessionGeneration: UInt64 = 0
+    private var queuedBufferCount: Int = 0
+    private var engineRetryCount: Int = 0
 
-    private var decoder: AVAudioConverter?
-    private var decoderKey: String = ""
-
-    private var opusDecoder: OpusAudioDecoder?
-    private var opusDecoderKey: String = ""
+    private let decodeWorker = AudioDecodeWorker()
 
     private var configurationObserver: NSObjectProtocol?
+    #if os(iOS) || os(tvOS) || os(watchOS)
+    private var interruptionObserver: NSObjectProtocol?
+    #endif
     private var pendingFormat: AVAudioFormat?
 
     // MARK: - Lifecycle
@@ -31,6 +143,10 @@ final class ClientAudioRenderer: ObservableObject {
     func start() {
         guard !isActive else { return }
         isActive = true
+        sessionGeneration &+= 1
+        engineRetryCount = 0
+        lastFrameID = 0
+        observeAudioInterruptions()
         // Defer engine start off the SwiftUI appearance/layout pass. Starting
         // AVAudioPlayerNode during window ordering (especially right after sleep/wake)
         // can raise an ObjC exception that AppKit turns into a hard crash.
@@ -41,14 +157,17 @@ final class ClientAudioRenderer: ObservableObject {
 
     func stop() {
         guard isActive else { return }
+        sessionGeneration &+= 1
+        removeInterruptionObserver()
         tearDownEngine()
         pendingFormat = nil
-        decoder = nil
-        decoderKey = ""
-        opusDecoder = nil
-        opusDecoderKey = ""
+        decodeWorker.reset()
         lastFrameID = 0
+        engineRetryCount = 0
         isActive = false
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 
     // MARK: - Receive
@@ -56,6 +175,10 @@ final class ClientAudioRenderer: ObservableObject {
     func receive(_ message: AudioFrameMessage) {
         guard isActive, !isMuted, message.codec == "aac" || message.codec == "opus" else { return }
 
+        // Detect a host reconnect that restarted frame IDs from 0.
+        if message.frameID < 4 && lastFrameID > 16 {
+            lastFrameID = 0
+        }
         // `frameID + 4` traps on a near-max ID from a malformed frame.
         if lastFrameID > message.frameID, lastFrameID - message.frameID > 4 { return }
         lastFrameID = max(lastFrameID, message.frameID)
@@ -74,99 +197,34 @@ final class ClientAudioRenderer: ObservableObject {
 
         if playbackFormat != neededFormat || playerNode == nil || engine?.isRunning != true {
             playbackFormat = neededFormat
+            engineRetryCount = 0
             rebuildEngine(format: neededFormat)
         }
 
-        guard let playerNode, !message.audioData.isEmpty else { return }
+        guard playerNode != nil, !message.audioData.isEmpty else { return }
+        // Bound queued buffers so jitter bursts never accumulate multi-second audio lag.
+        guard queuedBufferCount < Self.maxQueuedBuffers else { return }
 
-        let pcmBuffer: AVAudioPCMBuffer?
-        if message.codec == "opus" {
-            pcmBuffer = decodeOpus(message, format: neededFormat)
-        } else {
-            let key = "\(message.sampleRate)_\(message.channelCount)"
-            if decoderKey != key {
-                decoderKey = key
-                decoder = makeDecoder(sampleRate: message.sampleRate, channelCount: message.channelCount, pcmFormat: neededFormat)
-            }
-            guard let dec = decoder else { return }
-            pcmBuffer = decodeAAC(message.audioData, using: dec)
-        }
-        guard let buffer = pcmBuffer else { return }
-        playerNode.scheduleBuffer(buffer, completionHandler: nil)
-    }
-
-    // MARK: - Opus Decoding
-
-    private func decodeOpus(_ message: AudioFrameMessage, format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        let key = "\(message.sampleRate)_\(message.channelCount)"
-        if opusDecoderKey != key {
-            opusDecoderKey = key
-            opusDecoder = OpusAudioDecoder(sampleRate: Int(message.sampleRate), channelCount: message.channelCount)
-        }
-        guard let dec = opusDecoder, let interleaved = dec.decode(message.audioData), !interleaved.isEmpty else { return nil }
-        let channels = message.channelCount
-        let frames = interleaved.count / channels
-        guard frames > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
-              let chans = buffer.floatChannelData else { return nil }
-        buffer.frameLength = AVAudioFrameCount(frames)
-        // De-interleave Opus's interleaved output into the non-interleaved playback buffer.
-        for f in 0..<frames {
-            for c in 0..<channels {
-                chans[c][f] = interleaved[f * channels + c]
+        let generation = sessionGeneration
+        decodeWorker.decode(message, format: neededFormat) { [weak self] buffer in
+            guard let buffer else { return }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.isActive,
+                      !self.isMuted,
+                      self.sessionGeneration == generation,
+                      self.playbackFormat == neededFormat,
+                      let player = self.playerNode,
+                      self.engine?.isRunning == true,
+                      self.queuedBufferCount < Self.maxQueuedBuffers else { return }
+                self.queuedBufferCount += 1
+                Task { @MainActor [weak self] in
+                    await player.scheduleBuffer(buffer)
+                    guard let self, self.sessionGeneration == generation else { return }
+                    self.queuedBufferCount = max(0, self.queuedBufferCount - 1)
+                }
             }
         }
-        return buffer
-    }
-
-    // MARK: - AAC Decoding
-
-    private func makeDecoder(sampleRate: Double, channelCount: Int, pcmFormat: AVAudioFormat) -> AVAudioConverter? {
-        var aacASBD = AudioStreamBasicDescription()
-        aacASBD.mSampleRate = sampleRate
-        aacASBD.mFormatID = kAudioFormatMPEG4AAC
-        aacASBD.mFormatFlags = 2 // kMPEG4Object_AAC_LC
-        aacASBD.mChannelsPerFrame = UInt32(channelCount)
-        aacASBD.mFramesPerPacket = 1024
-        guard let aacFormat = AVAudioFormat(streamDescription: &aacASBD) else { return nil }
-        return AVAudioConverter(from: aacFormat, to: pcmFormat)
-    }
-
-    private func decodeAAC(_ data: Data, using converter: AVAudioConverter) -> AVAudioPCMBuffer? {
-        let compressedBuffer = AVAudioCompressedBuffer(
-            format: converter.inputFormat,
-            packetCapacity: 1,
-            maximumPacketSize: data.count
-        )
-
-        data.copyBytes(to: compressedBuffer.data.assumingMemoryBound(to: UInt8.self), count: data.count)
-        compressedBuffer.byteLength = UInt32(data.count)
-        compressedBuffer.packetCount = 1
-        compressedBuffer.packetDescriptions?[0] = AudioStreamPacketDescription(
-            mStartOffset: 0,
-            mVariableFramesInPacket: 0,
-            mDataByteSize: UInt32(data.count)
-        )
-
-        guard let pcmBuffer = AVAudioPCMBuffer(
-            pcmFormat: converter.outputFormat,
-            frameCapacity: 1024
-        ) else { return nil }
-
-        var inputConsumed = false
-        var error: NSError?
-        let status = converter.convert(to: pcmBuffer, error: &error) { _, inputStatus in
-            if inputConsumed {
-                inputStatus.pointee = .noDataNow
-                return nil
-            }
-            inputConsumed = true
-            inputStatus.pointee = .haveData
-            return compressedBuffer
-        }
-
-        guard status != .error, pcmBuffer.frameLength > 0 else { return nil }
-        return pcmBuffer
     }
 
     // MARK: - Engine Setup
@@ -196,6 +254,7 @@ final class ClientAudioRenderer: ObservableObject {
         engine = nil
         playerNode = nil
         playbackFormat = nil
+        queuedBufferCount = 0
     }
 
     private func rebuildEngine(format: AVAudioFormat?) {
@@ -235,6 +294,7 @@ final class ClientAudioRenderer: ObservableObject {
             playerNode = newPlayer
             playbackFormat = format
             pendingFormat = nil
+            engineRetryCount = 0
             observeEngineConfigurationChanges(newEngine)
         } catch {
             engine = nil
@@ -251,16 +311,61 @@ final class ClientAudioRenderer: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isActive else { return }
+                self.engineRetryCount = 0
                 let format = self.pendingFormat ?? self.playbackFormat
                 self.rebuildEngine(format: format)
             }
         }
     }
 
+    private func observeAudioInterruptions() {
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        removeInterruptionObserver()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive,
+                      let typeRaw,
+                      let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+                switch type {
+                case .began:
+                    self.tearDownEngine()
+                case .ended:
+                    self.engineRetryCount = 0
+                    let format = self.pendingFormat ?? self.playbackFormat
+                    self.rebuildEngine(format: format ?? AVAudioFormat(
+                        commonFormat: .pcmFormatFloat32,
+                        sampleRate: 48000,
+                        channels: 2,
+                        interleaved: false
+                    ))
+                @unknown default:
+                    break
+                }
+            }
+        }
+        #endif
+    }
+
+    private func removeInterruptionObserver() {
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
+        #endif
+    }
+
     private func scheduleEngineRetry() {
-        guard isActive else { return }
+        guard isActive, engineRetryCount < Self.maxEngineRetries else { return }
+        engineRetryCount += 1
+        let delay = min(0.35 * Double(engineRetryCount), 2.5)
         let format = pendingFormat ?? playbackFormat
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.isActive, self.engine == nil else { return }
             self.rebuildEngine(format: format)
         }

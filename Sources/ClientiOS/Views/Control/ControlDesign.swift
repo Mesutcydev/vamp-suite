@@ -138,13 +138,39 @@ struct ControlBackground: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drift = false
     var body: some View {
+        let topOpacity = scheme == .dark ? 0.14 : 0.08
+        let bottomOpacity = scheme == .dark ? 0.10 : 0.055
         ZStack {
             ControlDesign.canvas
-            Circle().fill(ControlDesign.ink.opacity(scheme == .dark ? 0.14 : 0.08))
-                .frame(width: 480, height: 480).blur(radius: 110)
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            ControlDesign.ink.opacity(topOpacity),
+                            ControlDesign.ink.opacity(topOpacity * 0.35),
+                            .clear
+                        ],
+                        center: .center,
+                        startRadius: 24,
+                        endRadius: 340
+                    )
+                )
+                .frame(width: 680, height: 680)
                 .offset(x: drift ? -90 : -160, y: drift ? -220 : -280)
-            Circle().fill(ControlDesign.ink.opacity(scheme == .dark ? 0.10 : 0.055))
-                .frame(width: 420, height: 420).blur(radius: 120)
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            ControlDesign.ink.opacity(bottomOpacity),
+                            ControlDesign.ink.opacity(bottomOpacity * 0.35),
+                            .clear
+                        ],
+                        center: .center,
+                        startRadius: 20,
+                        endRadius: 320
+                    )
+                )
+                .frame(width: 640, height: 640)
                 .offset(x: drift ? 120 : 190, y: drift ? 340 : 280)
             Canvas { context, size in
                 var path = Path()

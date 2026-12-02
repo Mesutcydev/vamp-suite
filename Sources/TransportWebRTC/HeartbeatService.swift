@@ -51,11 +51,11 @@ public actor HeartbeatService {
 
     private var state: HeartbeatState = .idle
     private var pingTask: Task<Void, Never>?
-    private var lastPongReceivedAt: Date?
+    private var lastPongReceivedUptime: TimeInterval?
     private var missedPongCount: Int = 0
     private var totalPingsSent: UInt64 = 0
     private var totalPongsReceived: UInt64 = 0
-    private var stateStreamContinuation: AsyncStream<HeartbeatState>.Continuation?
+    private var stateStreamContinuations: [UUID: AsyncStream<HeartbeatState>.Continuation] = [:]
 
     public init(configuration: Configuration = Configuration(), transport: any HeartbeatTransport) {
         self.configuration = configuration
@@ -68,8 +68,8 @@ public actor HeartbeatService {
         guard state == .idle || state == .stopped else { return }
         state = .running
         missedPongCount = 0
-        lastPongReceivedAt = Date()
-        stateStreamContinuation?.yield(.running)
+        lastPongReceivedUptime = ProcessInfo.processInfo.systemUptime
+        emitState(.running)
 
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -84,17 +84,17 @@ public actor HeartbeatService {
         pingTask?.cancel()
         pingTask = nil
         state = .stopped
-        stateStreamContinuation?.yield(.stopped)
+        emitState(.stopped)
     }
 
     /// Call when a pong is received from the remote peer.
     public func receivedPong(_ pong: PongMessage) {
-        lastPongReceivedAt = Date()
+        lastPongReceivedUptime = ProcessInfo.processInfo.systemUptime
         missedPongCount = 0
         totalPongsReceived += 1
         if state == .stale {
             state = .running
-            stateStreamContinuation?.yield(.running)
+            emitState(.running)
         }
     }
 
@@ -107,17 +107,24 @@ public actor HeartbeatService {
     // MARK: - Observation
 
     public func stateUpdates() -> AsyncStream<HeartbeatState> {
-        AsyncStream { continuation in
-            self.stateStreamContinuation = continuation
+        let id = UUID()
+        return AsyncStream { continuation in
+            self.stateStreamContinuations[id] = continuation
             continuation.yield(self.state)
-            continuation.onTermination = { _ in
-                Task { await self.clearContinuation() }
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeContinuation(id: id) }
             }
         }
     }
 
-    private func clearContinuation() {
-        stateStreamContinuation = nil
+    private func removeContinuation(id: UUID) {
+        stateStreamContinuations.removeValue(forKey: id)
+    }
+
+    private func emitState(_ newState: HeartbeatState) {
+        for continuation in stateStreamContinuations.values {
+            continuation.yield(newState)
+        }
     }
 
     // MARK: - Diagnostics
@@ -129,25 +136,24 @@ public actor HeartbeatService {
 
     // MARK: - Internal
 
-    private func sendPingAndCheck() {
+    private func sendPingAndCheck() async {
         let ping = PingMessage()
-        Task {
-            do {
-                try await transport.sendPing(ping)
-                totalPingsSent += 1
-            } catch {
-                // Transport failure — will be caught by missed pong logic
-            }
+        do {
+            try await transport.sendPing(ping)
+            totalPingsSent += 1
+        } catch {
+            // Transport failure — will be caught by missed pong logic
         }
+        guard !Task.isCancelled, state == .running || state == .stale else { return }
 
-        // Check staleness
-        if let lastPong = lastPongReceivedAt {
-            let elapsed = Date().timeIntervalSince(lastPong)
+        // Check staleness using monotonic uptime (immune to wall-clock/NTP jumps)
+        if let lastPong = lastPongReceivedUptime {
+            let elapsed = ProcessInfo.processInfo.systemUptime - lastPong
             if elapsed > configuration.pongTimeout {
                 missedPongCount += 1
                 if missedPongCount >= configuration.maxMissedPongs && state != .stale {
                     state = .stale
-                    stateStreamContinuation?.yield(.stale)
+                    emitState(.stale)
                 }
             }
         }

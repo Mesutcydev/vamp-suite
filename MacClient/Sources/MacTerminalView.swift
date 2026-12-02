@@ -88,7 +88,10 @@ private struct MacSwiftTermView: NSViewRepresentable {
 
     final class Coordinator: NSObject, TerminalViewDelegate {
         private let session: ClientTerminalSessionManager
-        private var deliveredCount = 0
+        /// Track delivery by monotonic per-chunk sequence rather than array index: `session.output`
+        /// is front-trimmed at 256 chunks, so index-based tracking permanently freezes output.
+        private var lastDeliveredSequence: UInt64 = 0
+        private var lastTerminalID: UUID?
         var hasFocused = false
 
         init(session: ClientTerminalSessionManager) {
@@ -97,19 +100,22 @@ private struct MacSwiftTermView: NSViewRepresentable {
 
         @MainActor
         func reset() {
-            deliveredCount = 0
+            lastDeliveredSequence = 0
+            lastTerminalID = session.terminalID
             hasFocused = false
         }
 
         @MainActor
         func deliverPendingOutput(to view: TerminalView) {
-            let outputs = session.output
-            guard outputs.count > deliveredCount else { return }
-            for i in deliveredCount..<outputs.count {
-                let bytes = [UInt8](outputs[i].data)
-                view.feed(byteArray: bytes[...])
+            if session.terminalID != lastTerminalID {
+                lastTerminalID = session.terminalID
+                lastDeliveredSequence = 0
             }
-            deliveredCount = outputs.count
+            for message in session.output where message.sequence > lastDeliveredSequence {
+                let bytes = [UInt8](message.data)
+                view.feed(byteArray: bytes[...])
+                lastDeliveredSequence = message.sequence
+            }
         }
 
         // MARK: TerminalViewDelegate

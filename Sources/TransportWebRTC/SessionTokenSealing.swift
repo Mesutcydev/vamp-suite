@@ -76,17 +76,18 @@ public enum SessionTokenSealing {
     /// Open a blob produced by `seal(_:to:)` with the recipient's derived key.
     public static func open(_ sealed: Data, with key: P256.KeyAgreement.PrivateKey) -> Data? {
         let minimumLength = 1 + ephemeralPublicKeySize + nonceSize + tagSize
-        guard sealed.count >= minimumLength, sealed[0] == version else { return nil }
-        var offset = 1
+        let base = sealed.startIndex
+        guard sealed.count >= minimumLength, sealed[base] == version else { return nil }
+        var offset = base + 1
         guard let ephemeralPub = try? P256.KeyAgreement.PublicKey(
             x963Representation: sealed[offset..<(offset + ephemeralPublicKeySize)]
         ) else { return nil }
         offset += ephemeralPublicKeySize
         guard let nonce = try? AES.GCM.Nonce(data: sealed[offset..<(offset + nonceSize)]) else { return nil }
         offset += nonceSize
-        let tagStart = sealed.count - tagSize
+        let tagStart = sealed.endIndex - tagSize
         let ciphertext = sealed[offset..<tagStart]
-        let tag = sealed[tagStart...]
+        let tag = sealed[tagStart..<sealed.endIndex]
         guard let shared = try? key.sharedSecretFromKeyAgreement(with: ephemeralPub) else { return nil }
         let symmetricKey = deriveAESKey(from: shared)
         guard let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag) else {

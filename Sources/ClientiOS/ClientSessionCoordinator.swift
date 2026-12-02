@@ -661,13 +661,15 @@ final class ClientSessionCoordinator: ObservableObject {
             // persisted baseline).
             if !isReconnect {
                 lastAppliedJournalSequence = 0
-                syncRequestedForSessionID = nil
             } else {
                 lastAppliedJournalSequence = max(
                     lastAppliedJournalSequence,
                     persistedJournalBaseline(for: sessionID)
                 )
             }
+            // Always clear syncRequestedForSessionID on each connect/reconnect attempt so
+            // step E (SESSION_SYNC_REQUEST snapshot + journal replay) runs after transport loss.
+            syncRequestedForSessionID = nil
             lastAcceptedInboundAuthCounter = 0
             listenForSignalingMessages(sessionID: sessionID, qualityPreset: qualityPreset)
             observeConnectionState(sessionID: sessionID)
@@ -1288,6 +1290,7 @@ final class ClientSessionCoordinator: ObservableObject {
         self.expectedSessionTokenHex = nil
         self.offerWasSealed = false
         self.lastAcceptedInboundAuthCounter = 0
+        self.syncRequestedForSessionID = nil
         self.expectedHostFingerprint = nil
         self.pendingHostConfirmation = nil
         self.hostUsesLegacyHandshake = false
@@ -1374,14 +1377,17 @@ final class ClientSessionCoordinator: ObservableObject {
             if let expected = expectedHostFingerprint, !expected.isEmpty {
                 guard claimed == expected else {
                     logger.warning("Rejected answer due to host fingerprint mismatch expected=\(expected, privacy: .private) claimed=\(claimed, privacy: .private)")
-                    phase = .error
-                    errorMessage = "This Mac's identity changed since you last connected. If you reinstalled the Mac host, remove this saved Mac and reconnect; otherwise don't proceed."
                     await eventLogStore.append(EventLogItem(
                         severity: .warning,
                         category: "Trust",
                         message: "Rejected host answer due to fingerprint mismatch"
                     ))
+                    // Disconnect FIRST so disconnect() does not clear phase/errorMessage, and
+                    // suppress auto-reconnect against a mismatched host identity.
                     await disconnect()
+                    autoReconnectSuppressed = true
+                    errorMessage = "This Mac's identity changed since you last connected. If you reinstalled the Mac host, remove this saved Mac and reconnect; otherwise don't proceed."
+                    phase = .error
                     return
                 }
             }
@@ -1805,6 +1811,7 @@ final class ClientSessionCoordinator: ObservableObject {
                         }
                     }
                 case .chatMessage:
+                    guard self.acceptAuthenticatedInboundControl(envelope, sessionID: sessionID) else { break }
                     if let message = try? envelope.decodeChatMessage() {
                         self.chatMessages.append(message)
                     }
@@ -1958,6 +1965,8 @@ final class ClientSessionCoordinator: ObservableObject {
 
     func sendUnlockPassword(_ password: String) {
         guard webRTCSessionManager.connectionState == .connected,
+              canOfferRemoteUnlock,
+              sessionMode != .viewOnly,
               hostKeyExchangeVerified, !hostUsesLegacyHandshake,
               let sessionID = activeSessionID,
               !password.isEmpty else { return }

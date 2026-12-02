@@ -30,6 +30,8 @@ enum MacMenuBarPreference {
 struct MacClientApp: App {
     @StateObject private var environment = MacClientEnvironmentFactory.make()
     @StateObject private var menuBarController = MacMenuBarController()
+    @StateObject private var usage = DailyStreamingUsage()
+    @StateObject private var unlock = StreamingUnlockStore()
     @AppStorage(MacMenuBarPreference.storageKey)
     private var menuBarPreference = MacMenuBarPreference.disabledValue
 
@@ -44,7 +46,7 @@ struct MacClientApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        Window("Vamp Control", id: "main") {
             #if DEBUG
             if Bundle.main.object(forInfoDictionaryKey: "VampUXAudit") as? Bool == true {
                 MacSessionUXPreview()
@@ -72,11 +74,11 @@ struct MacClientApp: App {
                 Link("Privacy Policy", destination: VampProductLinks.privacy)
             }
         }
-        Settings { MacSettingsScreen(environment: environment) }
+        Settings { MacSettingsScreen(environment: environment, usage: usage, unlock: unlock) }
     }
 
     private var clientWindow: some View {
-        MacShellView(environment: environment)
+        MacShellView(environment: environment, usage: usage, unlock: unlock)
                 .frame(minWidth: 760, minHeight: 480)
                 .task {
                     menuBarController.configure(environment: environment)
@@ -110,14 +112,41 @@ struct MacClientWindowConfigurator: NSViewRepresentable {
     /// also hide it because the status control already names the remote Mac.
     let hidesNativeTitle: Bool
 
+    final class Coordinator {
+        var appliedExtends: Bool?
+        var appliedHidesTitle: Bool?
+        weak var appliedWindow: NSWindow?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
-        DispatchQueue.main.async { configure(view.window, isFirstConfiguration: true) }
+        let coordinator = context.coordinator
+        DispatchQueue.main.async {
+            applyIfNeeded(to: view.window, coordinator: coordinator, isFirstConfiguration: true)
+        }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { configure(nsView.window, isFirstConfiguration: false) }
+        let coordinator = context.coordinator
+        DispatchQueue.main.async {
+            applyIfNeeded(to: nsView.window, coordinator: coordinator, isFirstConfiguration: false)
+        }
+    }
+
+    private func applyIfNeeded(to window: NSWindow?, coordinator: Coordinator, isFirstConfiguration: Bool) {
+        guard let window else { return }
+        if coordinator.appliedWindow === window,
+           coordinator.appliedExtends == extendsUnderTitleBar,
+           coordinator.appliedHidesTitle == hidesNativeTitle {
+            return
+        }
+        coordinator.appliedWindow = window
+        coordinator.appliedExtends = extendsUnderTitleBar
+        coordinator.appliedHidesTitle = hidesNativeTitle
+        configure(window, isFirstConfiguration: isFirstConfiguration)
     }
 
     private func configure(_ window: NSWindow?, isFirstConfiguration: Bool) {

@@ -15,14 +15,30 @@ struct KeyboardOverlayView: View {
     @FocusState private var isTextFieldFocused: Bool
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             header
             composer
-            quickActions
-            shortcutRow
-            modifierRow
-            keyRow
-            helper
+
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 8) {
+                    quickActions
+                    shortcutRow
+                    modifierRow
+                    keyRow
+                    helper
+                }
+                VStack(spacing: 8) {
+                    quickActions
+                    modifierRow
+                    keyRow
+                }
+                VStack(spacing: 8) {
+                    modifierRow
+                    keyRow
+                }
+                keyRow
+                EmptyView()
+            }
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
@@ -34,6 +50,9 @@ struct KeyboardOverlayView: View {
         )
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
+        .onAppear {
+            refocusTextField()
+        }
         .onDisappear {
             isTextFieldFocused = false
         }
@@ -44,6 +63,7 @@ struct KeyboardOverlayView: View {
             Capsule()
                 .fill(PR.borderHi)
                 .frame(width: 28, height: 4)
+                .accessibilityHidden(true)
 
             Text("keyboard")
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
@@ -68,8 +88,11 @@ struct KeyboardOverlayView: View {
                     .frame(width: 28, height: 28)
                     .background(PR.bg2, in: Circle())
                     .overlay(Circle().strokeBorder(PR.border))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close keyboard")
         }
     }
 
@@ -275,8 +298,8 @@ struct KeyboardOverlayView: View {
     }
 
     private func sendText() {
-        let payload = textInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !payload.isEmpty else { return }
+        guard !textInput.isEmpty else { return }
+        let payload = textInput
         // With modifiers latched, a single typed character becomes a key combo
         // (cmd + "c" → ⌘C) instead of literal text — like a hardware keyboard.
         if !activeModifiers.isEmpty,

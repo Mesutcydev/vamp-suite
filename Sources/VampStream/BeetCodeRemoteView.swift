@@ -173,6 +173,9 @@ struct BeetCodeRemoteView: View {
         .onChangeCompat(of: bluetoothInput.mouseSensitivity) { newValue in
             input.pointerSensitivity = newValue
         }
+        .onChange(of: keyboardActive || showsGestureHelp) { _, paused in
+            bluetoothInput.sink = paused ? nil : input
+        }
         .task(id: streamTaskID) {
             videoStartedAt = ProcessInfo.processInfo.systemUptime
             while !Task.isCancelled {
@@ -266,10 +269,10 @@ struct BeetCodeRemoteView: View {
     }
 
     private var permissionMessage: String {
-        if !session.status.enabled { return "Mac Control is turned off in Vamp Assistant." }
+        if !session.status.enabled { return "Mac Control is turned off in \(hostProductName)." }
         if !session.status.screenRecording { return "Screen Recording permission is required to receive the Mac display." }
         if !session.status.accessibility { return "Accessibility permission is required to send pointer and keyboard input." }
-        return session.status.message ?? "Vamp Assistant is still preparing Mac Control."
+        return session.status.message ?? "\(hostProductName) is still preparing Mac Control."
     }
 
     /// There is no top bar: like the Assistant's whole-Mac control surface, the picture owns
@@ -365,7 +368,7 @@ struct BeetCodeRemoteView: View {
                             if let error = renderer.lastError {
                                 Image(systemName: "wifi.exclamationmark")
                                     .font(.system(size: 34, weight: .light))
-                                Text("Vamp Assistant stream stopped")
+                                Text("\(hostProductName) stream stopped")
                                     .font(.headline)
                                 Text(error)
                                     .font(.footnote)
@@ -393,19 +396,6 @@ struct BeetCodeRemoteView: View {
                         .padding(28)
                     }
 
-                    if let inputError = input.lastError {
-                        Text(inputError)
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(.red.opacity(0.82), in: Capsule())
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, 86)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                            .accessibilityLabel("Input error: \(inputError)")
-                    }
                 }
                 .overlay(alignment: .top) {
                     if AppStreamVideoHealth.needsRecovery(lastDecodedAt: renderer.lastDecodedAt,
@@ -416,40 +406,56 @@ struct BeetCodeRemoteView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if let notice = sizingNotice, !notice.isEmpty, !keyboardActive {
-                        Text(notice)
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, AppSpacing.sm)
-                            .padding(.vertical, AppSpacing.xs)
-                            .background(
-                                .regularMaterial,
-                                in: RoundedRectangle(cornerRadius: PR.r8, style: .continuous))
-                            .padding(.horizontal, AppSpacing.md)
-                            // Derived from the deck so it follows the deck's height.
-                            .padding(
-                                .bottom,
-                                AppStreamChromeBar.reservedBand(safeAreaBottom: 0) + AppSpacing.xs)
-                            .allowsHitTesting(false)
-                            .accessibilityLabel("Stream notice: \(notice)")
+                    if !keyboardActive && !annotationStore.isVisible {
+                        VStack(spacing: AppSpacing.xs) {
+                            if let inputError = input.lastError {
+                                Text(inputError)
+                                    .font(.caption)
+                                    .foregroundStyle(.white)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(.red.opacity(0.82), in: Capsule())
+                                    .padding(.horizontal, 18)
+                                    .accessibilityLabel("Input error: \(inputError)")
+                            }
+                            if let notice = sizingNotice, !notice.isEmpty {
+                                Text(notice)
+                                    .font(.caption)
+                                    .foregroundStyle(.white)
+                                    .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, AppSpacing.sm)
+                                    .padding(.vertical, AppSpacing.xs)
+                                    .background(
+                                        .regularMaterial,
+                                        in: RoundedRectangle(cornerRadius: PR.r8, style: .continuous))
+                                    .padding(.horizontal, AppSpacing.md)
+                                    .accessibilityLabel("Stream notice: \(notice)")
+                            }
+                        }
+                        .padding(
+                            .bottom,
+                            AppStreamChromeBar.reservedBand(safeAreaBottom: proxy.safeAreaInsets.bottom) + AppSpacing.xs)
+                        .allowsHitTesting(false)
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    classicBottomChrome(bottomInset: proxy.safeAreaInsets.bottom)
+                    if !keyboardActive && !annotationStore.isVisible {
+                        classicBottomChrome(bottomInset: proxy.safeAreaInsets.bottom)
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     if keyboardActive {
                         AppStreamKeyboardOverlayView(
                             mode: isTerminalApplication ? .terminal : .standard,
+                            isInputEnabled: canInteract,
                             onText: { input.sendText($0) },
                             onKey: { keyCode, modifiers in
                                 input.sendKey(keyName(for: keyCode), modifiers: modifierNames(for: modifiers))
                             },
                             onDismiss: { keyboardActive = false }
                         )
-                        .allowsHitTesting(canInteract)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
@@ -737,9 +743,10 @@ struct BeetCodeRemoteView: View {
     /// the Mac display is never reshaped to the phone.
     private func videoViewport(in size: CGSize, safeAreaBottom: CGFloat) -> CGSize {
         guard windowID != nil else { return size }
+        let reserved = keyboardActive ? 0 : Self.controlDeckBand(safeAreaBottom: safeAreaBottom)
         return CGSize(
             width: max(size.width, 1),
-            height: max(size.height - Self.controlDeckBand(safeAreaBottom: safeAreaBottom), 1))
+            height: max(size.height - reserved, 1))
     }
 
     /// How the streamed picture is sized inside `area`, matching Vamp Sync's placement. A Mac app

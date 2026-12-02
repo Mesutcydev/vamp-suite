@@ -409,7 +409,7 @@ extension VideoFrameData {
     }
 }
 
-final class VideoFrameReassembler {
+final class VideoFrameReassembler: @unchecked Sendable {
     private struct Assembly {
         var createdAt: Date
         var totalByteCount: Int
@@ -421,11 +421,16 @@ final class VideoFrameReassembler {
     // Keyed by (displayID, sequenceNumber): each display has its own sequence counter, so
     // two displays' in-flight frames must not share an assembly slot.
     private struct AssemblyKey: Hashable { let displayID: UInt8; let seq: UInt64 }
+    private let lock = NSLock()
     private var assemblies: [AssemblyKey: Assembly] = [:]
     // Bound untrusted sizing: a malformed packet must not trigger a huge allocation
     // (`Array(repeating:count:)`) or an out-of-range fragment index (crash).
     private static let maxFragmentCount = 8192
     private static let maxBytes = 64 * 1024 * 1024
+
+    func reset() {
+        lock.withLock { assemblies.removeAll() }
+    }
 
     func ingest(_ packet: Data) throws -> VideoFrameData? {
         guard packet.count >= 2 else { throw VideoFrameData.DecodeError.dataTooShort }
@@ -434,10 +439,12 @@ final class VideoFrameReassembler {
         if magic == 0x5646 {
             return try VideoFrameData.wireDecode(packet)
         }
-        if magic == VideoFrameParity.magic {
-            return try ingestParity(VideoFrameParity.wireDecode(packet))
+        return try lock.withLock {
+            if magic == VideoFrameParity.magic {
+                return try ingestParity(VideoFrameParity.wireDecode(packet))
+            }
+            return try ingestFragment(VideoFrameFragment.wireDecode(packet))
         }
-        return try ingestFragment(VideoFrameFragment.wireDecode(packet))
     }
 
     private func ingestFragment(_ fragment: VideoFrameFragment) throws -> VideoFrameData? {
