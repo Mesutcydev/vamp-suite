@@ -197,6 +197,16 @@
       "versions": [
         {
           "version": "4.0.1",
+          "buildVersion": "64",
+          "marketingVersion": "4.0.1 (64)",
+          "date": "2026-12-03",
+          "localizedDescription": "Adds an interactive first-launch walkthrough, Home setup checklist, searchable Guide & Help manual, contextual hints across Add Mac, Settings, Trusted, and Terminal Mode, and an in-session gesture & controls cheat sheet.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-64/VampControl-iOS-4.0.1-build-64-altstore-unsigned.ipa",
+          "size": 10533176,
+          "minOSVersion": "18.0"
+        },
+        {
+          "version": "4.0.1",
           "buildVersion": "63",
           "marketingVersion": "4.0.1 (63)",
           "date": "2026-12-02",

@@ -2,28 +2,28 @@
   "repository": "Mesutcydev/vamp-suite",
   "assets": {
     "vamp-mini-host-dmg": {
-      "name": "VampSync-macOS-4.0.0-build-94-notarized.dmg",
-      "url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-94/VampSync-macOS-4.0.0-build-94-notarized.dmg",
-      "label": "4.0.0 \u00b7 build 94",
-      "releaseUrl": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-sync-4.0.0-build-94",
-      "tag": "vamp-sync-4.0.0-build-94",
-      "sha256Url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-94/VampSync-macOS-4.0.0-build-94-notarized.dmg.sha256"
+      "name": "VampSync-macOS-4.0.0-build-95-notarized.dmg",
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-95/VampSync-macOS-4.0.0-build-95-notarized.dmg",
+      "label": "4.0.0 \u00b7 build 95",
+      "releaseUrl": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-sync-4.0.0-build-95",
+      "tag": "vamp-sync-4.0.0-build-95",
+      "sha256Url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-95/VampSync-macOS-4.0.0-build-95-notarized.dmg.sha256"
     },
     "vamp-control-macos": {
-      "name": "VampControl-macOS-2.0.0-build-77-notarized.dmg",
-      "url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-77/VampControl-macOS-2.0.0-build-77-notarized.dmg",
-      "label": "2.0.0 \u00b7 build 77",
-      "releaseUrl": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-macos-2.0.0-build-77",
-      "tag": "vamp-control-macos-2.0.0-build-77",
-      "sha256Url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-77/VampControl-macOS-2.0.0-build-77-notarized.dmg.sha256"
+      "name": "VampControl-macOS-2.0.0-build-78-notarized.dmg",
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-78/VampControl-macOS-2.0.0-build-78-notarized.dmg",
+      "label": "2.0.0 \u00b7 build 78",
+      "releaseUrl": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-macos-2.0.0-build-78",
+      "tag": "vamp-control-macos-2.0.0-build-78",
+      "sha256Url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-78/VampControl-macOS-2.0.0-build-78-notarized.dmg.sha256"
     },
     "vamp-control-ios": {
-      "name": "VampControl-iOS-4.0.1-build-63-altstore-unsigned.ipa",
-      "url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-63/VampControl-iOS-4.0.1-build-63-altstore-unsigned.ipa",
-      "label": "4.0.1 \u00b7 build 63",
-      "releaseUrl": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.0.1-build-63",
-      "tag": "vamp-control-ios-4.0.1-build-63",
-      "sha256Url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-63/VampControl-iOS-4.0.1-build-63-altstore-unsigned.ipa.sha256"
+      "name": "VampControl-iOS-4.0.1-build-64-altstore-unsigned.ipa",
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-64/VampControl-iOS-4.0.1-build-64-altstore-unsigned.ipa",
+      "label": "4.0.1 \u00b7 build 64",
+      "releaseUrl": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.0.1-build-64",
+      "tag": "vamp-control-ios-4.0.1-build-64",
+      "sha256Url": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-64/VampControl-iOS-4.0.1-build-64-altstore-unsigned.ipa.sha256"
     }
   }
 }
