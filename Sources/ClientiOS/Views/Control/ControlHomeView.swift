@@ -27,6 +27,11 @@ struct ControlHomeView: View {
     @State private var showsAddMac = false
     /// Add a Mac as the right page of an open Duo, beside the list, instead of a sheet across the crease.
     @State private var addsMacOnPage = false
+    /// First-launch walkthrough and contextual guide sheets.
+    @AppStorage(ControlGuidanceKeys.onboardingCompleted) private var onboardingCompleted = false
+    @AppStorage(ControlGuidanceKeys.checklistDismissed) private var checklistDismissed = false
+    @State private var showsOnboarding = false
+    @State private var guideTopic: ControlGuideTopic?
     /// Set once a session has used the half-folded deck, so the fold tip stops explaining it.
     @AppStorage("control.duo.deckLearned") private var deckLearned = false
     @State private var destination: SessionDestination?
@@ -80,6 +85,14 @@ struct ControlHomeView: View {
     /// A desktop session kept running behind Home (the stream's Macs button minimizes it).
     private var isLive: Bool { coordinator.phase == .receiving && !coordinator.appStreamingOnlySession }
     private var isBusy: Bool { connectingHost != nil || companion.isPairing }
+    private var hasPairedMac: Bool {
+        syncHosts.contains(where: \.isSaved)
+            || !companion.savedAssistants.isEmpty
+            || !HostsListViewModel.pinnedMacs().isEmpty
+    }
+    private var showsChecklist: Bool {
+        !checklistDismissed && !isLive && !hasPairedMac
+    }
 
     var body: some View {
         NavigationStack {
@@ -179,6 +192,39 @@ struct ControlHomeView: View {
         .sheet(isPresented: $showsPaywall) {
             StreamingPaywallView(unlockStore: unlock, usage: usage, onDismiss: { showsPaywall = false })
         }
+        .sheet(item: $guideTopic) { topic in
+            ControlGuideView(
+                initialTopic: topic,
+                onAddMac: {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        addMac()
+                    }
+                },
+                onReplayWalkthrough: {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        showsOnboarding = true
+                    }
+                }
+            )
+            .presentationSizing(.page)
+        }
+        .sheet(isPresented: $showsOnboarding, onDismiss: {
+            onboardingCompleted = true
+        }) {
+            ControlOnboardingView { startAddMac in
+                onboardingCompleted = true
+                showsOnboarding = false
+                if startAddMac {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(280))
+                        addMac()
+                    }
+                }
+            }
+            .presentationSizing(.page)
+        }
         .fullScreenCover(item: $destination) { destination in
             switch destination {
             case .sync:
@@ -229,6 +275,19 @@ struct ControlHomeView: View {
             stats.start(refreshInterval: 1)
             await hosts.start()
             await companion.refreshAvailability()
+            #if !SCREENSHOTS
+            if !onboardingCompleted {
+                let storedPeers = (try? await environment.trustedPeerStore.trustedPeers()) ?? []
+                if !storedPeers.isEmpty || hasPairedMac {
+                    onboardingCompleted = true
+                } else {
+                    try? await Task.sleep(for: .milliseconds(900))
+                    if !Task.isCancelled && !appLock.isLocked && !onboardingCompleted && !showsAddMac && destination == nil {
+                        showsOnboarding = true
+                    }
+                }
+            }
+            #endif
         }
         .onDisappear {
             if destination == nil && !isLive && connectingHost == nil {
@@ -335,6 +394,7 @@ struct ControlHomeView: View {
                 status
                 notices
                 hero
+                setupChecklist
                 otherMacs
                 promo
                 footnote
@@ -349,6 +409,7 @@ struct ControlHomeView: View {
             status
             notices
             if hasPages { allMacs } else { otherMacs }
+            setupChecklist
             promo
             if fold != nil, !isEmpty, !deckLearned {
                 ControlFoldTip().controlAppear(appeared, delay: 0.18)
@@ -381,17 +442,40 @@ struct ControlHomeView: View {
         }
     }
 
-    /// The shared Vamp Sync promo card: idle only, never while a session is live.
+    /// Step-by-step setup checklist for first-time setup; disappears once a Mac is paired or dismissed.
+    @ViewBuilder private var setupChecklist: some View {
+        if showsChecklist {
+            ControlSetupChecklist(
+                hasDiscoveredMac: !syncHosts.isEmpty,
+                hasPairedMac: hasPairedMac,
+                isRefreshing: isRefreshing,
+                onAddMac: addMac,
+                onRefresh: { Task { await refresh() } },
+                onOpenGuide: { guideTopic = $0 },
+                onDismiss: {
+                    withAnimation(.snappy) { checklistDismissed = true }
+                }
+            )
+            .controlAppear(appeared, delay: 0.14)
+        }
+    }
+
+    /// The shared Vamp Sync promo card: idle only, never while a session is live or while the checklist is visible.
     @ViewBuilder private var promo: some View {
-        if !isLive {
+        if !isLive && !showsChecklist {
             ControlPromoCard().controlAppear(appeared, delay: 0.16)
         }
     }
 
     private var topBar: some View {
-        HStack(spacing: ControlDesign.stack) {
+        HStack(spacing: ControlDesign.gap) {
             ControlSerifWordmark()
             Spacer()
+            ControlGlassIconButton(symbol: "questionmark", label: "Guide & help") {
+                AppHaptics.selection()
+                guideTopic = isEmpty ? .setup : .controls
+            }
+            .accessibilityIdentifier("control.guideTop")
             ControlGlassIconButton(symbol: "plus", label: "Add a Mac") { addMac() }
                 .accessibilityIdentifier("control.addMacTop")
                 .disabled(isBusy)

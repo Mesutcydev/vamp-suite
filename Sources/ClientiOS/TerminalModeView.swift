@@ -212,6 +212,17 @@ struct TerminalModeView: View {
     @State private var aiResult: String?
     @State private var aiThinking = false
     @State private var showAI = false
+    @AppStorage("control.guidance.terminalTipSeen") private var terminalTipSeen = false
+    #if VAMP_CONTROL_APP
+    @State private var showsTerminalGuide = false
+    #endif
+
+    private var isTerminalDisabledByHost: Bool {
+        if case .closed(_, _, let reason) = session.state, reason == "terminal-disabled" {
+            return true
+        }
+        return false
+    }
 
     private var showsCommandComposer: Bool {
         presentation == .stream && !(verticalSizeClass == .compact && input.isKeyboardVisible)
@@ -220,6 +231,9 @@ struct TerminalModeView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
+            if !terminalTipSeen && !isTerminalDisabledByHost {
+                terminalTipBanner
+            }
             ZStack {
                 // Keep SwiftTerm mounted while switching presentation modes so
                 // the PTY and its scrollback never close/reopen.
@@ -235,6 +249,10 @@ struct TerminalModeView: View {
                 .opacity(1)
                 .allowsHitTesting(true)
                 .background(Color.black)
+
+                if isTerminalDisabledByHost {
+                    terminalDisabledCard
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
@@ -300,6 +318,13 @@ struct TerminalModeView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showAI = false } } }
             }
         }
+        #if VAMP_CONTROL_APP
+        .sheet(isPresented: $showsTerminalGuide) {
+            ControlGuideView(initialTopic: .terminal)
+                .preferredColorScheme(.dark)
+                .presentationSizing(.page)
+        }
+        #endif
     }
 
     private var topBar: some View {
@@ -347,6 +372,10 @@ struct TerminalModeView: View {
                 }
                 Button { copyTranscript() } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
                 Button { terminalExplain() } label: { Label("Explain output", systemImage: "sparkles") }
+                #if VAMP_CONTROL_APP
+                Divider()
+                Button { showsTerminalGuide = true } label: { Label("Terminal guide", systemImage: "questionmark.circle") }
+                #endif
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .bold))
@@ -359,6 +388,103 @@ struct TerminalModeView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(Color(white: 0.055))
+    }
+
+    private var terminalTipBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lightbulb")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.75))
+                .accessibilityHidden(true)
+            Text("Switch Command bar / Raw terminal in ⋯. Dropped connections detach without killing your shell.")
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    terminalTipSeen = true
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss terminal tip")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(white: 0.10))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5)
+        }
+    }
+
+    private var terminalDisabledCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .frame(width: 36, height: 36)
+                    .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Terminal Mode is off on your Mac")
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text("OPT-IN HOST SETTING")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            Text("For safety, shell access is controlled on your Mac. Open Vamp Sync in your Mac’s menu bar, turn on Terminal Mode, then tap Retry.")
+                .font(.system(size: 13.5, design: .rounded))
+                .foregroundStyle(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button {
+                    transcript.reset()
+                    let didSend = session.open(cols: 80, rows: 24)
+                    if !didSend {
+                        transcript.appendFailure("The terminal channel is not ready. Return to the host screen and reconnect.")
+                    }
+                } label: {
+                    Text("Retry")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 36)
+                        .background(Color.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                #if VAMP_CONTROL_APP
+                Button {
+                    showsTerminalGuide = true
+                } label: {
+                    Text("Terminal Guide")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                #endif
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+        }
+        .padding(20)
     }
 
     private func toggleTerminalKeyboard() {

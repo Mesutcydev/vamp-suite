@@ -26,8 +26,16 @@ enum MacMenuBarPreference {
     }
 }
 
+final class MacClientAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        // Ensure local cursor visibility is never left hidden across app termination.
+        NSCursor.setHiddenUntilMouseMoves(false)
+    }
+}
+
 @main
 struct MacClientApp: App {
+    @NSApplicationDelegateAdaptor(MacClientAppDelegate.self) private var appDelegate
     @StateObject private var environment = MacClientEnvironmentFactory.make()
     @StateObject private var menuBarController = MacMenuBarController()
     @StateObject private var usage = DailyStreamingUsage()

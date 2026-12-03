@@ -43,6 +43,7 @@ struct ControlAddMacView: View {
     @State private var code = ""
     @State private var error: String?
     @State private var showsScanner = false
+    @State private var showsGuide = false
     @State private var pairingTask: Task<Void, Never>?
     @FocusState private var field: Field?
     private enum Field { case address, code }
@@ -64,7 +65,9 @@ struct ControlAddMacView: View {
                     header
                     if companionEnabled { sourcePicker }
                     scanTile
-                    if source == .sync && !nearby.isEmpty { nearbyList }
+                    if source == .sync {
+                        if !nearby.isEmpty { nearbyList } else { nearbyHint }
+                    }
                     addressCard
                     if let message = error ?? companion.lastError {
                         ControlNotice(message: ControlDesign.companionMessage(message))
@@ -92,6 +95,17 @@ struct ControlAddMacView: View {
                         companion.cancelConnectionAttempt()
                         if let onClose { onClose() } else { dismiss() }
                     }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        field = nil
+                        AppHaptics.selection()
+                        showsGuide = true
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .font(.body.weight(.medium))
+                    }
+                    .accessibilityLabel("Setup & pairing guide")
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -122,6 +136,10 @@ struct ControlAddMacView: View {
         .onDisappear { pairingTask?.cancel() }
         .onChange(of: source) { _, _ in error = nil; companion.cancelConnectionAttempt() }
         .onAppear { if !companionEnabled { source = .sync } }
+        .sheet(isPresented: $showsGuide) {
+            ControlGuideView(initialTopic: .setup)
+                .presentationSizing(.page)
+        }
         .sheet(isPresented: $showsScanner) {
             ControlScannerView { payload in
                 showsScanner = false
@@ -190,6 +208,30 @@ struct ControlAddMacView: View {
         }
         .buttonStyle(ControlPressStyle())
         .accessibilityIdentifier("control.scan")
+    }
+
+    private var nearbyHint: some View {
+        HStack(alignment: .top, spacing: ControlDesign.stack) {
+            Image(systemName: "wifi")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(ControlDesign.secondary)
+                .frame(width: 28, height: 28)
+                .background(ControlDesign.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Not seeing your Mac nearby?")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ControlDesign.ink)
+                Text("Open Vamp Sync on the same Wi-Fi (with Local Network allowed), or scan its QR code / enter a Tailscale address below.")
+                    .font(.footnote)
+                    .foregroundStyle(ControlDesign.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(ControlDesign.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .controlGlass()
+        .accessibilityElement(children: .combine)
     }
 
     private var nearbyList: some View {
@@ -276,7 +318,7 @@ struct ControlAddMacView: View {
             }
 
             Text(source == .sync
-                 ? "Use the address in Vamp Sync’s menu bar panel. A local IP or Tailscale address works."
+                 ? "Use the address in Vamp Sync’s menu bar panel: a local IP (192.168.x.x), Tailscale IP (100.x.y.z), or MagicDNS name. Port 9471 is added automatically."
                  : "Use the address and code shown in Vamp Companion. Its usual port is 9675.")
                 .font(.footnote).foregroundStyle(ControlDesign.secondary)
                 .fixedSize(horizontal: false, vertical: true)

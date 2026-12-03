@@ -70,6 +70,9 @@ struct MirrorFullscreenStreamView: View {
     @State private var isControlsHidden = false
     @State private var isBluetoothStatusPresented = false
     @State private var isTerminalModePresented = false
+    @State private var showsControlsHelp = false
+    @State private var showsFullGuide = false
+    @AppStorage(ControlGuidanceKeys.sessionTipSeen) private var sessionTipSeen = false
     @State private var unlockPasswordText = ""
     @State private var isUnlockSubmitting = false
     /// The host never reports an unlock result; set when the Mac is still locked afterwards.
@@ -359,6 +362,23 @@ struct MirrorFullscreenStreamView: View {
                 }
             )
         }
+        .sheet(isPresented: $showsControlsHelp) {
+            ControlSessionControlsSheet(
+                isViewOnly: effectiveSessionMode == .viewOnly,
+                isDeckMode: fold?.isHalfOpen == true,
+                onOpenFullGuide: {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        showsFullGuide = true
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showsFullGuide) {
+            ControlGuideView(initialTopic: .controls)
+                .preferredColorScheme(.dark)
+                .presentationSizing(.page)
+        }
 #if canImport(UIKit) && !os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             withAnimation(.easeOut(duration: 0.22)) {
@@ -378,6 +398,8 @@ struct MirrorFullscreenStreamView: View {
             || isTerminalModePresented
             || showScreenAITools
             || isBluetoothStatusPresented
+            || showsControlsHelp
+            || showsFullGuide
             || sessionCoordinator.hostLockState == .lockedOrLoginWindow
     }
 
@@ -535,6 +557,21 @@ struct MirrorFullscreenStreamView: View {
                 Spacer(minLength: 0)
             }
             if !isKeyboardOverlayPresented && !annotationStore.isVisible {
+                #if !SCREENSHOTS
+                if !sessionTipSeen {
+                    ControlSessionQuickTipBanner(
+                        isViewOnly: effectiveSessionMode == .viewOnly,
+                        onOpenControls: {
+                            withAnimation(reduceMotion ? nil : .snappy) { sessionTipSeen = true }
+                            showsControlsHelp = true
+                        },
+                        onDismiss: {
+                            withAnimation(reduceMotion ? nil : .snappy) { sessionTipSeen = true }
+                        }
+                    )
+                }
+                #endif
+
                 chromePill
             }
         }
@@ -944,6 +981,9 @@ struct MirrorFullscreenStreamView: View {
             Button { AppHaptics.selection(); environment.showsStatsOverlay.toggle() } label: {
                 Label(environment.showsStatsOverlay ? "Hide Stats" : "Stats", systemImage: "chart.bar")
             }
+            Button { AppHaptics.selection(); showsControlsHelp = true } label: {
+                Label("Controls & Help", systemImage: "questionmark.circle")
+            }
             Divider()
             Button(role: .destructive) { AppHaptics.selection(); onClose() } label: { Label("Disconnect", systemImage: "xmark.circle") }
         } label: {
@@ -1290,6 +1330,21 @@ struct MirrorFullscreenStreamView: View {
                     }
                 }
 
+                #if !SCREENSHOTS
+                if !sessionTipSeen {
+                    ControlSessionQuickTipBanner(
+                        isViewOnly: effectiveSessionMode == .viewOnly,
+                        onOpenControls: {
+                            withAnimation(reduceMotion ? nil : .snappy) { sessionTipSeen = true }
+                            showsControlsHelp = true
+                        },
+                        onDismiss: {
+                            withAnimation(reduceMotion ? nil : .snappy) { sessionTipSeen = true }
+                        }
+                    )
+                }
+                #endif
+
                 chromePill
             }
             .padding(.horizontal, 14)
@@ -1380,6 +1435,11 @@ struct MirrorFullscreenStreamView: View {
                 }
                 Button("Hide controls", systemImage: "eye.slash") {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { isControlsHidden = true }
+                }
+                Button("Controls & help", systemImage: "questionmark.circle") {
+                    AppHaptics.selection()
+                    sessionTipSeen = true
+                    showsControlsHelp = true
                 }
                 Divider()
                 Button("Disconnect", systemImage: "xmark.circle", role: .destructive, action: onClose)

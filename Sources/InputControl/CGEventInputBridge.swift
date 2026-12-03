@@ -60,14 +60,18 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
     // task may still be mid-inject on a background executor, so these fields are
     // touched from two threads. Keep CGEvent.post calls outside the lock.
     private let stateLock = NSLock()
-    private var _heldButton: MouseButton?
+    /// Ordered list of currently held mouse buttons (most recently pressed last) so
+    /// overlapping buttons (e.g. left + right) never overwrite each other and leave
+    /// a button stuck down in macOS's HID event system.
+    private var _heldButtons: [MouseButton] = []
     private var heldKeys: Set<UInt16> = []
+    private static let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 58, 59, 60, 61, 62, 63]
     // Carry the truncated fraction of a scroll between events so slow, precise
     // scrolling isn't silently dropped by Int32() rounding to zero.
     private var _scrollResidualX: Double = 0
     private var _scrollResidualY: Double = 0
     // Authoritative last-posted cursor position for relative moves. Re-reading the live
-    // CGEvent cursor each relative event folds in external/asynchronous cursor motion and
+    // CGEvent cursor each event folds in external/asynchronous cursor motion and
     // compounds jitter; instead we accumulate deltas against this internal position and
     // resync to the live cursor only when it's nil (session start / first move) or on an
     // absolute move. nil → next relative move seeds it from the live cursor.
@@ -78,6 +82,11 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         // dedicated login-window service selects HID state for its physical keys.
         // Both paths explicitly set keyboard flags and post through the HID tap.
         eventSource = CGEventSource(stateID: sourceState)
+    }
+
+    deinit {
+        releaseHeldPointerButton()
+        releaseHeldKeys()
     }
 
     private func withStateLock<T>(_ body: () -> T) -> T {
@@ -94,7 +103,7 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         // next relative delta builds from the true on-screen position.
         let held = withStateLock { () -> MouseButton? in
             _lastPostedPoint = cgPoint
-            return _heldButton
+            return _heldButtons.last
         }
         let eventType: CGEventType
         if let held {
@@ -151,7 +160,7 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         // Store the clamped position as the new anchor for the next relative delta.
         let held = withStateLock { () -> MouseButton? in
             _lastPostedPoint = newPoint
-            return _heldButton
+            return _heldButtons.last
         }
         let eventType: CGEventType
         if let held {
@@ -182,31 +191,33 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         return union.isNull ? .infinite : union
     }
 
-    /// Release a held mouse button (drag in progress) so an end-of-session or a
-    /// lost button-up can't leave the host permanently dragging.
+    /// Release any held mouse buttons (drag in progress) so an end-of-session or a
+    /// lost button-up can't leave the host permanently dragging or unable to click.
     public func releaseHeldPointerButton() {
         // Clear accumulated sub-pixel scroll so a residual can't carry into the next session,
-        // and atomically read-and-clear the held button so a teardown overlapping an in-flight
-        // input event can't lose the mouse-up that prevents a stuck drag.
-        let held = withStateLock { () -> MouseButton? in
+        // and atomically read-and-clear all held buttons so a teardown overlapping an in-flight
+        // input event can't lose a mouse-up and leave the HID button stuck down.
+        let heldButtons = withStateLock { () -> [MouseButton] in
             _scrollResidualX = 0
             _scrollResidualY = 0
             // Drop the relative-move anchor so the next session reseeds from the live
             // cursor instead of carrying a stale position across a teardown.
             _lastPostedPoint = nil
-            let previous = _heldButton
-            _heldButton = nil
+            let previous = _heldButtons
+            _heldButtons.removeAll()
             return previous
         }
-        guard let held else { return }
+        guard !heldButtons.isEmpty else { return }
         let cgPoint = CGEvent(source: nil)?.location ?? .zero
-        if let event = CGEvent(
-            mouseEventSource: eventSource,
-            mouseType: mouseUpType(for: held),
-            mouseCursorPosition: cgPoint,
-            mouseButton: cgMouseButton(for: held)
-        ) {
-            event.post(tap: .cghidEventTap)
+        for held in heldButtons.reversed() {
+            if let event = CGEvent(
+                mouseEventSource: eventSource,
+                mouseType: mouseUpType(for: held),
+                mouseCursorPosition: cgPoint,
+                mouseButton: cgMouseButton(for: held)
+            ) {
+                event.post(tap: .cghidEventTap)
+            }
         }
     }
 
@@ -237,7 +248,10 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
 
         switch action {
         case .down:
-            withStateLock { _heldButton = button }
+            withStateLock {
+                _heldButtons.removeAll { $0 == button }
+                _heldButtons.append(button)
+            }
             let eventType = mouseDownType(for: button)
             guard let event = CGEvent(
                 mouseEventSource: eventSource,
@@ -250,7 +264,7 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             event.post(tap: .cghidEventTap)
 
         case .up:
-            withStateLock { _heldButton = nil }
+            withStateLock { _heldButtons.removeAll { $0 == button } }
             let eventType = mouseUpType(for: button)
             guard let event = CGEvent(
                 mouseEventSource: eventSource,
@@ -263,28 +277,25 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             event.post(tap: .cghidEventTap)
 
         case .click:
-            // Capture and encoding can keep the host busy enough that two freshly-created
-            // CGEvents receive the same default timestamp. Some controls then observe cursor
-            // movement but discard the zero-duration down/up pair. Make every click explicitly
-            // ordered, just as the double-click path already does.
-            let base = mach_absolute_time()
+            withStateLock { _heldButtons.removeAll { $0 == button } }
+            // CGEventTimestamp is in nanoseconds since boot (CLOCK_UPTIME_RAW), NOT raw
+            // mach_absolute_time() ticks (which are 1/41.67 ns on Apple Silicon).
+            let base = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             try postSingleClick(
                 button: button,
                 cgButton: cgButton,
                 at: cgPoint,
                 clickCount: 1,
                 downTimestamp: base,
-                upTimestamp: base + 1
+                upTimestamp: base + 100_000
             )
 
         case .doubleClick:
-            // The two click pairs are posted back-to-back, so their CGEvents can carry
-            // near-identical default timestamps and fail to register as a double-click.
-            // Stamp explicit, strictly-increasing timestamps (mach absolute time) so the
-            // window server sees an ordered click1 → click2 sequence — no Thread.sleep on
-            // this hot path. Spread by ~1ms each so down<up<down<up ordering is unambiguous.
-            let base = mach_absolute_time()
-            let step: UInt64 = 1_000_000  // ~1ms in mach time units (close enough for ordering)
+            withStateLock { _heldButtons.removeAll { $0 == button } }
+            // Spread by 1 ms in true nanoseconds so WindowServer sees an unambiguous
+            // down1 < up1 < down2 < up2 sequence on both Apple Silicon and Intel.
+            let base = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let step: UInt64 = 1_000_000
             try postSingleClick(button: button, cgButton: cgButton, at: cgPoint, clickCount: 1,
                                 downTimestamp: base, upTimestamp: base + step)
             try postSingleClick(button: button, cgButton: cgButton, at: cgPoint, clickCount: 2,
@@ -368,10 +379,17 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             heldKeys.removeAll()
             return keys
         }
+        var releasedModifier = false
         for key in keys {
+            if Self.modifierKeyCodes.contains(key) { releasedModifier = true }
             guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: key, keyDown: false) else { continue }
             event.flags = []
             event.post(tap: .cghidEventTap)
+        }
+        if releasedModifier, let clearFlags = CGEvent(source: eventSource) {
+            clearFlags.type = .flagsChanged
+            clearFlags.flags = []
+            clearFlags.post(tap: .cghidEventTap)
         }
     }
 

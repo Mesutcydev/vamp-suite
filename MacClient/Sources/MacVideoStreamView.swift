@@ -107,7 +107,7 @@ final class RemoteStreamNSView: NSView {
     var input: (any MacRemoteInputHandling)?
     var isInputEnabled = true {
         willSet {
-            if !newValue { arrowKeyMonitor.releasePressedKeys(); releaseHeldModifiers(); setLocalCursorHidden(false) }
+            if !newValue { releaseAllHeldInput(); setLocalCursorHidden(false) }
         }
         didSet { reportKeyboardFocus() }
     }
@@ -119,11 +119,34 @@ final class RemoteStreamNSView: NSView {
     /// Command-Tab away, or a ⌃⌥ shortcut that opens a sheet, left them held on the Mac
     /// until the same key was pressed again.
     private var heldModifierEvents: [UInt16: NSEvent] = [:]
+    /// Mouse buttons sent `.down` to the host that have not yet sent `.up`. Released on
+    /// focus loss, sheet open, input disable, or app termination so a missed `mouseUp`
+    /// never leaves a button stuck down in the host's HID state.
+    private var heldMouseButtons: [MouseButton] = []
+    private var lastPointerPoint: CGPoint?
 
     private func releaseHeldModifiers() {
         let held = Array(heldModifierEvents.values)
         heldModifierEvents.removeAll()
         for event in held { input?.keyEvent(event, action: .up) }
+    }
+
+    func releaseHeldButtons() {
+        controlClickIsDown = false
+        suppressNextUpForButton.removeAll()
+        let held = heldMouseButtons
+        heldMouseButtons.removeAll()
+        guard !held.isEmpty else { return }
+        let releasePoint = lastPointerPoint ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        for button in held.reversed() {
+            input?.pointerButton(button, action: .up, at: releasePoint)
+        }
+    }
+
+    private func releaseAllHeldInput() {
+        arrowKeyMonitor.releasePressedKeys()
+        releaseHeldButtons()
+        releaseHeldModifiers()
     }
     private var focusObservers: [NSObjectProtocol] = []
     private let arrowKeyMonitor = RemoteArrowKeyMonitor()
@@ -245,8 +268,7 @@ final class RemoteStreamNSView: NSView {
                     MainActor.assumeIsolated {
                         guard let self else { return }
                         if name == NSWindow.willBeginSheetNotification {
-                            self.arrowKeyMonitor.releasePressedKeys()
-                            self.releaseHeldModifiers()
+                            self.releaseAllHeldInput()
                             self.setLocalCursorHidden(false)
                             self.reportKeyboardFocus(focused: false)
                         } else if name == NSWindow.didEndSheetNotification {
@@ -256,11 +278,21 @@ final class RemoteStreamNSView: NSView {
                             self.reportKeyboardFocus()
                         } else {
                             if name == NSWindow.didResignKeyNotification {
-                                self.releaseHeldModifiers()
+                                self.releaseAllHeldInput()
                                 self.setLocalCursorHidden(false)
                             }
                             self.reportKeyboardFocus()
                         }
+                    }
+                })
+            }
+            for appName in [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification] {
+                focusObservers.append(NotificationCenter.default.addObserver(forName: appName, object: NSApp, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.releaseAllHeldInput()
+                        self.setLocalCursorHidden(false)
+                        self.reportKeyboardFocus(focused: false)
                     }
                 })
             }
@@ -279,8 +311,7 @@ final class RemoteStreamNSView: NSView {
     }
 
     override func resignFirstResponder() -> Bool {
-        arrowKeyMonitor.releasePressedKeys()
-        releaseHeldModifiers()
+        releaseAllHeldInput()
         reportKeyboardFocus(focused: false)
         return super.resignFirstResponder()
     }
@@ -298,9 +329,11 @@ final class RemoteStreamNSView: NSView {
     }
 
     func stopInputCapture() {
+        releaseAllHeldInput()
         arrowKeyMonitor.stop()
         focusObservers.forEach(NotificationCenter.default.removeObserver)
         focusObservers.removeAll()
+        setLocalCursorHidden(false)
         reportKeyboardFocus(focused: false)
     }
 
@@ -453,19 +486,29 @@ final class RemoteStreamNSView: NSView {
     }
 
     private func handleButton(_ button: MouseButton, isDown: Bool, event: NSEvent) {
-        guard isInputEnabled else { return }
         let point = viewPoint(for: event)
+        lastPointerPoint = point
         if isDown {
+            guard isInputEnabled else { return }
             if event.clickCount == 2 {
                 // The host posts the complete double-click pair (clickState 2);
                 // swallow the local mouse-up that follows.
+                heldMouseButtons.removeAll { $0 == button }
                 suppressNextUpForButton.insert(button)
                 input?.pointerButton(button, action: .doubleClick, at: point)
             } else {
+                // A fresh press clears any stale double-click suppression so a missed
+                // prior mouse-up can never swallow this press's release.
+                suppressNextUpForButton.remove(button)
+                heldMouseButtons.removeAll { $0 == button }
+                heldMouseButtons.append(button)
                 input?.pointerButton(button, action: .down, at: point)
             }
         } else {
             if suppressNextUpForButton.remove(button) != nil { return }
+            let wasHeld = heldMouseButtons.contains(button)
+            heldMouseButtons.removeAll { $0 == button }
+            guard isInputEnabled || wasHeld else { return }
             input?.pointerButton(button, action: .up, at: point)
         }
     }

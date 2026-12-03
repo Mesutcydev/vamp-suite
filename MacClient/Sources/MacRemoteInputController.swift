@@ -112,9 +112,12 @@ final class MacRemoteInputController: ObservableObject {
     }
 
     func pointerButton(_ button: MouseButton, action: ButtonAction, at viewPoint: CGPoint) {
-        guard isEnabled, let mapper, let display else { return }
+        guard let display else { return }
+        // Always let `.up` releases through while a session is active so pausing input
+        // mid-drag can never leave a mouse button stuck down on the host.
+        guard isEnabled || action == .up else { return }
         let point = DesktopPoint(x: viewPoint.x, y: viewPoint.y)
-        let local = mapper.viewToDisplayLocal(point)
+        let local = mapper?.viewToDisplayLocal(point)
         // A press on the black bars around the picture is not a click on the Mac. Sent
         // with no location, the host clicked wherever its cursor last was. A release still
         // goes through, so a drag that ends outside the picture lets go of the button.

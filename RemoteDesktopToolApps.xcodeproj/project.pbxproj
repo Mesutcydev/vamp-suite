@@ -371,6 +371,7 @@
 		D2AC735A353CF83120875DE4 /* ClientAppEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A568510AFAB123EB3D39461 /* ClientAppEnvironment.swift */; };
 		D353C4E924E7C93B9494879B /* ClientSettingsSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 064171D9674F98769423CDCD /* ClientSettingsSyncService.swift */; };
 		D4EB2AF057E4C4F36DE9D752 /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CBF53984EB6450A24BBCBF9 /* AppIntents.swift */; };
+		D795A48BCF65C03732691521 /* ControlGuidance.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD27E2206FEFF76BDBFB6335 /* ControlGuidance.swift */; };
 		D7E1E2B5894D897D370D449A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DAF7B95E22912BBDF556A2B5 /* PrivacyInfo.xcprivacy */; };
 		D8B41390F373ADD0AF8FF03B /* HostOutgoingFileTransferController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5DE33FFE1BE98D07A8BF6B /* HostOutgoingFileTransferController.swift */; };
 		D8B43CD792C2EC52C46B5A1B /* InputControl in Frameworks */ = {isa = PBXBuildFile; productRef = 99892B9859BFE69ECBA92462 /* InputControl */; };
@@ -425,6 +426,7 @@
 		F3473950716DE1DCA7C66CF1 /* EncoderToTransportBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = EACF4E052F4BBAF1F41178CE /* EncoderToTransportBridge.swift */; };
 		F43A00C4BEBC016D1CD4D47E /* HostShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 178C884EFB23D22459562B8E /* HostShellView.swift */; };
 		F4A5E85F5D184380D38F295C /* SessionStatsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72D596B5C80994C74FE93D17 /* SessionStatsViewModel.swift */; };
+		F4B5572C244F04CD678E2A4F /* ControlOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A416C2EBEFF3FD2C25CB5E42 /* ControlOnboardingView.swift */; };
 		F50C3B816852C19F4557BCCA /* LocalCursorOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5A823CA01B29CEDFA63925B /* LocalCursorOverlay.swift */; };
 		F53EBD0AE1C0AA461F7B0310 /* VampStreamDistributionInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52279A7EE4E5024D9FDCEC5F /* VampStreamDistributionInfo.swift */; };
 		F57D0CA322A7266BE0C8B0EF /* SessionNotesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5570CC647E54909E4A3BF308 /* SessionNotesStore.swift */; };
@@ -588,6 +590,7 @@
 		A2A3EEB3FC0ED3AD6B010D46 /* AppRadius.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRadius.swift; sourceTree = "<group>"; };
 		A39EDDA88A4D76CEC196341F /* VampTerminalHostApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VampTerminalHostApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A3D98FF39C883E79ACCF104A /* VampSyncUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampSyncUpdater.swift; sourceTree = "<group>"; };
+		A416C2EBEFF3FD2C25CB5E42 /* ControlOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlOnboardingView.swift; sourceTree = "<group>"; };
 		A485B5DFA434FB1C83C78F09 /* HostSessionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostSessionCoordinator.swift; sourceTree = "<group>"; };
 		A6B51C0E9F0BC013841FC89A /* iOSRemoteLiveActivityExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = iOSRemoteLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A76D22423ECD0CD560D48584 /* VampTerminalWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampTerminalWorkspaceView.swift; sourceTree = "<group>"; };
@@ -620,6 +623,7 @@
 		CB8D020D47A191D4A01F7C03 /* VampMiniHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampMiniHostApp.swift; sourceTree = "<group>"; };
 		CBBE5CB889E4B1399F822B0B /* ClientiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientiOSApp.swift; sourceTree = "<group>"; };
 		CCB21F5E2B07B2613834DE18 /* VideoFrameDecoderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoFrameDecoderView.swift; sourceTree = "<group>"; };
+		CD27E2206FEFF76BDBFB6335 /* ControlGuidance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlGuidance.swift; sourceTree = "<group>"; };
 		CDAEC2C11DEBBAB6C84204E3 /* AppQuietSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppQuietSurface.swift; sourceTree = "<group>"; };
 		CEA2F120F22DFF25EEA03D22 /* ControlAppLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlAppLibrary.swift; sourceTree = "<group>"; };
 		D17F53E0DA55162CDAB386DF /* AppLockService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockService.swift; sourceTree = "<group>"; };
@@ -1078,10 +1082,12 @@
 				BC185DAC62F6519D4415BEC4 /* ControlAddMacView.swift */,
 				CEA2F120F22DFF25EEA03D22 /* ControlAppLibrary.swift */,
 				FF5FA2EFEF52549745CC8AD2 /* ControlDesign.swift */,
+				CD27E2206FEFF76BDBFB6335 /* ControlGuidance.swift */,
 				57A3FA32BF1A37DEC959223E /* ControlHomeView.swift */,
 				35FB754ED8BB171185AEE5E4 /* ControlLaunchView.swift */,
 				FC85A16D12ED9EA1BFC2D971 /* ControlLockView.swift */,
 				74B026D3C5B460762E41EB77 /* ControlMarkGeometry.swift */,
+				A416C2EBEFF3FD2C25CB5E42 /* ControlOnboardingView.swift */,
 				A809F6BCBD0CF2FAE7127C71 /* ControlSessionButton.swift */,
 				B77260EE4EB09153711B2546 /* ControlSettingsView.swift */,
 				9AD4F4AF3BF1A86E20D12BD0 /* DailyStreamingUsage.swift */,
@@ -1524,10 +1530,12 @@
 				5F201E791FA20E8F824F02AB /* ControlAddMacView.swift in Sources */,
 				6653F77AFFFF24E87203F33C /* ControlAppLibrary.swift in Sources */,
 				093C4FBFA6966970464DAA38 /* ControlDesign.swift in Sources */,
+				D795A48BCF65C03732691521 /* ControlGuidance.swift in Sources */,
 				4CDFC8EADFA576D9ECEA5D9A /* ControlHomeView.swift in Sources */,
 				B9235BCC85889CE89C025579 /* ControlLaunchView.swift in Sources */,
 				A64CA41FD422BC3D8084616E /* ControlLockView.swift in Sources */,
 				872D6B385E07594AE4EC5A6C /* ControlMarkGeometry.swift in Sources */,
+				F4B5572C244F04CD678E2A4F /* ControlOnboardingView.swift in Sources */,
 				32D8CB01FF9F7BBA24782AC2 /* ControlSessionButton.swift in Sources */,
 				208CB878F09211D0F709EFD3 /* ControlSettingsView.swift in Sources */,
 				62ABCA7C7103DCD11D837788 /* CrashSafeStartupDiagnostics.swift in Sources */,
@@ -1977,7 +1985,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2029,7 +2037,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2058,7 +2066,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2085,7 +2093,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2111,7 +2119,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2181,7 +2189,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2231,7 +2239,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2363,7 +2371,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2389,7 +2397,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2472,7 +2480,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2522,7 +2530,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/VampSync-AppStore.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2551,7 +2559,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2579,7 +2587,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampMiniHost.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 94;
+				CURRENT_PROJECT_VERSION = 95;
 				ENABLE_APP_INTENTS_METADATA_GENERATION = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2606,7 +2614,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2634,7 +2642,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2658,7 +2666,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 63;
+				CURRENT_PROJECT_VERSION = 64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;

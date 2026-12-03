@@ -11,6 +11,9 @@ struct ControlSettingsView: View {
     @ObservedObject var unlock: StreamingUnlockStore
     @ObservedObject var usage: DailyStreamingUsage
     @State private var showsPaywall = false
+    @State private var guideTopic: ControlGuideTopic?
+    @State private var showsWalkthrough = false
+    @State private var didResetTips = false
     @StateObject private var trusted: ClientTrustedHostsViewModel
     @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
     @AppStorage("client.liveActivity.enabled") private var liveActivityEnabled = true
@@ -109,6 +112,51 @@ struct ControlSettingsView: View {
                         .accessibilityIdentifier("control.experimental.companion")
                 }
 
+                ControlConfigSection(command: "vamp help", label: "Guide & help",
+                                     note: "Learn setup, touch gestures, Terminal Mode, and fixes for common issues.") {
+                    Button {
+                        AppHaptics.selection()
+                        guideTopic = .setup
+                    } label: {
+                        ControlValueRow(key: "Vamp Control Guide", value: "→")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                    .accessibilityIdentifier("control.settings.guide")
+                    ControlRule()
+                    Button {
+                        AppHaptics.selection()
+                        guideTopic = .controls
+                    } label: {
+                        ControlValueRow(key: "Gestures & Controls", value: "→")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                    ControlRule()
+                    Button {
+                        AppHaptics.selection()
+                        guideTopic = .terminal
+                    } label: {
+                        ControlValueRow(key: "Terminal & AI Agents", value: "→")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                    ControlRule()
+                    Button {
+                        AppHaptics.selection()
+                        showsWalkthrough = true
+                    } label: {
+                        ControlValueRow(key: "Replay Welcome Walkthrough", value: "→")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                    ControlRule()
+                    Button {
+                        AppHaptics.selection()
+                        ControlGuidanceKeys.resetTips()
+                        didResetTips = true
+                    } label: {
+                        ControlValueRow(key: "Reset Tips & Checklist", value: didResetTips ? "Done ✓" : "↻")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                }
+
                 ControlConfigSection(command: "open", label: "On your Mac") {
                     link("Get Vamp Sync", VampProductLinks.syncDownload)
                     ControlRule()
@@ -132,6 +180,25 @@ struct ControlSettingsView: View {
             .task { await trusted.refresh() }
             .sheet(isPresented: $showsPaywall) {
                 StreamingPaywallView(unlockStore: unlock, usage: usage, onDismiss: { showsPaywall = false })
+            }
+            .sheet(item: $guideTopic) { topic in
+                ControlGuideView(
+                    initialTopic: topic,
+                    onReplayWalkthrough: {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(250))
+                            showsWalkthrough = true
+                        }
+                    }
+                )
+                .presentationSizing(.page)
+            }
+            .sheet(isPresented: $showsWalkthrough) {
+                ControlOnboardingView { _ in
+                    UserDefaults.standard.set(true, forKey: ControlGuidanceKeys.onboardingCompleted)
+                    showsWalkthrough = false
+                }
+                .presentationSizing(.page)
             }
         }
         .tint(ControlDesign.accent)
@@ -319,18 +386,34 @@ struct ControlTrustedMacsView: View {
     var deviceFingerprint: String?
     @State private var forgetAction: (() -> Void)?
     @State private var showsForget = false
+    @State private var showsPairingGuide = false
 
     var body: some View {
         ControlPage {
             if trusted.trustedHosts.isEmpty && companion.savedAssistants.isEmpty {
                 VStack(alignment: .leading, spacing: ControlDesign.gap) {
                     ControlPrompt(command: "ls paired", label: "Paired Macs")
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("No paired Macs yet")
-                        Text("Your Macs appear here after you pair.")
+                    VStack(alignment: .leading, spacing: ControlDesign.stack) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("No paired Macs yet")
+                                .font(.headline)
+                                .foregroundStyle(ControlDesign.ink)
+                            Text("When you connect to a Mac for the first time, compare the fingerprint shown here with Vamp Sync on your Mac and click Approve. Trusted Macs appear here so you can review or revoke them anytime.")
+                                .font(.subheadline)
+                                .foregroundStyle(ControlDesign.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button {
+                            AppHaptics.selection()
+                            showsPairingGuide = true
+                        } label: {
+                            ControlCapsule(title: "How pairing works", symbol: "book")
+                        }
+                        .buttonStyle(ControlPressStyle())
                     }
-                    .font(.body).foregroundStyle(ControlDesign.secondary)
-                    .padding(.horizontal, ControlDesign.inset)
+                    .padding(ControlDesign.inset)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .controlGlass()
                 }
             }
             if !trusted.trustedHosts.isEmpty {
@@ -380,6 +463,10 @@ struct ControlTrustedMacsView: View {
             Button("Remove pairing", role: .destructive) { forgetAction?(); forgetAction = nil }
             Button("Cancel", role: .cancel) { forgetAction = nil }
         } message: { Text("You’ll need to pair again before reconnecting.") }
+        .sheet(isPresented: $showsPairingGuide) {
+            ControlGuideView(initialTopic: .setup)
+                .presentationSizing(.page)
+        }
     }
 
     private func pairedRow(name: String, detail: String, action: LocalizedStringKey,
