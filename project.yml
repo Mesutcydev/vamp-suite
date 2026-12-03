@@ -182,8 +182,8 @@ targets:
           - audio
     settings:
       base:
-        MARKETING_VERSION: 4.0.1
-        CURRENT_PROJECT_VERSION: 64
+        MARKETING_VERSION: 4.0.2
+        CURRENT_PROJECT_VERSION: 65
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
         # The App Store build sets app-store; it is the only build that sells Vamp Pro.
@@ -252,8 +252,8 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        MARKETING_VERSION: 4.0.1
-        CURRENT_PROJECT_VERSION: 64
+        MARKETING_VERSION: 4.0.2
+        CURRENT_PROJECT_VERSION: 65
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios.liveactivity
         PRODUCT_NAME: iOSRemoteLiveActivity
         INFOPLIST_FILE: Configuration/ClientiOSLiveActivity-Info.plist
