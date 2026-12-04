@@ -175,6 +175,9 @@ public struct PermissionBlockedMessage: Codable, Hashable, Sendable {
 
 public enum PermissionBlockedReason: String, Codable, Hashable, Sendable {
     case terminalOnlyHost
+    /// The host's capture → encode pipeline failed at startup. Not a permission
+    /// problem — the client must not render permission guidance for it.
+    case captureFailure
 }
 
 public struct HostBusyMessage: Codable, Hashable, Sendable {

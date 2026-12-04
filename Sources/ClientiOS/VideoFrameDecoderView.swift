@@ -164,6 +164,14 @@ final class VideoFrameDecoder: @unchecked Sendable {
         }
     }
 
+    /// Status codes that indicate VideoToolbox invalidated or reclaimed the active
+    /// hardware decompression context (common during iOS background/PiP transitions).
+    /// Ignoring these leaves `decompressionSession` permanently unusable because the
+    /// output callback never fires and unchanged SPS/PPS never triggers a rebuild.
+    static func shouldResetSessionOnDecodeStatus(_ status: OSStatus) -> Bool {
+        status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr
+    }
+
     /// Decode a received video frame. For keyframes with parameter sets,
     /// re-initializes the decoder if needed.
     func decode(_ frame: VideoFrameData) {
@@ -308,7 +316,11 @@ final class VideoFrameDecoder: @unchecked Sendable {
             lock.lock()
             _decodeErrors += 1
             lock.unlock()
-            if decodeStatus != kVTInvalidSessionErr {
+            if Self.shouldResetSessionOnDecodeStatus(decodeStatus) {
+                logger.warning("Decoder session invalidated (\(decodeStatus)); tearing down for keyframe rebuild")
+                teardownSession()
+                requestKeyframeRecovery()
+            } else {
                 logger.error("Decode failed: \(decodeStatus)")
                 // A delta failed to decode — its reference frame is likely lost.
                 // Recover by requesting a fresh keyframe instead of emitting errors
@@ -589,6 +601,19 @@ final class VideoRendererViewModel: ObservableObject {
     /// session coordinator. Always delivered on the main actor.
     var onNeedsKeyframe: (() -> Void)?
 
+    /// When true (for example, while the user tapped Pause inside Picture in Picture),
+    /// decoded frames are held back from `framePublisher` so the picture freezes cleanly
+    /// without tearing down the WebRTC session. Clearing this requests a fresh keyframe.
+    var isPresentationPaused = false {
+        didSet {
+            guard oldValue != isPresentationPaused, !isPresentationPaused else { return }
+            if let latest = latestPixelBuffer {
+                framePublisher.send(latest)
+            }
+            onNeedsKeyframe?()
+        }
+    }
+
     /// Multicast of decoded frames on the main actor. Display views subscribe and
     /// enqueue each frame straight into their display layer — bypassing SwiftUI's
     /// `@Published` diffing, which coalesces and silently drops intermediate frames
@@ -630,11 +655,13 @@ final class VideoRendererViewModel: ObservableObject {
         decoder.onDecodedFrame = { [weak self] pixelBuffer, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.acceptingFrames, self.receiveGeneration == generation else { return }
-                // Direct, un-coalesced fan-out to subscribed display views.
-                self.framePublisher.send(pixelBuffer)
+                // Direct, un-coalesced fan-out to subscribed display views (held while paused in PiP).
                 self.lastDecodedAt = ProcessInfo.processInfo.systemUptime
                 self.latestPixelBuffer = pixelBuffer
                 self.framesDecoded = self.decoder.decodedFrames
+                if !self.isPresentationPaused {
+                    self.framePublisher.send(pixelBuffer)
+                }
                 if !self.hasDecodedFrame {
                     self.hasDecodedFrame = true
                 }
@@ -725,6 +752,79 @@ final class VideoRendererViewModel: ObservableObject {
     }
 }
 
+// MARK: - Picture in Picture Policies (cross-platform, unit-tested)
+
+enum PictureInPicturePreferences {
+    static let autoStartKey = "client.pip.autoStartEnabled"
+
+    static func isAutoStartEnabled(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: autoStartKey) == nil {
+            return true
+        }
+        return defaults.bool(forKey: autoStartKey)
+    }
+}
+
+enum PictureInPictureAutoStartPolicy {
+    /// Automatic Picture in Picture from inline playback must never bypass App Lock
+    /// or float a locked Mac screen over other apps.
+    static func canAutoStart(
+        userPreferenceEnabled: Bool,
+        appLockEnabled: Bool,
+        hostLocked: Bool,
+        hasDecodedFrame: Bool
+    ) -> Bool {
+        userPreferenceEnabled && !appLockEnabled && !hostLocked && hasDecodedFrame
+    }
+}
+
+enum PictureInPictureBackgroundPolicy {
+    enum Action: Equatable, Sendable {
+        /// Disconnect immediately on backgrounding (standard non-PiP behavior or mid-handshake).
+        case disconnectImmediately
+        /// Keep the live `.receiving` session running in the background (or no-op when already idle/error).
+        case keepAlive
+        /// Auto-PiP is armed: hold the session briefly so iOS can invoke `willStartPictureInPicture`,
+        /// then disconnect if PiP did not engage.
+        case graceWindow
+    }
+
+    static func actionOnEnterBackground(
+        phase: ClientSessionCoordinator.SessionPhase,
+        isPiPActive: Bool,
+        isPiPStarting: Bool,
+        canAutoStartPiP: Bool
+    ) -> Action {
+        switch phase {
+        case .idle, .error:
+            return .keepAlive
+        case .connecting, .signalingConnected, .negotiating, .waitingForMedia:
+            return .disconnectImmediately
+        case .receiving:
+            if isPiPActive || isPiPStarting {
+                return .keepAlive
+            }
+            if canAutoStartPiP {
+                return .graceWindow
+            }
+            return .disconnectImmediately
+        }
+    }
+
+    static func shouldDisconnectOnPiPStop(
+        isApplicationInBackground: Bool,
+        phase: ClientSessionCoordinator.SessionPhase
+    ) -> Bool {
+        guard isApplicationInBackground else { return false }
+        switch phase {
+        case .idle, .error:
+            return false
+        case .connecting, .signalingConnected, .negotiating, .waitingForMedia, .receiving:
+            return true
+        }
+    }
+}
+
 // MARK: - Shared HDR-capable display-layer presentation
 
 /// Presentation helpers shared by the iOS (`VideoDisplayUIView`) and macOS
@@ -732,6 +832,23 @@ final class VideoRendererViewModel: ObservableObject {
 /// buffer and enqueues it into an `AVSampleBufferDisplayLayer` for zero-copy GPU
 /// presentation, and opts the layer into EDR so HDR10 content actually shows in HDR.
 enum VideoLayerPresenter {
+    /// Attach a running host-clock `CMTimebase` so `AVSampleBufferDisplayLayer` and
+    /// `AVPictureInPictureController` have a monotonic timeline for live frames.
+    static func configureControlTimebase(for layer: AVSampleBufferDisplayLayer) {
+        guard layer.controlTimebase == nil else { return }
+        let clock = CMClockGetHostTimeClock()
+        var timebase: CMTimebase?
+        if CMTimebaseCreateWithSourceClock(
+            allocator: kCFAllocatorDefault,
+            sourceClock: clock,
+            timebaseOut: &timebase
+        ) == noErr, let timebase {
+            CMTimebaseSetTime(timebase, time: CMClockGetTime(clock))
+            CMTimebaseSetRate(timebase, rate: 1.0)
+            layer.controlTimebase = timebase
+        }
+    }
+
     /// Keep EDR presentation synchronized with the decoded frame. The client can
     /// receive SDR when HDR was requested but the host cannot negotiate it (for
     /// example, while connecting to an older host), so enabling EDR once at view
@@ -750,14 +867,18 @@ enum VideoLayerPresenter {
 
     /// Enqueue `pixelBuffer` for immediate display. Rebuilds `formatDescription` on a
     /// format/size change (it carries the HDR color attachments through to the sample
-    /// buffer) and recovers a `.failed` layer (a plain `flush()` does not clear it).
+    /// buffer), checks `requiresFlushToResumeDecoding` on iOS 18+, and recovers a
+    /// `.failed` layer (a plain `flush()` does not clear it).
     static func present(_ pixelBuffer: CVPixelBuffer,
                         in layer: AVSampleBufferDisplayLayer,
-                        formatDescription: inout CMVideoFormatDescription?) {
+                        formatDescription: inout CMVideoFormatDescription?,
+                        onNeedsKeyframe: (() -> Void)? = nil) {
+        configureControlTimebase(for: layer)
         updateDynamicRange(for: pixelBuffer, on: layer)
-        if status(of: layer) == .failed {
+        if status(of: layer) == .failed || requiresFlushToResume(layer) {
             flushRemovingImage(layer)
             formatDescription = nil
+            onNeedsKeyframe?()
         }
         if formatDescription == nil ||
             !CMVideoFormatDescriptionMatchesImageBuffer(formatDescription!, imageBuffer: pixelBuffer) {
@@ -768,8 +889,9 @@ enum VideoLayerPresenter {
         }
         guard let formatDescription else { return }
 
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
         var timing = CMSampleTimingInfo(duration: .invalid,
-                                        presentationTimeStamp: .invalid,
+                                        presentationTimeStamp: now,
                                         decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
         let createStatus = CMSampleBufferCreateForImageBuffer(
@@ -818,6 +940,13 @@ enum VideoLayerPresenter {
             return layer.status
         }
     }
+    private static func requiresFlushToResume(_ layer: AVSampleBufferDisplayLayer) -> Bool {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            return layer.sampleBufferRenderer.requiresFlushToResumeDecoding
+        } else {
+            return false
+        }
+    }
     private static func enqueue(_ sb: CMSampleBuffer, into layer: AVSampleBufferDisplayLayer) {
         if #available(iOS 18.0, macOS 15.0, *) {
             layer.sampleBufferRenderer.enqueue(sb)
@@ -854,8 +983,10 @@ struct VideoFrameRendererView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> VideoDisplayUIView {
         let view = VideoDisplayUIView()
+        view.onNeedsKeyframe = { [weak renderer] in renderer?.onNeedsKeyframe?() }
         view.updateDisplayMode(displayMode)
-        pictureInPicture?.attach(to: view.displayLayer)
+        context.coordinator.pictureInPicture = pictureInPicture
+        pictureInPicture?.attach(to: view)
         if let renderer {
             // Frames are published on the main actor; subscribe directly (no extra hop).
             context.coordinator.cancellable = renderer.framePublisher
@@ -869,8 +1000,12 @@ struct VideoFrameRendererView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: VideoDisplayUIView, context: Context) {
-        uiView.updateDisplayMode(displayMode)
-        pictureInPicture?.attach(to: uiView.displayLayer)
+        uiView.onNeedsKeyframe = { [weak renderer] in renderer?.onNeedsKeyframe?() }
+        if pictureInPicture?.isOwningLayer(uiView.displayLayer) != true {
+            uiView.updateDisplayMode(displayMode)
+        }
+        context.coordinator.pictureInPicture = pictureInPicture
+        pictureInPicture?.attach(to: uiView)
         // With a renderer wired, frames arrive via the publisher subscription; don't
         // also drive from the (coalesced) @Published value.
         if renderer == nil {
@@ -879,12 +1014,22 @@ struct VideoFrameRendererView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: VideoDisplayUIView, coordinator: Coordinator) {
+        // If system PiP currently owns this layer (e.g. Duo fold/unfold, rotation, or
+        // minimizing the fullscreen view to Home), hand the live view + subscription to
+        // the PiP controller instead of cancelling and flushing it to black.
+        if let pip = coordinator.pictureInPicture, pip.isOwningLayer(uiView.displayLayer) {
+            pip.preserveActiveView(uiView, cancellable: coordinator.cancellable)
+            coordinator.cancellable = nil
+            return
+        }
         coordinator.cancellable?.cancel()
+        coordinator.cancellable = nil
         uiView.display(pixelBuffer: nil)
     }
 
     final class Coordinator {
         var cancellable: AnyCancellable?
+        weak var pictureInPicture: RemotePictureInPictureController?
     }
 }
 
@@ -894,17 +1039,21 @@ final class VideoDisplayUIView: UIView {
     override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     fileprivate var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
     private var formatDescription: CMVideoFormatDescription?
+    private(set) var desiredDisplayMode: DisplayMappingEngine.DisplayMode = .fitDisplay
+    var onNeedsKeyframe: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
         displayLayer.videoGravity = .resizeAspect
+        VideoLayerPresenter.configureControlTimebase(for: displayLayer)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     func updateDisplayMode(_ mode: DisplayMappingEngine.DisplayMode) {
+        desiredDisplayMode = mode
         let gravity: AVLayerVideoGravity = mode == .fillScreen ? .resizeAspectFill : .resizeAspect
         guard displayLayer.videoGravity != gravity else { return }
         displayLayer.videoGravity = gravity
@@ -916,38 +1065,112 @@ final class VideoDisplayUIView: UIView {
             formatDescription = nil
             return
         }
-        VideoLayerPresenter.present(pixelBuffer, in: displayLayer, formatDescription: &formatDescription)
+        VideoLayerPresenter.present(
+            pixelBuffer,
+            in: displayLayer,
+            formatDescription: &formatDescription,
+            onNeedsKeyframe: onNeedsKeyframe
+        )
     }
 }
 
-/// Owns the system Picture-in-Picture session for a live remote display.
-/// PiP is intentionally view-only: input continues only while Vamp Control is
-/// foreground, and the system floating window receives no remote-control hooks.
+/// Owns the system Picture-in-Picture session for a live remote display or app window.
+/// PiP is intentionally view-only: input continues only while the app is foreground
+/// and PiP is inactive, and the system floating window receives no remote-control hooks.
 @MainActor
 final class RemotePictureInPictureController: NSObject, ObservableObject {
     @Published private(set) var isActive = false
+    @Published private(set) var isStarting = false
     @Published private(set) var isPossible = false
+    @Published private(set) var isPaused = false
+    @Published var lastErrorMessage: String?
 
+    static var isSupported: Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
+    /// True while auto-PiP from inline playback is both allowed by policy and supported.
+    var canAutoStartNow: Bool {
+        Self.isSupported && isPossible && autoStartAllowed
+    }
+
+    /// Invoked when the user taps Restore in the system PiP window so the app can
+    /// bring the stream screen back to the foreground before AVKit animates back in.
+    var onRestoreUserInterface: ((@escaping () -> Void) -> Void)?
+    /// Invoked when the user taps Play/Pause in the system PiP window (`true` = paused).
+    var onPauseStateChanged: ((Bool) -> Void)?
+    /// Invoked after PiP finishes starting.
+    var onDidStart: (() -> Void)?
+    /// Invoked after PiP finishes stopping (either Restore or Close).
+    var onDidStop: (() -> Void)?
+    /// Invoked whenever AVKit changes the floating PiP render size.
+    var onRenderSizeChanged: ((CMVideoDimensions) -> Void)?
+
+    private weak var attachedView: VideoDisplayUIView?
     private weak var attachedLayer: AVSampleBufferDisplayLayer?
+    /// If SwiftUI builds a replacement view while PiP owns an older dismantled view,
+    /// remember it here and re-attach as soon as PiP stops.
+    private weak var pendingView: VideoDisplayUIView?
+    /// Keeps a dismantled view + its frame subscription alive while AVKit owns its layer.
+    private var preservedView: VideoDisplayUIView?
+    private var preservedCancellable: AnyCancellable?
+    private var savedVideoGravity: AVLayerVideoGravity?
+
     private var controller: AVPictureInPictureController?
     private var possibleObservation: NSKeyValueObservation?
+    private var autoStartAllowed = false
+    private let logger = Logger(subsystem: "com.mesutcy.remotedesktop.ios", category: "PictureInPicture")
+
+    deinit {
+        possibleObservation?.invalidate()
+        controller?.delegate = nil
+    }
+
+    func attach(to view: VideoDisplayUIView) {
+        let layer = view.displayLayer
+        if isActive || isStarting || controller?.isPictureInPictureActive == true {
+            if attachedLayer !== layer {
+                pendingView = view
+            }
+            refreshPossibility()
+            return
+        }
+        guard attachedLayer !== layer || controller == nil else {
+            attachedView = view
+            refreshPossibility()
+            return
+        }
+        attachedView = view
+        attachedLayer = layer
+        pendingView = nil
+        configureController(for: layer)
+    }
 
     func attach(to layer: AVSampleBufferDisplayLayer) {
+        if isActive || isStarting || controller?.isPictureInPictureActive == true {
+            refreshPossibility()
+            return
+        }
         guard attachedLayer !== layer || controller == nil else {
             refreshPossibility()
             return
         }
-        // Do not replace the content source while the system owns an active PiP
-        // transition. SwiftUI may rebuild the onscreen renderer during rotation.
-        guard controller?.isPictureInPictureActive != true else { return }
+        attachedView = nil
         attachedLayer = layer
+        configureController(for: layer)
+    }
+
+    private func configureController(for layer: AVSampleBufferDisplayLayer) {
+        VideoLayerPresenter.configureControlTimebase(for: layer)
         let source = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: layer,
             playbackDelegate: self
         )
         let next = AVPictureInPictureController(contentSource: source)
         next.delegate = self
-        next.canStartPictureInPictureAutomaticallyFromInline = true
+        next.requiresLinearPlayback = true
+        next.canStartPictureInPictureAutomaticallyFromInline = autoStartAllowed
+        controller?.delegate = nil
         controller = next
         possibleObservation?.invalidate()
         possibleObservation = next.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
@@ -956,65 +1179,242 @@ final class RemotePictureInPictureController: NSObject, ObservableObject {
             }
         }
         refreshPossibility()
+        syncAudioSessionPolicy()
+    }
+
+    func isOwningLayer(_ layer: AVSampleBufferDisplayLayer) -> Bool {
+        (isActive || isStarting || controller?.isPictureInPictureActive == true) && attachedLayer === layer
+    }
+
+    func preserveActiveView(_ view: VideoDisplayUIView, cancellable: AnyCancellable?) {
+        preservedView = view
+        preservedCancellable = cancellable
+    }
+
+    func updateAutoStartEligibility(
+        userPreferenceEnabled: Bool,
+        appLockEnabled: Bool,
+        hostLocked: Bool,
+        hasDecodedFrame: Bool
+    ) {
+        let allowed = PictureInPictureAutoStartPolicy.canAutoStart(
+            userPreferenceEnabled: userPreferenceEnabled,
+            appLockEnabled: appLockEnabled,
+            hostLocked: hostLocked,
+            hasDecodedFrame: hasDecodedFrame
+        )
+        if autoStartAllowed != allowed {
+            autoStartAllowed = allowed
+            controller?.canStartPictureInPictureAutomaticallyFromInline = allowed
+            syncAudioSessionPolicy()
+        }
+        if (hostLocked || appLockEnabled) && (isActive || isStarting) {
+            stop()
+        }
     }
 
     func toggle() {
-        guard let controller else { return }
-        if controller.isPictureInPictureActive {
+        guard Self.isSupported else {
+            lastErrorMessage = String(localized: "Picture in Picture isn’t supported on this device.")
+            return
+        }
+        guard let controller else {
+            lastErrorMessage = String(localized: "Video isn’t ready for Picture in Picture yet.")
+            return
+        }
+        if controller.isPictureInPictureActive || isActive {
+            stop()
+        } else {
+            start()
+        }
+    }
+
+    func start() {
+        guard Self.isSupported, let controller else { return }
+        guard !controller.isPictureInPictureActive else { return }
+        lastErrorMessage = nil
+        _ = SessionAudioPolicy.shared.acquire(.pictureInPicture)
+        controller.invalidatePlaybackState()
+        guard controller.isPictureInPicturePossible else {
+            logger.warning("PiP start skipped: isPictureInPicturePossible is false")
+            lastErrorMessage = String(localized: "Picture in Picture isn’t ready yet. Wait for the stream to appear and try again.")
+            syncAudioSessionPolicy()
+            refreshPossibility()
+            return
+        }
+        isStarting = true
+        controller.startPictureInPicture()
+        refreshPossibility()
+    }
+
+    func stop() {
+        if let controller, controller.isPictureInPictureActive || isActive || isStarting {
             controller.stopPictureInPicture()
-        } else if AVPictureInPictureController.isPictureInPictureSupported() {
-            controller.startPictureInPicture()
+        }
+        if !isActive && isStarting {
+            isStarting = false
+            syncAudioSessionPolicy()
         }
         refreshPossibility()
     }
 
+    func detach() {
+        stop()
+        releasePreservedView()
+        possibleObservation?.invalidate()
+        possibleObservation = nil
+        controller?.delegate = nil
+        controller = nil
+        attachedView = nil
+        attachedLayer = nil
+        pendingView = nil
+        isActive = false
+        isStarting = false
+        isPossible = false
+        if isPaused {
+            isPaused = false
+            onPauseStateChanged?(false)
+        }
+        autoStartAllowed = false
+        SessionAudioPolicy.shared.release(.pictureInPicture)
+    }
+
+    func notifyPlaybackStateChanged() {
+        controller?.invalidatePlaybackState()
+    }
+
+    private func syncAudioSessionPolicy() {
+        if isActive || isStarting || (autoStartAllowed && controller != nil) {
+            _ = SessionAudioPolicy.shared.acquire(.pictureInPicture)
+        } else {
+            SessionAudioPolicy.shared.release(.pictureInPicture)
+        }
+    }
+
+    private func releasePreservedView() {
+        preservedCancellable?.cancel()
+        preservedCancellable = nil
+        if let preservedView {
+            preservedView.display(pixelBuffer: nil)
+            self.preservedView = nil
+        }
+    }
+
+    private func restoreVideoGravityIfNeeded() {
+        if let saved = savedVideoGravity {
+            attachedLayer?.videoGravity = saved
+            savedVideoGravity = nil
+        } else if let view = attachedView {
+            view.updateDisplayMode(view.desiredDisplayMode)
+        }
+    }
+
     private func refreshPossibility() {
-        isPossible = AVPictureInPictureController.isPictureInPictureSupported()
-            && (controller?.isPictureInPicturePossible ?? false)
+        isPossible = Self.isSupported && (controller?.isPictureInPicturePossible ?? false)
     }
 }
 
 extension RemotePictureInPictureController: @preconcurrency AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        logger.info("PiP will start")
+        isStarting = true
         isActive = true
+        lastErrorMessage = nil
+        _ = SessionAudioPolicy.shared.acquire(.pictureInPicture)
+        if let layer = attachedLayer {
+            savedVideoGravity = layer.videoGravity
+            // Always show the entire Mac screen uncropped inside the small floating PiP window.
+            layer.videoGravity = .resizeAspect
+        }
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        logger.info("PiP did start")
+        isStarting = false
         isActive = true
+        pictureInPictureController.invalidatePlaybackState()
         refreshPossibility()
+        onDidStart?()
+    }
+
+    func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        logger.info("PiP will stop")
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        logger.info("PiP did stop")
+        isStarting = false
         isActive = false
+        if isPaused {
+            isPaused = false
+            onPauseStateChanged?(false)
+        }
+        restoreVideoGravityIfNeeded()
+        releasePreservedView()
+        if let nextView = pendingView {
+            pendingView = nil
+            attachedView = nextView
+            attachedLayer = nextView.displayLayer
+            configureController(for: nextView.displayLayer)
+        }
+        syncAudioSessionPolicy()
         refreshPossibility()
+        onDidStop?()
     }
 
     func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: any Error
     ) {
+        logger.error("PiP failed to start: \(error.localizedDescription, privacy: .public)")
+        isStarting = false
         isActive = false
+        restoreVideoGravityIfNeeded()
+        releasePreservedView()
+        lastErrorMessage = String(localized: "Couldn’t start Picture in Picture.")
+        syncAudioSessionPolicy()
         refreshPossibility()
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        if let onRestoreUserInterface {
+            onRestoreUserInterface {
+                completionHandler(true)
+            }
+        } else {
+            completionHandler(true)
+        }
     }
 }
 
 extension RemotePictureInPictureController: @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate {
-    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {
+        let paused = !playing
+        guard isPaused != paused else { return }
+        isPaused = paused
+        onPauseStateChanged?(paused)
+        pictureInPictureController.invalidatePlaybackState()
+    }
 
     func pictureInPictureControllerTimeRangeForPlayback(
         _ pictureInPictureController: AVPictureInPictureController
     ) -> CMTimeRange {
-        CMTimeRange(start: .zero, duration: .positiveInfinity)
+        CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
     }
 
     func pictureInPictureControllerIsPlaybackPaused(
         _ pictureInPictureController: AVPictureInPictureController
-    ) -> Bool { false }
+    ) -> Bool { isPaused }
 
     func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         didTransitionToRenderSize newRenderSize: CMVideoDimensions
-    ) {}
+    ) {
+        onRenderSizeChanged?(newRenderSize)
+    }
 
     func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
@@ -1072,6 +1472,7 @@ final class VideoDisplayNSView: NSView {
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         displayLayer.backgroundColor = NSColor.black.cgColor
         displayLayer.videoGravity = .resizeAspect
+        VideoLayerPresenter.configureControlTimebase(for: displayLayer)
     }
 
     @available(*, unavailable)

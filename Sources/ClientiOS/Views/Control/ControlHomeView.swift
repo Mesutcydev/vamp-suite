@@ -1,11 +1,12 @@
 import SwiftUI
 import CoreImage
+import ScreenSharingRFB
 import SharedModels
 import SharedUtilities
 
 /// Home reads like a short terminal session on clear glass: `vamp status`, the live
 /// session as a little live preview of the Mac, then `ls macs`. Every row is a button.
-/// The two source protocols (Sync, Companion) stay separate; only their rows share a list.
+/// Sync, built-in Mac Screen Sharing, and Companion stay separate protocols; their rows share one library.
 struct ControlHomeView: View {
     let environment: ClientAppEnvironment
     @ObservedObject var appLock: AppLockService
@@ -13,13 +14,18 @@ struct ControlHomeView: View {
     @ObservedObject private var coordinator: ClientSessionCoordinator
     /// Shared with the Trusted and Settings tabs, so they are owned by RootTabView.
     @ObservedObject var companion: BeetCodeRemoteSessionViewModel
+    @ObservedObject var screenSharing: ScreenSharingLibraryViewModel
     @StateObject private var renderer: VideoRendererViewModel
     @StateObject private var stats: SessionStatsViewModel
     @StateObject private var appStream: AppStreamViewModel
+    @StateObject private var pictureInPicture = RemotePictureInPictureController()
+    @AppStorage(PictureInPicturePreferences.autoStartKey) private var autoStartPiP = true
+    @State private var pipQualityTask: Task<Void, Never>?
     /// Free 15-minute daily allowance and the Pro unlock that removes it.
     @ObservedObject var usage: DailyStreamingUsage
     @ObservedObject var unlock: StreamingUnlockStore
     @ObservedObject private var thumbnails = ControlHostThumbnails.shared
+    @ObservedObject private var deepLinkRouter = ControlDeepLinkRouter.shared
     @State private var showsPaywall = false
     @Environment(\.scenePhase) private var scenePhase
     /// Set when leaving the app browser for the desktop, so the desktop view asks the host for its display back.
@@ -40,6 +46,9 @@ struct ControlHomeView: View {
     @State private var connectionTask: Task<Void, Never>?
     @State private var notice: String?
     @State private var pendingForget: BeetCodeRemoteSessionViewModel.SavedAssistant?
+    @State private var pendingForgetScreenSharing: SavedScreenSharingHost?
+    @State private var activeScreenSharing: ActiveScreenSharingSession?
+    @State private var pendingScreenSharingAuth: PendingScreenSharingAuth?
     @State private var layoutSize = CGSize.zero
     @State private var appeared = false
     /// Where an open foldable's crease crosses the content, in content points (iPhone Duo inner panel).
@@ -55,16 +64,32 @@ struct ControlHomeView: View {
     /// The Duo held like a laptop: the stage above the crease, the library below it.
     private var isLaptop: Bool { fold.map { !$0.isVertical } ?? false }
 
+    private struct ActiveScreenSharingSession {
+        let host: SavedScreenSharingHost
+        let hostname: String
+        let port: UInt16
+        let credentials: RFBCredentials
+    }
+
+    private struct PendingScreenSharingAuth: Identifiable {
+        var id: UUID { host.id }
+        let host: SavedScreenSharingHost
+        let hostname: String
+        let port: UInt16
+        let initialPassword: String
+    }
+
     private enum SessionDestination: String, Identifiable {
-        case sync, companion, apps
+        case sync, screenSharing, companion, apps
         var id: String { rawValue }
     }
 
     init(environment: ClientAppEnvironment, appLock: AppLockService, companion: BeetCodeRemoteSessionViewModel,
-         usage: DailyStreamingUsage, unlock: StreamingUnlockStore) {
+         screenSharing: ScreenSharingLibraryViewModel, usage: DailyStreamingUsage, unlock: StreamingUnlockStore) {
         self.environment = environment
         self.appLock = appLock
         self.companion = companion
+        self.screenSharing = screenSharing
         self.usage = usage
         self.unlock = unlock
         hosts = environment.sharedHostsViewModel
@@ -76,10 +101,16 @@ struct ControlHomeView: View {
     }
 
     private var syncHosts: [DiscoveredHostRow] { hosts.displayHosts.filter { !$0.isTerminalOnlyHost } }
-    private var macCount: Int { syncHosts.count + companion.savedAssistants.count }
+    private var savedScreenSharingHosts: [SavedScreenSharingHost] { screenSharing.savedHosts }
+    private var nearbyScreenSharingHosts: [DiscoveredRFBHost] { screenSharing.unsavedNearbyHosts }
+    private var macCount: Int {
+        syncHosts.count + savedScreenSharingHosts.count + nearbyScreenSharingHosts.count + companion.savedAssistants.count
+    }
     private var isEmpty: Bool { macCount == 0 }
     private var availableCount: Int {
         syncHosts.filter(\.isAvailable).count
+            + savedScreenSharingHosts.filter { screenSharing.isReachableLocally($0) || $0.isTailscale || $0.isLoopbackTunnel }.count
+            + nearbyScreenSharingHosts.count
             + companion.savedAssistants.filter { companion.availabilityByAddress[$0.address] == .reachable }.count
     }
     /// A desktop session kept running behind Home (the stream's Macs button minimizes it).
@@ -87,6 +118,7 @@ struct ControlHomeView: View {
     private var isBusy: Bool { connectingHost != nil || companion.isPairing }
     private var hasPairedMac: Bool {
         syncHosts.contains(where: \.isSaved)
+            || !savedScreenSharingHosts.isEmpty
             || !companion.savedAssistants.isEmpty
             || !HostsListViewModel.pinnedMacs().isEmpty
     }
@@ -111,9 +143,10 @@ struct ControlHomeView: View {
             .animation(.smooth, value: isLive)
             .task(id: isLive) {
                 // Keeps each Mac's card close to its screen as the session ends. Desktop sessions
-                // only: an app-window session is not a picture of the Mac.
+                // only: an app-window session is not a picture of the Mac. Skip while backgrounded
+                // (e.g. during PiP) so we don't run GPU/CPU thumbnail renders every 3 s invisibly.
                 while isLive, !Task.isCancelled {
-                    if let frame = renderer.latestPixelBuffer, let hostID = coordinator.lastEndpoint?.id {
+                    if scenePhase == .active, let frame = renderer.latestPixelBuffer, let hostID = coordinator.lastEndpoint?.id {
                         thumbnails.record(frame, for: hostID)
                     }
                     try? await Task.sleep(for: .seconds(3))
@@ -161,9 +194,12 @@ struct ControlHomeView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if addsMacOnPage, let fold, fold.isVertical, layoutSize.width > 0 {
-                ControlAddMacView(hosts: hosts, companion: companion, onConnectSync: { host in
+                ControlAddMacView(hosts: hosts, companion: companion, screenSharing: screenSharing, onConnectSync: { host in
                     addsMacOnPage = false
                     connect(host)
+                }, onConnectScreenSharing: { host, password in
+                    addsMacOnPage = false
+                    connectScreenSharing(host, passwordOverride: password)
                 }, onClose: {
                     addsMacOnPage = false
                     presentPairedCompanion()
@@ -183,10 +219,24 @@ struct ControlHomeView: View {
             }
         }
         .sheet(isPresented: $showsAddMac, onDismiss: presentPairedCompanion) {
-            ControlAddMacView(hosts: hosts, companion: companion, onConnectSync: { host in
+            ControlAddMacView(hosts: hosts, companion: companion, screenSharing: screenSharing, onConnectSync: { host in
                 showsAddMac = false
                 connect(host)
+            }, onConnectScreenSharing: { host, password in
+                showsAddMac = false
+                connectScreenSharing(host, passwordOverride: password)
             })
+            .presentationSizing(.form)
+        }
+        .sheet(item: $pendingScreenSharingAuth) { pending in
+            ScreenSharingCredentialsSheet(
+                host: pending.host,
+                initialPassword: pending.initialPassword
+            ) { updatedHost, password in
+                let saved = screenSharing.saveHost(updatedHost, password: password)
+                pendingScreenSharingAuth = nil
+                connectScreenSharing(saved, passwordOverride: password)
+            }
             .presentationSizing(.form)
         }
         .sheet(isPresented: $showsPaywall) {
@@ -229,14 +279,54 @@ struct ControlHomeView: View {
             switch destination {
             case .sync:
                 MirrorFullscreenStreamView(environment: environment, rendererVM: renderer, statsVM: stats,
+                                           pictureInPicture: pictureInPicture,
                                            onClose: closeSession, onOpenApps: openApps,
                                            restoresDesktop: restoresDesktop, onMinimize: minimizeSession)
                     .ignoresSafeArea(.container)
                     .preferredColorScheme(.dark)
                     // Session chrome keeps the monospaced voice it was laid out and tested with.
                     .fontDesign(.monospaced)
+            case .screenSharing:
+                if let active = activeScreenSharing {
+                    ScreenSharingSessionView(
+                        host: active.host,
+                        connectHostname: active.hostname,
+                        connectPort: active.port,
+                        credentials: active.credentials,
+                        onUpdateCredentials: { updatedHost, newPassword in
+                            _ = screenSharing.saveHost(updatedHost, password: newPassword)
+                        },
+                        onConnected: { hostID in
+                            screenSharing.markConnected(hostID)
+                        },
+                        onThumbnail: { image in
+                            thumbnails.record(image, for: active.host.id)
+                        },
+                        onClose: closeSession
+                    )
+                    .ignoresSafeArea(.container)
+                    .preferredColorScheme(.dark)
+                } else {
+                    VStack(spacing: 16) {
+                        Text("Screen Sharing ended")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Button("Back to Macs", action: closeSession)
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(ControlDesign.canvas.ignoresSafeArea())
+                    .preferredColorScheme(.dark)
+                }
             case .apps:
-                AppStreamBrowserView(environment: environment, vm: appStream, chrome: .control, onClose: leaveApps)
+                AppStreamBrowserView(
+                    environment: environment,
+                    vm: appStream,
+                    chrome: .control,
+                    pictureInPicture: pictureInPicture,
+                    appLockEnabled: appLock.isEnabled,
+                    onClose: leaveApps
+                )
                     .fontDesign(.monospaced)
             case .companion:
                 if let session = companion.session {
@@ -260,19 +350,28 @@ struct ControlHomeView: View {
             }
         }
         .confirmationDialog("Forget this Mac?", isPresented: Binding(
-            get: { pendingForget != nil }, set: { if !$0 { pendingForget = nil } }
+            get: { pendingForget != nil || pendingForgetScreenSharing != nil },
+            set: { if !$0 { pendingForget = nil; pendingForgetScreenSharing = nil } }
         ), titleVisibility: .visible) {
             Button("Forget Mac", role: .destructive) {
                 if let pendingForget { companion.forget(pendingForget) }
+                if let pendingForgetScreenSharing { screenSharing.forgetHost(pendingForgetScreenSharing.id) }
                 pendingForget = nil
+                pendingForgetScreenSharing = nil
             }
-        } message: { Text("You’ll need its pairing code to connect again.") }
+        } message: {
+            Text(pendingForgetScreenSharing != nil
+                 ? "This removes the saved Mac and any password stored in Keychain."
+                 : "You’ll need its pairing code to connect again.")
+        }
         .task {
             renderer.onNeedsKeyframe = { [weak coordinator = coordinator] in
                 coordinator?.requestKeyframeRefresh(reason: "decode error")
             }
+            configurePictureInPicture()
             renderer.startReceiving()
             stats.start(refreshInterval: 1)
+            screenSharing.start()
             await hosts.start()
             await companion.refreshAvailability()
             #if !SCREENSHOTS
@@ -290,13 +389,14 @@ struct ControlHomeView: View {
             #endif
         }
         .onDisappear {
-            if destination == nil && !isLive && connectingHost == nil {
+            if destination == nil && !isLive && connectingHost == nil && !pictureInPicture.isActive && !pictureInPicture.isStarting {
                 stats.stop()
                 renderer.stopReceiving()
             }
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
+            screenSharing.refresh()
             Task { await hosts.handleSceneBecameActive(); await companion.refreshAvailability() }
         }
         .onChange(of: usage.secondsUsedToday) { _, _ in
@@ -327,6 +427,9 @@ struct ControlHomeView: View {
                 let message = coordinator.blockedState?.message ?? coordinator.errorMessage
                     ?? String(localized: "Couldn’t reach your Mac. Check that Vamp Sync is open and try again.")
                 notice = message.replacingOccurrences(of: "Vamp Host", with: "Vamp Sync")
+                pipQualityTask?.cancel()
+                pipQualityTask = nil
+                pictureInPicture.stop()
                 usage.stopSession()
                 destination = nil
             case .waitingForMedia where coordinator.appStreamingOnlySession:
@@ -338,6 +441,9 @@ struct ControlHomeView: View {
                 AppHaptics.selection()
             case .idle:
                 connectingHost = nil
+                pipQualityTask?.cancel()
+                pipQualityTask = nil
+                pictureInPicture.stop()
                 // Backgrounding disconnects to idle. Without stopping the meter here the
                 // free allowance kept counting the whole time the app was away, and the
                 // session was cut for "time used" moments after returning.
@@ -345,6 +451,7 @@ struct ControlHomeView: View {
                 if destination == .sync { destination = nil }
             default: break
             }
+            syncPictureInPictureEligibility()
         }
         .onChange(of: companion.session?.address) { _, address in
             // Companion sessions stream the Mac too, so they use the same daily allowance.
@@ -367,6 +474,42 @@ struct ControlHomeView: View {
         }
         .onChange(of: companion.lastError) { _, error in
             if !showsAddMac && !addsMacOnPage { notice = error.map(ControlDesign.companionMessage) }
+        }
+        .onChange(of: deepLinkRouter.pendingRequest) { _, _ in
+            handlePendingDeepLinkIfUnlocked()
+        }
+        .onChange(of: appLock.isLocked) { _, locked in
+            if locked {
+                pictureInPicture.stop()
+            } else {
+                handlePendingDeepLinkIfUnlocked()
+            }
+            syncPictureInPictureEligibility()
+        }
+        .onChange(of: appLock.isEnabled) { _, _ in
+            syncPictureInPictureEligibility()
+        }
+        .onChange(of: autoStartPiP) { _, _ in
+            syncPictureInPictureEligibility()
+        }
+        .onChange(of: coordinator.hostLockState) { _, _ in
+            syncPictureInPictureEligibility()
+        }
+        .onChange(of: renderer.hasDecodedFrame) { _, _ in
+            syncPictureInPictureEligibility()
+        }
+        .onChange(of: destination) { _, _ in
+            syncPictureInPictureEligibility()
+        }
+        .onChange(of: hosts.hosts) { _, _ in
+            ControlDeepLinkRouter.updateQuickActions(syncHosts: syncHosts, screenSharingHosts: savedScreenSharingHosts)
+        }
+        .onChange(of: screenSharing.savedHosts) { _, _ in
+            ControlDeepLinkRouter.updateQuickActions(syncHosts: syncHosts, screenSharingHosts: savedScreenSharingHosts)
+        }
+        .onAppear {
+            ControlDeepLinkRouter.updateQuickActions(syncHosts: syncHosts, screenSharingHosts: savedScreenSharingHosts)
+            handlePendingDeepLinkIfUnlocked()
         }
     }
 
@@ -446,7 +589,7 @@ struct ControlHomeView: View {
     @ViewBuilder private var setupChecklist: some View {
         if showsChecklist {
             ControlSetupChecklist(
-                hasDiscoveredMac: !syncHosts.isEmpty,
+                hasDiscoveredMac: !syncHosts.isEmpty || !nearbyScreenSharingHosts.isEmpty,
                 hasPairedMac: hasPairedMac,
                 isRefreshing: isRefreshing,
                 onAddMac: addMac,
@@ -527,6 +670,12 @@ struct ControlHomeView: View {
         if let host = syncHosts.first(where: \.isAvailable) ?? syncHosts.first {
             return isTailscale(host) ? "tailscale · no relay" : "local · no relay"
         }
+        if let saved = savedScreenSharingHosts.first {
+            return saved.isTailscale ? "tailscale · no relay" : (saved.isLoopbackTunnel ? "tunnel · no relay" : "local · no relay")
+        }
+        if !nearbyScreenSharingHosts.isEmpty {
+            return "local · no relay"
+        }
         if let saved = companion.savedAssistants.first {
             return saved.connectionKind == .tailscale ? "tailscale · no relay" : "private · no relay"
         }
@@ -553,12 +702,26 @@ struct ControlHomeView: View {
     private var heroSync: DiscoveredHostRow? {
         if isLive { return liveHost }
         if hasPages || isLaptop, let staged = syncHosts.first(where: { $0.id == stagedHostID }) { return staged }
+        if hasPages || isLaptop, savedScreenSharingHosts.contains(where: { $0.id == stagedHostID }) { return nil }
         return syncHosts.first
     }
+    private var heroScreenSharing: SavedScreenSharingHost? {
+        guard !isLive && heroSync == nil else { return nil }
+        if hasPages || isLaptop, let staged = savedScreenSharingHosts.first(where: { $0.id == stagedHostID }) { return staged }
+        return savedScreenSharingHosts.first
+    }
+    private var heroNearbyScreenSharing: DiscoveredRFBHost? {
+        guard !isLive && heroSync == nil && heroScreenSharing == nil else { return nil }
+        return nearbyScreenSharingHosts.first
+    }
     private var heroCompanion: BeetCodeRemoteSessionViewModel.SavedAssistant? {
-        !isLive && heroSync == nil ? companion.savedAssistants.first : nil
+        !isLive && heroSync == nil && heroScreenSharing == nil && heroNearbyScreenSharing == nil ? companion.savedAssistants.first : nil
     }
     private var otherSync: [DiscoveredHostRow] { syncHosts.filter { $0.id != heroSync?.id } }
+    private var otherScreenSharing: [SavedScreenSharingHost] { savedScreenSharingHosts.filter { $0.id != heroScreenSharing?.id } }
+    private var otherNearbyScreenSharing: [DiscoveredRFBHost] {
+        nearbyScreenSharingHosts.filter { $0.id != heroNearbyScreenSharing?.id }
+    }
     private var otherCompanions: [BeetCodeRemoteSessionViewModel.SavedAssistant] {
         companion.savedAssistants.filter { $0.id != heroCompanion?.id }
     }
@@ -592,6 +755,8 @@ struct ControlHomeView: View {
     private var heroName: String {
         if let heroSync { return heroSync.title }
         if isLive { return coordinator.connectedHostName ?? String(localized: "Your Mac") }
+        if let heroScreenSharing { return heroScreenSharing.displayName }
+        if let heroNearbyScreenSharing { return heroNearbyScreenSharing.displayName }
         return heroCompanion.map(companionName) ?? ""
     }
 
@@ -605,6 +770,17 @@ struct ControlHomeView: View {
         } else if isLive {
             ControlScreenCard(name: heroName, source: "sync", route: "private", status: .online, isLive: true,
                               renderer: renderer, onPrimary: openSession, onEnd: closeSession)
+        } else if let saved = heroScreenSharing {
+            ControlScreenCard(name: saved.displayName, source: "screen sharing",
+                              route: screenSharingRoute(saved), status: screenSharingStatus(saved),
+                              isLive: false, renderer: renderer,
+                              onPrimary: { connectScreenSharing(saved) }, onEnd: {},
+                              thumbnail: thumbnails.images[saved.id])
+                .contextMenu { screenSharingMenu(saved) }
+        } else if let nearby = heroNearbyScreenSharing {
+            ControlScreenCard(name: nearby.displayName, source: "screen sharing",
+                              route: "local", status: .online, isLive: false, renderer: renderer,
+                              onPrimary: { connectNearbyScreenSharing(nearby) }, onEnd: {})
         } else if let saved = heroCompanion {
             ControlScreenCard(name: companionName(saved), source: "companion",
                               route: saved.connectionKind == .tailscale ? "tailscale" : "private",
@@ -618,10 +794,11 @@ struct ControlHomeView: View {
 
     @ViewBuilder private var otherMacs: some View {
         if !isEmpty {
+            let moreCount = otherSync.count + otherScreenSharing.count + otherNearbyScreenSharing.count + otherCompanions.count
             VStack(alignment: .leading, spacing: ControlDesign.gap) {
-                if !otherSync.isEmpty || !otherCompanions.isEmpty {
+                if moreCount > 0 {
                     HStack {
-                        ControlPrompt(command: "", label: "More Macs · \(otherSync.count + otherCompanions.count)")
+                        ControlPrompt(command: "", label: "More Macs · \(moreCount)")
                         Spacer()
                         Button(isRefreshing ? "Looking…" : "Look nearby") { Task { await refresh() } }
                             .font(.footnote.weight(.semibold)).foregroundStyle(ControlDesign.secondary)
@@ -633,8 +810,20 @@ struct ControlHomeView: View {
                             if index > 0 { ControlRule().padding(.leading, ControlMacRow.textLeading) }
                             syncRow(host)
                         }
-                        ForEach(Array(otherCompanions.enumerated()), id: \.element.id) { index, saved in
+                        ForEach(Array(otherScreenSharing.enumerated()), id: \.element.id) { index, saved in
                             if index > 0 || !otherSync.isEmpty { ControlRule().padding(.leading, ControlMacRow.textLeading) }
+                            screenSharingRow(saved)
+                        }
+                        ForEach(Array(otherNearbyScreenSharing.enumerated()), id: \.element.id) { index, nearby in
+                            if index > 0 || !otherSync.isEmpty || !otherScreenSharing.isEmpty {
+                                ControlRule().padding(.leading, ControlMacRow.textLeading)
+                            }
+                            nearbyScreenSharingRow(nearby)
+                        }
+                        ForEach(Array(otherCompanions.enumerated()), id: \.element.id) { index, saved in
+                            if index > 0 || !otherSync.isEmpty || !otherScreenSharing.isEmpty || !otherNearbyScreenSharing.isEmpty {
+                                ControlRule().padding(.leading, ControlMacRow.textLeading)
+                            }
                             companionRow(saved)
                         }
                     }
@@ -673,8 +862,27 @@ struct ControlHomeView: View {
                         }
                         .contextMenu { syncMenu(host) }
                     }
-                    ForEach(Array(otherCompanions.enumerated()), id: \.element.id) { index, saved in
+                    ForEach(Array(savedScreenSharingHosts.enumerated()), id: \.element.id) { index, saved in
                         if index > 0 || !syncHosts.isEmpty { ControlRule().padding(.leading, ControlMacRow.textLeading) }
+                        let isStaged = saved.id == heroScreenSharing?.id
+                        ControlMacRow(name: saved.displayName, source: "screen sharing",
+                                      route: screenSharingRoute(saved), status: screenSharingStatus(saved),
+                                      thumbnail: thumbnails.images[saved.id], isStaged: isStaged) {
+                            AppHaptics.selection()
+                            stagedHostID = saved.id
+                        }
+                        .contextMenu { screenSharingMenu(saved) }
+                    }
+                    ForEach(Array(nearbyScreenSharingHosts.enumerated()), id: \.element.id) { index, nearby in
+                        if index > 0 || !syncHosts.isEmpty || !savedScreenSharingHosts.isEmpty {
+                            ControlRule().padding(.leading, ControlMacRow.textLeading)
+                        }
+                        nearbyScreenSharingRow(nearby)
+                    }
+                    ForEach(Array(otherCompanions.enumerated()), id: \.element.id) { index, saved in
+                        if index > 0 || !syncHosts.isEmpty || !savedScreenSharingHosts.isEmpty || !nearbyScreenSharingHosts.isEmpty {
+                            ControlRule().padding(.leading, ControlMacRow.textLeading)
+                        }
                         companionRow(saved)
                     }
                 }
@@ -725,6 +933,165 @@ struct ControlHomeView: View {
         ControlMacRow(name: host.title, source: "sync", route: isTailscale(host) ? "tailscale" : "local",
                       status: syncStatus(host), thumbnail: thumbnails.images[host.id]) { connect(host) }
             .contextMenu { syncMenu(host) }
+    }
+
+    private func screenSharingRow(_ saved: SavedScreenSharingHost) -> some View {
+        ControlMacRow(name: saved.displayName, source: "screen sharing",
+                      route: screenSharingRoute(saved), status: screenSharingStatus(saved),
+                      thumbnail: thumbnails.images[saved.id]) {
+            connectScreenSharing(saved)
+        }
+        .contextMenu { screenSharingMenu(saved) }
+    }
+
+    private func nearbyScreenSharingRow(_ nearby: DiscoveredRFBHost) -> some View {
+        ControlMacRow(name: nearby.displayName, source: "screen sharing",
+                      route: "local", status: .online) {
+            connectNearbyScreenSharing(nearby)
+        }
+    }
+
+    private func screenSharingRoute(_ saved: SavedScreenSharingHost) -> LocalizedStringKey {
+        if saved.usesSSHTunnel { return "ssh tunnel" }
+        if saved.isTailscale { return "tailscale" }
+        if saved.isLoopbackTunnel { return "tunnel" }
+        return "local"
+    }
+
+    private func screenSharingStatus(_ saved: SavedScreenSharingHost) -> ControlMacStatus {
+        if screenSharing.isReachableLocally(saved) || saved.isTailscale || saved.isLoopbackTunnel || saved.usesSSHTunnel {
+            return .online
+        }
+        return .offline
+    }
+
+    @ViewBuilder private func screenSharingMenu(_ saved: SavedScreenSharingHost) -> some View {
+        Button("Edit Credentials", systemImage: "key") {
+            let target = screenSharing.resolvedConnectTarget(for: saved)
+            pendingScreenSharingAuth = PendingScreenSharingAuth(
+                host: saved,
+                hostname: target.hostname,
+                port: target.port,
+                initialPassword: screenSharing.savedPassword(for: saved.id) ?? ""
+            )
+        }
+        Button("Forget Mac", systemImage: "trash", role: .destructive) {
+            pendingForgetScreenSharing = saved
+        }
+    }
+
+    private func connectScreenSharing(_ saved: SavedScreenSharingHost, passwordOverride: String? = nil) {
+        guard allowsNewSession else {
+            showsPaywall = true
+            return
+        }
+        let target = screenSharing.resolvedConnectTarget(for: saved)
+        let password = passwordOverride ?? screenSharing.savedPassword(for: saved.id) ?? ""
+
+        let needsPrompt: Bool
+        switch saved.authMode {
+        case .macAccount:
+            needsPrompt = saved.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty
+        case .vncPassword:
+            needsPrompt = password.isEmpty
+        case .none:
+            needsPrompt = false
+        }
+
+        if needsPrompt {
+            pendingScreenSharingAuth = PendingScreenSharingAuth(
+                host: saved,
+                hostname: target.hostname,
+                port: target.port,
+                initialPassword: password
+            )
+            return
+        }
+
+        connectionTask?.cancel()
+        companion.disconnect()
+        notice = nil
+        AppHaptics.impact(.light)
+        let creds = RFBCredentials(authMode: saved.authMode, username: saved.username, password: password)
+        activeScreenSharing = ActiveScreenSharingSession(
+            host: saved,
+            hostname: target.hostname,
+            port: target.port,
+            credentials: creds
+        )
+        Task { await coordinator.endSession() }
+        usage.startSession()
+        destination = .screenSharing
+    }
+
+    private func connectNearbyScreenSharing(_ nearby: DiscoveredRFBHost) {
+        let draft = SavedScreenSharingHost(
+            displayName: nearby.displayName,
+            hostname: nearby.connectHost,
+            port: nearby.port,
+            username: "",
+            authMode: .macAccount,
+            remembersPassword: true,
+            bonjourServiceName: nearby.displayName
+        )
+        pendingScreenSharingAuth = PendingScreenSharingAuth(
+            host: draft,
+            hostname: nearby.connectHost,
+            port: nearby.port,
+            initialPassword: ""
+        )
+    }
+
+    private func handlePendingDeepLinkIfUnlocked() {
+        guard !appLock.isLocked, let request = deepLinkRouter.consume() else { return }
+        switch request {
+        case .connectByID(let id):
+            if let syncHost = syncHosts.first(where: { $0.id == id }) {
+                connect(syncHost)
+            } else if let vncHost = savedScreenSharingHosts.first(where: { $0.id == id }) {
+                connectScreenSharing(vncHost)
+            } else {
+                notice = String(localized: "Couldn’t find that saved Mac.")
+            }
+
+        case .connectByName(let name):
+            if let syncHost = syncHosts.first(where: { $0.title.localizedCaseInsensitiveContains(name) }) {
+                connect(syncHost)
+            } else if let vncHost = savedScreenSharingHosts.first(where: { $0.displayName.localizedCaseInsensitiveContains(name) }) {
+                connectScreenSharing(vncHost)
+            } else if let nearby = nearbyScreenSharingHosts.first(where: { $0.displayName.localizedCaseInsensitiveContains(name) }) {
+                connectNearbyScreenSharing(nearby)
+            } else {
+                notice = String(localized: "No Mac named “\(name)” was found.")
+            }
+
+        case .screenSharingEndpoint(let hostname, let port, let username, let displayName):
+            if let existing = savedScreenSharingHosts.first(where: {
+                $0.hostname.caseInsensitiveCompare(hostname) == .orderedSame && $0.port == port
+            }) {
+                connectScreenSharing(existing)
+            } else {
+                let draft = SavedScreenSharingHost(
+                    displayName: displayName?.isEmpty == false ? displayName! : hostname,
+                    hostname: hostname,
+                    port: port,
+                    username: username ?? "",
+                    authMode: (username?.isEmpty == false) ? .macAccount : .macAccount,
+                    remembersPassword: true
+                )
+                pendingScreenSharingAuth = PendingScreenSharingAuth(
+                    host: draft,
+                    hostname: hostname,
+                    port: port,
+                    initialPassword: ""
+                )
+            }
+
+        case .syncAddress(let address):
+            if let host = hosts.addManualHost(address: address, scannedFingerprint: nil), !host.isTerminalOnlyHost {
+                connect(host)
+            }
+        }
     }
 
     private func companionRow(_ saved: BeetCodeRemoteSessionViewModel.SavedAssistant) -> some View {
@@ -806,9 +1173,60 @@ struct ControlHomeView: View {
         destination = nil
     }
 
+    private func configurePictureInPicture() {
+        environment.pictureInPictureStateProvider = { [weak pictureInPicture] in
+            guard let pictureInPicture else { return (false, false, false) }
+            return (pictureInPicture.isActive, pictureInPicture.isStarting, pictureInPicture.canAutoStartNow)
+        }
+        pictureInPicture.onRestoreUserInterface = { completion in
+            if destination == nil, isLive {
+                restoresDesktop = false
+                destination = .sync
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    completion()
+                }
+            } else {
+                completion()
+            }
+        }
+        pictureInPicture.onDidStart = {
+            pipQualityTask?.cancel()
+            // Debounce by 2.5 s so a quick peek away doesn't consume the host's 10 s quality cooldown.
+            pipQualityTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(2500))
+                guard !Task.isCancelled, pictureInPicture.isActive else { return }
+                coordinator.setTemporaryQualityOverride(.performance, reason: "pip_active")
+            }
+        }
+        pictureInPicture.onDidStop = {
+            pipQualityTask?.cancel()
+            pipQualityTask = nil
+            coordinator.setTemporaryQualityOverride(nil, reason: "pip_stopped")
+            environment.handlePictureInPictureDidStop()
+        }
+        syncPictureInPictureEligibility()
+    }
+
+    private func syncPictureInPictureEligibility() {
+        // When AppStreamBrowserView owns the active stream (.apps), it updates eligibility from
+        // its own renderer. For desktop (.sync) and minimized Home, ControlHomeView owns it.
+        guard destination != .apps else { return }
+        pictureInPicture.updateAutoStartEligibility(
+            userPreferenceEnabled: autoStartPiP && destination == .sync,
+            appLockEnabled: appLock.isEnabled || appLock.isLocked,
+            hostLocked: coordinator.hostLockState == .lockedOrLoginWindow,
+            hasDecodedFrame: renderer.hasDecodedFrame && coordinator.phase == .receiving
+        )
+    }
+
     private func closeSession() {
+        pipQualityTask?.cancel()
+        pipQualityTask = nil
+        pictureInPicture.detach()
         usage.stopSession()
         destination = nil
+        activeScreenSharing = nil
         companion.disconnect()
         Task { await coordinator.endSession() }
     }
@@ -834,6 +1252,7 @@ struct ControlHomeView: View {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        screenSharing.refresh()
         async let syncRefresh: () = hosts.refresh()
         async let companionRefresh: () = companion.refreshAvailability()
         _ = await (syncRefresh, companionRefresh)
@@ -1122,10 +1541,12 @@ private struct ControlScreenCard: View {
     private var idleScreen: some View {
         let slug = Self.slug(name)
         let green = Color(hex: 0x3DD07A)
+        let isScreenSharing = source == "screen sharing"
         let comment: LocalizedStringKey = switch status {
         case .online: "# \(slug) is ready"
         case .checking: "# looking for \(slug)…"
-        case .offline: "# \(slug) is offline · open Vamp Sync on it"
+        case .offline: isScreenSharing ? "# \(slug) is offline · check Screen Sharing on it"
+                                       : "# \(slug) is offline · open Vamp Sync on it"
         case .unverified: "# \(slug) isn’t verified yet"
         }
         return ZStack(alignment: .topLeading) {
@@ -1172,7 +1593,7 @@ private struct ControlFirstMac: View {
         VStack(alignment: .leading, spacing: ControlDesign.inset) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("No Macs yet").font(.title3.weight(.semibold)).foregroundStyle(ControlDesign.ink)
-                Text("Open Vamp Sync on your Mac, then add it here.")
+                Text("Turn on macOS Screen Sharing (no app needed) or open Vamp Sync on your Mac, then add it here.")
                     .font(.subheadline).foregroundStyle(ControlDesign.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -1404,6 +1825,21 @@ final class ControlHostThumbnails: ObservableObject {
                 if let cg {
                     self.images[hostID] = UIImage(cgImage: cg)
                 }
+            }
+        }
+    }
+
+    func record(_ cgImage: CGImage, for hostID: UUID) {
+        guard !inFlightHostIDs.contains(hostID) else { return }
+        inFlightHostIDs.insert(hostID)
+        Self.renderQueue.async {
+            let ci = CIImage(cgImage: cgImage)
+            let scale = min(1, 640 / max(ci.extent.width, 1))
+            let small = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let scaled = Self.context.createCGImage(small, from: small.extent) ?? cgImage
+            Task { @MainActor in
+                self.inFlightHostIDs.remove(hostID)
+                self.images[hostID] = UIImage(cgImage: scaled)
             }
         }
     }

@@ -22,6 +22,14 @@ struct ClientHostBlockedState: Equatable {
         }
 
         self.title = "Host Permissions Needed"
+        if message.reason == .captureFailure {
+            // macOS delivered no video frames — an app/OS capture issue on the
+            // Mac, not a permission problem. Permission guidance would send the
+            // operator hunting through System Settings for nothing.
+            self.title = "Streaming Failed on the Mac"
+            self.message = "Vamp Sync started the screen capture but macOS delivered no video frames. Try again; if it keeps failing, quit and reopen Vamp Sync on the Mac (or restart the Mac). Screen Recording permission is granted — this is not a permissions issue."
+            return
+        }
         let names = message.blockedPermissions
             .map { $0.kind.clientTitle }
             .joined(separator: ", ")

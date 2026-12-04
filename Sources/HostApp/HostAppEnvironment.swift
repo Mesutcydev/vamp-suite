@@ -53,6 +53,10 @@ final class HostAppEnvironment: ObservableObject {
         let id: UUID
         let displayName: String
         let fingerprint: String
+        /// The connecting device matches a record the operator previously
+        /// revoked. The banner must call that history out so "Approve" is
+        /// an explicit decision to restore access.
+        var wasRevoked: Bool = false
     }
 
     let hostIdentity: HostIdentity
@@ -1165,20 +1169,21 @@ final class HostAppEnvironment: ObservableObject {
     private func installTrustApprovalHandler() {
         Task { [weak self] in
             guard let self else { return }
-            await peerTrustGate.setApprovalHandler { [weak self] peerID, displayName, fingerprint in
+            await peerTrustGate.setApprovalHandler { [weak self] peerID, displayName, fingerprint, wasRevoked in
                 guard let self else { return false }
                 return await self.presentTrustPrompt(
                     peerID: peerID,
                     displayName: displayName,
-                    fingerprint: fingerprint
+                    fingerprint: fingerprint,
+                    wasRevoked: wasRevoked
                 )
             }
         }
     }
 
-    private func presentTrustPrompt(peerID: UUID, displayName: String, fingerprint: String) async -> Bool {
+    private func presentTrustPrompt(peerID: UUID, displayName: String, fingerprint: String, wasRevoked: Bool = false) async -> Bool {
         guard trustPromptContinuation == nil else { return false }
-        pendingTrustPrompt = TrustPrompt(id: peerID, displayName: displayName, fingerprint: fingerprint)
+        pendingTrustPrompt = TrustPrompt(id: peerID, displayName: displayName, fingerprint: fingerprint, wasRevoked: wasRevoked)
         pendingTrustPromptDeadline = Date().addingTimeInterval(RemoteDesktopConstants.trustPromptTimeout)
 #if os(macOS)
         // Pairing is deliberately host-approved, but a hidden/menu-bar-only

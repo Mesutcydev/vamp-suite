@@ -36,7 +36,9 @@ public actor PeerTrustGate {
 
     /// Callback invoked on MainActor when approval is needed.
     /// The host UI presents a prompt and returns true to approve, false to deny.
-    public var approvalHandler: (@MainActor @Sendable (UUID, String, String) async -> Bool)?
+    /// The final `wasRevoked` flag marks a pairing attempt from a previously
+    /// revoked device so the host banner can call that history out.
+    public var approvalHandler: (@MainActor @Sendable (UUID, String, String, Bool) async -> Bool)?
 
     /// Last deny reason for the UI/event log. Consumed by the session coordinator.
     public private(set) var lastDenialReason: String?
@@ -46,7 +48,7 @@ public actor PeerTrustGate {
     }
 
     /// Set the approval handler callback.
-    public func setApprovalHandler(_ handler: (@MainActor @Sendable (UUID, String, String) async -> Bool)?) {
+    public func setApprovalHandler(_ handler: (@MainActor @Sendable (UUID, String, String, Bool) async -> Bool)?) {
         self.approvalHandler = handler
     }
 
@@ -127,20 +129,31 @@ public actor PeerTrustGate {
         switch result {
         case .trusted:
             return true
-        case .revoked:
-            lastDenialReason = "Rejected \(displayName): this device was previously revoked"
-            return false
-        case .invalidIdentity, .fingerprintChanged:
-            return false
-        case .storeUnavailable:
-            return false
-        case .requiresApproval(let id, let name, let fp):
+        case .revoked, .requiresApproval:
+            // A revoked device scanning the pairing QR again used to be denied
+            // silently — the host showed nothing and the client hung forever,
+            // and the only escape was finding "Re-trust" buried in Paired
+            // Devices. Surface an explicit host approval instead: revocation
+            // still decides nothing on its own, the operator must click
+            // Approve on a banner that calls out the revoked history.
+            var wasRevoked = false
+            var promptID = peerID
+            var promptName = displayName
+            var promptFingerprint = fingerprint
+            if case .requiresApproval(let id, let name, let fp) = result {
+                promptID = id
+                promptName = name
+                promptFingerprint = fp
+            } else {
+                wasRevoked = true
+            }
+
             // Prevent concurrent prompts (TOCTOU guard)
             guard pendingPromptPeerID == nil else {
                 return false
             }
             let token = UUID()
-            pendingPromptPeerID = id
+            pendingPromptPeerID = promptID
             pendingPromptToken = token
             defer {
                 if pendingPromptToken == token {
@@ -150,22 +163,39 @@ public actor PeerTrustGate {
             }
 
             guard let handler = approvalHandler else {
-                logger.warning("evaluateAndPrompt: approvalHandler is nil — peer \(id.uuidString, privacy: .public) rejected silently")
+                logger.warning("evaluateAndPrompt: approvalHandler is nil — peer \(promptID.uuidString, privacy: .public) rejected silently")
+                if wasRevoked {
+                    lastDenialReason = "Rejected \(promptName): this device was previously revoked"
+                }
                 return false
             }
-            let approved = await handler(id, name, fp)
-            guard approved else { return false }
-            let peer = TrustedPeer(id: id, displayName: name, fingerprint: fp)
+            let approved = await handler(promptID, promptName, promptFingerprint, wasRevoked)
+            guard approved else {
+                if wasRevoked {
+                    lastDenialReason = "Rejected \(promptName): this device was previously revoked and re-approval was denied"
+                }
+                return false
+            }
+            // trustPeer upserts by fingerprint, so re-approving a revoked device
+            // clears the revocation instead of leaving a duplicate record.
+            let peer = TrustedPeer(id: promptID, displayName: promptName, fingerprint: promptFingerprint)
             do {
                 try await store.trustPeer(peer)
             } catch {
                 // An approval that cannot be saved is not an approval: the session would start
                 // now and the device would be asked again on every reconnect. Refuse it.
-                logger.error("Failed to persist approved peer \(id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                logger.error("Failed to persist approved peer \(promptID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 lastDenialReason = "Couldn’t save this device as trusted, so the connection was not allowed. Check the disk and try again."
                 return false
             }
+            if wasRevoked {
+                logger.notice("Previously revoked device re-approved by the host operator: \(promptName, privacy: .public)")
+            }
             return true
+        case .invalidIdentity, .fingerprintChanged:
+            return false
+        case .storeUnavailable:
+            return false
         }
     }
 

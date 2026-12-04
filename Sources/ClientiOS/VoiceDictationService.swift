@@ -37,9 +37,7 @@ final class VoiceDictationService: ObservableObject {
             return
         }
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .mixWithOthers])
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+            _ = SessionAudioPolicy.shared.acquire(.dictation)
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -100,7 +98,7 @@ final class VoiceDictationService: ObservableObject {
         request = nil
         task = nil
         isRecording = false
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        SessionAudioPolicy.shared.release(.dictation)
     }
 
     private static func authorize() async -> Bool {

@@ -29,6 +29,8 @@ struct ControlOnboardingView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     ControlMono(text: "Step \(step + 1) of \(totalSteps)", size: 10)
+                        .fixedSize()
+                        .padding(.horizontal, 4)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Skip") {
@@ -82,17 +84,39 @@ struct ControlOnboardingView: View {
     private var macSetupPage: some View {
         onboardingPage(
             eyebrow: "STEP 1 · ON YOUR MAC",
-            title: "Install Vamp Sync and allow permissions.",
-            subtitle: "Vamp Sync runs quietly in your Mac’s menu bar. Grant Screen Recording so it can stream, plus Accessibility on the website edition for mouse and keyboard control."
+            title: "Use built-in Screen Sharing, or install Vamp Sync.",
+            subtitle: "Connect straight to macOS Screen Sharing with nothing installed on your Mac — or add Vamp Sync for H.264/HEVC streaming, audio, single-app windows, and Terminal Mode."
         ) {
             VStack(alignment: .leading, spacing: ControlDesign.stack) {
                 HStack(spacing: ControlDesign.stack) {
-                    ControlGlassLogo(size: 42)
+                    Image(systemName: "display")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(ControlDesign.ink)
+                        .frame(width: 42, height: 42)
+                        .controlGlass(radius: 12, emphasis: .control)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Vamp Sync")
+                        Text("macOS Screen Sharing")
                             .font(.headline)
                             .foregroundStyle(ControlDesign.ink)
-                        ControlMono(text: "Menu bar host for macOS", size: 9)
+                        ControlMono(text: "No Mac app needed · Wi-Fi or Tailscale", size: 9)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                Text("Enable Screen Sharing in System Settings → General → Sharing, then sign in with your Mac username and password.")
+                    .font(.footnote)
+                    .foregroundStyle(ControlDesign.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ControlRule()
+
+                HStack(spacing: ControlDesign.stack) {
+                    ControlGlassLogo(size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Vamp Sync (Enhanced)")
+                            .font(.headline)
+                            .foregroundStyle(ControlDesign.ink)
+                        ControlMono(text: "H.264/HEVC · Audio · Apps · Terminal", size: 9)
                     }
                     Spacer(minLength: 0)
                     Link(destination: VampProductLinks.syncDownload) {
@@ -106,14 +130,14 @@ struct ControlOnboardingView: View {
                 permissionRow(
                     symbol: "rectangle.dashed.badge.record",
                     title: "Screen Recording",
-                    badge: "Required",
+                    badge: "Vamp Sync",
                     detail: "Lets Vamp Sync capture your Mac’s desktop and windows."
                 )
                 permissionRow(
                     symbol: "cursorarrow.click.2",
                     title: "Accessibility",
-                    badge: "Website edition",
-                    detail: "Enables remote mouse, keyboard, and shortcuts. The Mac App Store edition is View Only."
+                    badge: "Website Sync",
+                    detail: "Enables remote mouse, keyboard, and shortcuts in Vamp Sync. The Mac App Store edition is View Only."
                 )
 
                 HStack {
@@ -177,6 +201,12 @@ struct ControlOnboardingView: View {
                     symbol: "macwindow",
                     title: "Desktop, Displays & Apps",
                     detail: "Switch monitors, stream a single Mac window via Apps, or tap Macs to minimize while keeping the stream live."
+                )
+                ControlRule()
+                pairingMethodRow(
+                    symbol: "pip.enter",
+                    title: "Picture in Picture & Voice Dictation",
+                    detail: "Float your Mac in Picture in Picture over other apps, or switch between Direct Touch, Trackpad, and on-device Voice Dictation in Screen Sharing."
                 )
                 ControlRule()
                 pairingMethodRow(
@@ -404,8 +434,8 @@ struct ControlSetupChecklist: View {
                 checklistRow(
                     index: 1,
                     isDone: step1Done,
-                    title: "Install Vamp Sync on your Mac",
-                    summary: "Free website edition adds mouse & keyboard; App Store edition is View Only."
+                    title: "Enable Screen Sharing or install Vamp Sync",
+                    summary: "Use built-in Mac Screen Sharing, or install Vamp Sync for H.264, audio & Terminal."
                 ) {
                     HStack(spacing: ControlDesign.gap) {
                         Link(destination: VampProductLinks.syncDownload) {
@@ -429,8 +459,8 @@ struct ControlSetupChecklist: View {
                 checklistRow(
                     index: 2,
                     isDone: step2Done,
-                    title: "Allow Mac permissions",
-                    summary: "Turn on Screen Recording (and Accessibility on website Sync) in macOS System Settings."
+                    title: "Allow Mac permissions (Vamp Sync only)",
+                    summary: "Using built-in Screen Sharing? Skip this. For Vamp Sync, turn on Screen Recording (and Accessibility on website Sync) in macOS System Settings."
                 ) {
                     Button {
                         onOpenGuide(.setup)

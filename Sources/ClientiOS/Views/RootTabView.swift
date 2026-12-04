@@ -1,9 +1,10 @@
 import SwiftUI
 import Discovery
+import ScreenSharingRFB
 import SharedModels
 
-/// A single native home for Sync and Companion. Setup lives beside the empty state,
-/// so first launch and everyday use share the same navigation.
+/// A single native home for Sync, built-in Mac Screen Sharing, and Companion. Setup lives beside
+/// the empty state, so first launch and everyday use share the same navigation.
 @available(iOS 16.1, *)
 struct RootTabView: View {
     @ObservedObject var environment: ClientAppEnvironment
@@ -13,6 +14,7 @@ struct RootTabView: View {
     @AppStorage("control.appearance.migrated") private var migratedAppearance = false
     /// One copy each for every tab: Home, Trusted and Settings read the same pairing and Pro state.
     @StateObject private var companion = BeetCodeRemoteSessionViewModel()
+    @StateObject private var screenSharing = ScreenSharingLibraryViewModel()
     @StateObject private var usage = DailyStreamingUsage()
     @StateObject private var unlock = StreamingUnlockStore()
 
@@ -21,15 +23,15 @@ struct RootTabView: View {
         TabView {
             Tab("Macs", systemImage: "display") {
                 ControlHomeView(environment: environment, appLock: appLock, companion: companion,
-                                usage: usage, unlock: unlock)
+                                screenSharing: screenSharing, usage: usage, unlock: unlock)
             }
             Tab("Trusted", systemImage: "checkmark.shield") {
-                ControlTrustedTab(environment: environment, companion: companion)
+                ControlTrustedTab(environment: environment, companion: companion, screenSharing: screenSharing)
             }
             .accessibilityIdentifier("control.trusted")
             Tab("Settings", systemImage: "gearshape") {
                 ControlSettingsView(environment: environment, appLock: appLock, companion: companion,
-                                    unlock: unlock, usage: usage)
+                                    screenSharing: screenSharing, unlock: unlock, usage: usage)
             }
             .accessibilityIdentifier("control.settings")
         }
@@ -47,6 +49,7 @@ struct RootTabView: View {
                 }
                 migratedAppearance = true
             }
+            screenSharing.start()
             await environment.sharedHostsViewModel.start()
             CrashSafeStartupDiagnostics.mark("root.startup.end")
         }

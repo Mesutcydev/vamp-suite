@@ -32,6 +32,10 @@
 	<string>Copyright © 2026 Vamp contributors.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>$(VAMP_DISPLAY_NAME) uses your local network to discover and connect to Macs running Sync, Assistant, or Companion.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>VampStreamRedWaveLaunchScreen</string>
 	<key>UIRequiresFullScreen</key>

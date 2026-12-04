@@ -183,6 +183,7 @@ final class RemoteStreamNSView: NSView {
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.masksToBounds = true
         displayLayer.videoGravity = .resizeAspect
+        VideoLayerPresenter.configureControlTimebase(for: displayLayer)
         layer?.addSublayer(displayLayer)
         updateVideoGravity()
     }

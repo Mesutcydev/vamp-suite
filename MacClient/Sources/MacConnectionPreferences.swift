@@ -49,6 +49,9 @@ private struct RemoteDisplayModeFocusKey: FocusedValueKey {
 private struct RemoteDisplayShortcutsFocusKey: FocusedValueKey {
     typealias Value = Bool
 }
+private struct RemoteFloatsOnTopFocusKey: FocusedValueKey {
+    typealias Value = Binding<Bool>
+}
 extension FocusedValues {
     var remoteDisplayMode: Binding<String>? {
         get { self[RemoteDisplayModeFocusKey.self] }
@@ -57,5 +60,9 @@ extension FocusedValues {
     var keepsDisplayShortcutsLocal: Bool? {
         get { self[RemoteDisplayShortcutsFocusKey.self] }
         set { self[RemoteDisplayShortcutsFocusKey.self] = newValue }
+    }
+    var remoteFloatsOnTop: Binding<Bool>? {
+        get { self[RemoteFloatsOnTopFocusKey.self] }
+        set { self[RemoteFloatsOnTopFocusKey.self] = newValue }
     }
 }

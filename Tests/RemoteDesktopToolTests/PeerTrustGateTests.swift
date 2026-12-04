@@ -126,7 +126,7 @@ final class PeerTrustGateTests: XCTestCase {
         try await store.trustPeer(peer)
 
         let promptCalled = PromptFlag()
-        await gate.setApprovalHandler { _, _, _ in
+        await gate.setApprovalHandler { _, _, _, _ in
             promptCalled.markCalled()
             return true
         }
@@ -178,7 +178,7 @@ final class PeerTrustGateTests: XCTestCase {
 
     func testEvaluateAndPromptApproves() async throws {
         let id = UUID()
-        await gate.setApprovalHandler { _, _, _ in true }
+        await gate.setApprovalHandler { _, _, _, _ in true }
 
         let approved = await gate.evaluateAndPrompt(peerID: id, displayName: "New", fingerprint: fp(30))
         XCTAssertTrue(approved)
@@ -189,7 +189,7 @@ final class PeerTrustGateTests: XCTestCase {
 
     func testEvaluateAndPromptDenies() async throws {
         let id = UUID()
-        await gate.setApprovalHandler { _, _, _ in false }
+        await gate.setApprovalHandler { _, _, _, _ in false }
 
         let approved = await gate.evaluateAndPrompt(peerID: id, displayName: "Denied", fingerprint: fp(31))
         XCTAssertFalse(approved)
@@ -203,7 +203,7 @@ final class PeerTrustGateTests: XCTestCase {
         try await store.trustPeer(peer)
 
         let promptCalled = PromptFlag()
-        await gate.setApprovalHandler { _, _, _ in
+        await gate.setApprovalHandler { _, _, _, _ in
             promptCalled.markCalled()
             return false
         }
@@ -213,20 +213,42 @@ final class PeerTrustGateTests: XCTestCase {
         XCTAssertFalse(promptCalled.wasCalled)
     }
 
-    func testEvaluateAndPromptDeniesRevokedWithoutPrompt() async throws {
+    func testEvaluateAndPromptPromptsForRevokedPeerAndReTrustsOnApproval() async throws {
         let peer = TrustedPeer(displayName: "Revoked", fingerprint: fp(50))
         try await store.trustPeer(peer)
         try await store.revokePeer(id: peer.id)
 
-        let promptCalled = PromptFlag()
-        await gate.setApprovalHandler { _, _, _ in
-            promptCalled.markCalled()
+        // A revoked device that scans the pairing QR again must reach the host
+        // operator as an explicit approval (marked as revoked), never a silent
+        // deny — the silent dead-end left re-pairing impossible.
+        var promptWasRevoked: Bool?
+        await gate.setApprovalHandler { _, _, _, wasRevoked in
+            promptWasRevoked = wasRevoked
             return true
         }
 
         let approved = await gate.evaluateAndPrompt(peerID: peer.id, displayName: "Revoked", fingerprint: fp(50))
+        XCTAssertTrue(approved)
+        XCTAssertEqual(promptWasRevoked, true)
+
+        let peers = try await store.allPeers()
+        let reTrusted = peers.first { $0.fingerprint == fp(50) }
+        XCTAssertEqual(reTrusted?.isRevoked, false, "approval must clear the revocation")
+    }
+
+    func testEvaluateAndPromptDeniedRevokedPeerStaysRevoked() async throws {
+        let peer = TrustedPeer(displayName: "Revoked", fingerprint: fp(51))
+        try await store.trustPeer(peer)
+        try await store.revokePeer(id: peer.id)
+
+        await gate.setApprovalHandler { _, _, _, _ in false }
+
+        let approved = await gate.evaluateAndPrompt(peerID: peer.id, displayName: "Revoked", fingerprint: fp(51))
         XCTAssertFalse(approved)
-        XCTAssertFalse(promptCalled.wasCalled)
+        let peers = try await store.allPeers()
+        XCTAssertEqual(peers.first { $0.fingerprint == fp(51) }?.isRevoked, true)
+        let denialReason = await gate.lastDenialReason
+        XCTAssertNotNil(denialReason)
     }
 
     // MARK: - Nil approval handler (M-5)
@@ -241,7 +263,7 @@ final class PeerTrustGateTests: XCTestCase {
     func testConcurrentPromptIsRejected() async {
         // First prompt blocks; a second concurrent call must be immediately rejected.
         let firstHandlerContinuation = ContinuationBox()
-        await gate.setApprovalHandler { _, _, _ in
+        await gate.setApprovalHandler { _, _, _, _ in
             await withCheckedContinuation { firstHandlerContinuation.store($0) }
         }
 

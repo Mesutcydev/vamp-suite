@@ -75,6 +75,9 @@ targets:
         # which ATS does not govern. The endpoint parser still limits plain HTTP to private hosts.
         NSBonjourServices:
           - _screenharbor._tcp
+        # Background audio enables Picture in Picture for live app-window streaming.
+        UIBackgroundModes:
+          - audio
         UIRequiresFullScreen: true
         UILaunchStoryboardName: VampStreamRedWaveLaunchScreen
         UISupportedInterfaceOrientations:

@@ -63,6 +63,9 @@ struct BeetCodeRemoteView: View {
     @State private var startedStreamTaskID: String?
     @StateObject private var renderer: BeetCodeVideoRendererViewModel
     @StateObject private var input: BeetCodeRemoteInputController
+    @StateObject private var pictureInPicture = RemotePictureInPictureController()
+    @AppStorage(PictureInPicturePreferences.autoStartKey) private var autoStartPiP = true
+    @State private var frozenPixelBuffer: CVPixelBuffer?
     @State private var keyboardActive = false
     @State private var adjustsViewport = false
     @State private var viewportZoom: CGFloat = 1
@@ -164,6 +167,14 @@ struct BeetCodeRemoteView: View {
             // behaves identically on either kind of Mac.
             bluetoothInput.sink = input
             bluetoothInput.startObserving()
+            pictureInPicture.onPauseStateChanged = { paused in
+                frozenPixelBuffer = paused ? renderer.latestPixelBuffer : nil
+            }
+            pictureInPicture.onDidStop = {
+                if UIApplication.shared.applicationState == .background {
+                    renderer.stop()
+                }
+            }
         }
         .onChangeCompat(of: canInteract) { enabled in
             guard enabled, windowID != nil, !didShowGestureHelp else { return }
@@ -185,18 +196,43 @@ struct BeetCodeRemoteView: View {
         }
         .onChangeCompat(of: scenePhase) { phase in
             if phase == .active, session.status.ready {
-                renderer.start(
-                    client: session.client,
-                    resolution: resolution,
-                    displayID: windowID == nil ? selectedDisplayID : nil,
-                    windowID: windowID,
-                    showsCursor: !usesLocalCursor)
+                if !renderer.isReceiving {
+                    renderer.start(
+                        client: session.client,
+                        resolution: resolution,
+                        displayID: windowID == nil ? selectedDisplayID : nil,
+                        windowID: windowID,
+                        showsCursor: !usesLocalCursor)
+                }
             } else {
-                renderer.stop()
                 input.stop()
+                let keepForPiP = pictureInPicture.isActive
+                    || pictureInPicture.isStarting
+                    || pictureInPicture.canAutoStartNow
+                if !keepForPiP {
+                    renderer.stop()
+                }
             }
         }
+        .onChangeCompat(of: renderer.isReceiving) { _ in
+            pictureInPicture.updateAutoStartEligibility(
+                userPreferenceEnabled: autoStartPiP,
+                appLockEnabled: false,
+                hostLocked: !session.status.ready,
+                hasDecodedFrame: renderer.latestPixelBuffer != nil && renderer.isReceiving
+            )
+            pictureInPicture.notifyPlaybackStateChanged()
+        }
+        .onChangeCompat(of: autoStartPiP) { _ in
+            pictureInPicture.updateAutoStartEligibility(
+                userPreferenceEnabled: autoStartPiP,
+                appLockEnabled: false,
+                hostLocked: !session.status.ready,
+                hasDecodedFrame: renderer.latestPixelBuffer != nil && renderer.isReceiving
+            )
+        }
         .onDisappear {
+            pictureInPicture.detach()
             renderer.stop()
             input.stop()
             // Detach the shared bridge so a paired mouse cannot keep driving a session this
@@ -214,7 +250,7 @@ struct BeetCodeRemoteView: View {
 
     private var canInteract: Bool {
         startedStreamTaskID == streamTaskID
-            && !inputSuspended && !videoStalled && scenePhase == .active && session.status.ready
+            && !inputSuspended && !pictureInPicture.isActive && !videoStalled && scenePhase == .active && session.status.ready
             && renderer.isReceiving && renderer.latestPixelBuffer != nil
     }
 
@@ -294,8 +330,9 @@ struct BeetCodeRemoteView: View {
 
                     if renderer.latestPixelBuffer != nil {
                         VideoFrameRendererView(
-                            pixelBuffer: renderer.latestPixelBuffer,
-                            displayMode: fillScreen ? .fillScreen : .fitDisplay)
+                            pixelBuffer: frozenPixelBuffer ?? renderer.latestPixelBuffer,
+                            displayMode: fillScreen ? .fillScreen : .fitDisplay,
+                            pictureInPicture: pictureInPicture)
                             .scaleEffect(viewportZoom, anchor: .center)
                             .offset(viewportOffset)
                             .frame(width: picture.width, height: picture.height)
@@ -510,6 +547,16 @@ struct BeetCodeRemoteView: View {
                 viewportZoom = 2
                 viewportOffset = .zero
                 adjustsViewport = true
+            }
+            if RemotePictureInPictureController.isSupported {
+                Button(
+                    pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
+                    systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
+                ) {
+                    AppHaptics.selection()
+                    pictureInPicture.toggle()
+                }
+                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
             }
         }
         // Named for the outcome, like the Sync path's picker, with the resolution

@@ -16,6 +16,7 @@ struct MacRemoteSessionView: View {
     @ObservedObject private var displayLayoutVM: DisplayLayoutViewModel
     /// Owned by `MacShellView` so it outlives a transient `.error` phase.
     @ObservedObject private var reconnectCoordinator: ClientReconnectCoordinator
+    @Binding private var floatsOnTop: Bool
 
     @StateObject private var rendererVM: VideoRendererViewModel
     @StateObject private var multiDisplay: MultiDisplayRenderer
@@ -78,11 +79,16 @@ struct MacRemoteSessionView: View {
         DisplayMappingEngine.DisplayMode(rawValue: preferences.displayModeRaw) ?? .fitDisplay
     }
 
-    init(environment: ClientAppEnvironment, reconnectCoordinator: ClientReconnectCoordinator) {
+    init(
+        environment: ClientAppEnvironment,
+        reconnectCoordinator: ClientReconnectCoordinator,
+        floatsOnTop: Binding<Bool> = .constant(false)
+    ) {
         self.environment = environment
         self.coordinator = environment.sessionCoordinator
         self.displayLayoutVM = environment.displayLayoutViewModel
         self.reconnectCoordinator = reconnectCoordinator
+        self._floatsOnTop = floatsOnTop
         let renderer = VideoRendererViewModel(webRTCSessionManager: environment.webRTCSessionManager)
         _rendererVM = StateObject(wrappedValue: renderer)
         _multiDisplay = StateObject(wrappedValue: MultiDisplayRenderer(
@@ -532,6 +538,18 @@ struct MacRemoteSessionView: View {
             .help(displayMode == .actualSize
                   ? "Resize the window so the stream renders 1:1"
                   : "Resize the window to the display's aspect ratio")
+
+            Divider()
+
+            Button {
+                floatsOnTop.toggle()
+            } label: {
+                Label(
+                    floatsOnTop ? "Exit Float on Top" : "Float Window on Top",
+                    systemImage: floatsOnTop ? "pip.exit" : "pip.enter"
+                )
+            }
+            .help("Keep this remote Mac window floating above other apps across Spaces (⌃⌘P)")
         } label: {
             SessionToolbarToggleLabel(
                 title: isCompactToolbar ? compactDisplaySizingTitle : displaySizingTitle,

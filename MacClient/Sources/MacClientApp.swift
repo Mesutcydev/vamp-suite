@@ -119,10 +119,14 @@ struct MacClientWindowConfigurator: NSViewRepresentable {
     /// it wedges in beside the leading toolbar items — is hidden there. Sessions
     /// also hide it because the status control already names the remote Mac.
     let hidesNativeTitle: Bool
+    /// When true, floats the live session window above other apps across Spaces
+    /// (macOS Picture-in-Picture / always-on-top mini window).
+    var floatsOnTop: Bool = false
 
     final class Coordinator {
         var appliedExtends: Bool?
         var appliedHidesTitle: Bool?
+        var appliedFloatsOnTop: Bool?
         weak var appliedWindow: NSWindow?
     }
 
@@ -148,12 +152,14 @@ struct MacClientWindowConfigurator: NSViewRepresentable {
         guard let window else { return }
         if coordinator.appliedWindow === window,
            coordinator.appliedExtends == extendsUnderTitleBar,
-           coordinator.appliedHidesTitle == hidesNativeTitle {
+           coordinator.appliedHidesTitle == hidesNativeTitle,
+           coordinator.appliedFloatsOnTop == floatsOnTop {
             return
         }
         coordinator.appliedWindow = window
         coordinator.appliedExtends = extendsUnderTitleBar
         coordinator.appliedHidesTitle = hidesNativeTitle
+        coordinator.appliedFloatsOnTop = floatsOnTop
         configure(window, isFirstConfiguration: isFirstConfiguration)
     }
 
@@ -170,6 +176,12 @@ struct MacClientWindowConfigurator: NSViewRepresentable {
         window.toolbarStyle = .unifiedCompact
         window.toolbar?.showsBaselineSeparator = !extendsUnderTitleBar
         window.titleVisibility = hidesNativeTitle ? .hidden : .visible
+        window.level = floatsOnTop ? .floating : .normal
+        if floatsOnTop {
+            window.collectionBehavior.insert(.canJoinAllSpaces)
+        } else {
+            window.collectionBehavior.remove(.canJoinAllSpaces)
+        }
 
         guard isFirstConfiguration else { return }
         // AppKit makes the first text field in the window key on launch. The only
@@ -230,6 +242,7 @@ private struct MacDisconnectCommand: View {
 /// Commands edit only the active connection; two windows never share sizing.
 private struct MacDisplayModeCommands: View {
     @FocusedBinding(\.remoteDisplayMode) private var displayModeRaw: String?
+    @FocusedBinding(\.remoteFloatsOnTop) private var floatsOnTop: Bool?
     @FocusedValue(\.keepsDisplayShortcutsLocal) private var keepsDisplayShortcutsLocal
 
     var body: some View {
@@ -242,5 +255,11 @@ private struct MacDisplayModeCommands: View {
                 .keyboardShortcut(keepsDisplayShortcutsLocal == false ? nil : KeyboardShortcut("2", modifiers: .command))
         }
         .disabled(displayModeRaw == nil)
+        Divider()
+        Button(floatsOnTop == true ? "Exit Float on Top" : "Float Window on Top") {
+            floatsOnTop?.toggle()
+        }
+        .keyboardShortcut("p", modifiers: [.command, .control])
+        .disabled(floatsOnTop == nil)
     }
 }

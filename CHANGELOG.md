@@ -7,6 +7,17 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.0 (build 96), Vamp Control macOS 2.0.0 (build 79), Vamp Control iOS 4.0.2 (build 68)
+
+- A revoked device that scans the Mac's pairing QR again now shows the
+  approval banner on the Mac (marked "was revoked earlier") instead of being
+  denied silently — re-pairing a device you removed no longer dead-ends.
+- A capture pipeline that starts but delivers no frames restarts the stream
+  once before failing, and clients are told it is a streaming failure — not
+  "needs permission" — when macOS hands back no video frames.
+- Screen sharing and Picture-in-Picture refinements across Control clients
+  (RFB window sharing path, deep-link routing, PiP policy).
+
 ### Vamp Control iOS 4.0.0 (build 53)
 
 - Settings reads like `vamp config`, on the same grid and glass as Home:

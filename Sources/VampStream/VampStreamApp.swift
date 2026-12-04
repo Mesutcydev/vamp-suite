@@ -69,6 +69,8 @@ struct VampStreamRootView: View {
     @ObservedObject var appStream: AppStreamViewModel
     @ObservedObject var vampAssistant: BeetCodeRemoteSessionViewModel
     @ObservedObject private var sessionCoordinator: ClientSessionCoordinator
+    @StateObject private var pictureInPicture = RemotePictureInPictureController()
+    @State private var pipQualityTask: Task<Void, Never>?
     @State private var connectingName: String?
     @State private var lastSyncHost: DiscoveredHostRow?
     @State private var lastAssistant: BeetCodeRemoteSessionViewModel.SavedAssistant?
@@ -123,7 +125,32 @@ struct VampStreamRootView: View {
             if connected { connectingName = nil }
         }
         .onChangeCompat(of: sessionCoordinator.phase) { phase in
-            if phase == .error { connectingName = nil }
+            if phase == .error || phase == .idle {
+                connectingName = nil
+                pipQualityTask?.cancel()
+                pipQualityTask = nil
+                pictureInPicture.stop()
+            }
+        }
+        .task {
+            environment.pictureInPictureStateProvider = { [weak pictureInPicture] in
+                guard let pictureInPicture else { return (false, false, false) }
+                return (pictureInPicture.isActive, pictureInPicture.isStarting, pictureInPicture.canAutoStartNow)
+            }
+            pictureInPicture.onDidStart = {
+                pipQualityTask?.cancel()
+                pipQualityTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(2500))
+                    guard !Task.isCancelled, pictureInPicture.isActive else { return }
+                    sessionCoordinator.setTemporaryQualityOverride(.performance, reason: "pip_active")
+                }
+            }
+            pictureInPicture.onDidStop = {
+                pipQualityTask?.cancel()
+                pipQualityTask = nil
+                sessionCoordinator.setTemporaryQualityOverride(nil, reason: "pip_stopped")
+                environment.handlePictureInPictureDidStop()
+            }
         }
         .onChangeCompat(of: vampAssistant.session?.address) { address in
             // A Companion scanned from the Sync card must remain visible after
@@ -223,7 +250,14 @@ struct VampStreamRootView: View {
         } else if isConnected {
             if let caps = sessionCoordinator.negotiatedCapabilities {
                 if caps.supportsAppStreaming {
-                    AppStreamBrowserView(environment: environment, vm: appStream) {
+                    AppStreamBrowserView(
+                        environment: environment,
+                        vm: appStream,
+                        pictureInPicture: pictureInPicture
+                    ) {
+                        pipQualityTask?.cancel()
+                        pipQualityTask = nil
+                        pictureInPicture.detach()
                         appStream.forgetSelection()
                         Task { await sessionCoordinator.disconnect() }
                     }

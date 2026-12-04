@@ -1,4 +1,5 @@
 import SwiftUI
+import ScreenSharingRFB
 import SharedModels
 
 /// Settings read like `vamp config`: one shell prompt per group over a clear glass
@@ -8,24 +9,28 @@ struct ControlSettingsView: View {
     @ObservedObject var environment: ClientAppEnvironment
     @ObservedObject var appLock: AppLockService
     @ObservedObject var companion: BeetCodeRemoteSessionViewModel
+    @ObservedObject var screenSharing: ScreenSharingLibraryViewModel
     @ObservedObject var unlock: StreamingUnlockStore
     @ObservedObject var usage: DailyStreamingUsage
     @State private var showsPaywall = false
     @State private var guideTopic: ControlGuideTopic?
     @State private var showsWalkthrough = false
     @State private var didResetTips = false
+    @State private var copiedSSHKey = false
     @StateObject private var trusted: ClientTrustedHostsViewModel
     @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
     @AppStorage("client.liveActivity.enabled") private var liveActivityEnabled = true
+    @AppStorage(PictureInPicturePreferences.autoStartKey) private var autoStartPiP = true
     @AppStorage("client.clipboard.enabled") private var clipboardEnabled = true
     @AppStorage(ClientFileTransferPreference.storageKey) private var fileTransferEnabled = true
     @AppStorage(ControlExperiments.companionKey) private var companionEnabled = false
 
     init(environment: ClientAppEnvironment, appLock: AppLockService, companion: BeetCodeRemoteSessionViewModel,
-         unlock: StreamingUnlockStore, usage: DailyStreamingUsage) {
+         screenSharing: ScreenSharingLibraryViewModel, unlock: StreamingUnlockStore, usage: DailyStreamingUsage) {
         self.environment = environment
         self.appLock = appLock
         self.companion = companion
+        self.screenSharing = screenSharing
         self.unlock = unlock
         self.usage = usage
         _trusted = StateObject(wrappedValue: ClientTrustedHostsViewModel(peerStore: environment.trustedPeerStore))
@@ -55,31 +60,94 @@ struct ControlSettingsView: View {
                                      options: [(.performance, "Eco"), (.balanced, "Balanced"),
                                                (.quality, "Sharp"), (.ultra, "Full")])
                     ControlRule()
-                    Toggle("Low power", isOn: $environment.lowPowerModeEnabled)
+                    explainedToggle(
+                        "Low power",
+                        detail: "Caps frame rate and resolution to save battery.",
+                        isOn: $environment.lowPowerModeEnabled
+                    )
                     ControlRule()
-                    Toggle("Stats overlay", isOn: $environment.showsStatsOverlay)
+                    explainedToggle(
+                        "Stats overlay",
+                        detail: "Shows live FPS, latency, and bandwidth while streaming.",
+                        isOn: $environment.showsStatsOverlay
+                    )
+                    if RemotePictureInPictureController.isSupported {
+                        ControlRule()
+                        explainedToggle(
+                            "Auto Picture in Picture",
+                            detail: appLock.isEnabled
+                                ? "Paused while App Lock is on so your Mac never floats over other apps."
+                                : "Floats your Mac automatically when you swipe to another app.",
+                            isOn: $autoStartPiP
+                        )
+                        .disabled(appLock.isEnabled)
+                    }
                 }
 
                 ControlConfigSection(command: "config sharing", label: "Sync controls",
                                      note: "Sharing happens only when you ask. View Only Macs never take input.") {
-                    Toggle("View only", isOn: $environment.prefersViewOnly)
+                    explainedToggle(
+                        "View only",
+                        detail: "Blocks remote clicks and typing so you can watch safely.",
+                        isOn: $environment.prefersViewOnly
+                    )
                     ControlRule()
-                    Toggle("Clipboard", isOn: $clipboardEnabled)
+                    explainedToggle(
+                        "Clipboard",
+                        detail: "Send and fetch text between this device and your Mac.",
+                        isOn: $clipboardEnabled
+                    )
                     ControlRule()
-                    Toggle("File transfer", isOn: $fileTransferEnabled)
+                    explainedToggle(
+                        "File transfer",
+                        detail: "Allow receiving and sending files with Vamp Sync.",
+                        isOn: $fileTransferEnabled
+                    )
                     ControlRule()
-                    Toggle("Live Activity", isOn: $liveActivityEnabled)
+                    explainedToggle(
+                        "Live Activity",
+                        detail: "Shows your active Mac session on the Lock Screen and Dynamic Island.",
+                        isOn: $liveActivityEnabled
+                    )
                 }
             } trailing: {
                 ControlConfigSection(command: "config privacy", label: "Privacy and trust",
-                                     note: "App Lock asks for Face ID or your passcode. Pairing stays on this device.") {
-                    Toggle("App Lock", isOn: $appLock.isEnabled)
+                                     note: "App Lock asks for Face ID or your passcode. iCloud syncs only your saved Mac list; passwords and pairing keys stay in Apple Keychain.") {
+                    explainedToggle(
+                        "App Lock",
+                        detail: "Require Face ID or passcode and hide the app switcher preview.",
+                        isOn: $appLock.isEnabled
+                    )
+                    if screenSharing.supportsICloudSync {
+                        ControlRule()
+                        explainedToggle(
+                            "iCloud Mac Library",
+                            detail: "Keeps your saved Screen Sharing Macs synced across your devices.",
+                            isOn: $screenSharing.iCloudSyncEnabled
+                        )
+                    }
                     ControlRule()
                     NavigationLink {
-                        ControlTrustedMacsView(trusted: trusted, companion: companion)
+                        ControlTrustedMacsView(trusted: trusted, companion: companion, screenSharing: screenSharing)
                     } label: {
                         ControlValueRow(key: "Paired Macs",
-                                        value: "\(trusted.trustedHosts.count + companion.savedAssistants.count) →")
+                                        value: "\(trusted.trustedHosts.count + companion.savedAssistants.count + screenSharing.savedHosts.count) →")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                    ControlRule()
+                    Button {
+                        UIPasteboard.general.string = SSHTunnelKeyStore.authorizedKeysLine()
+                        AppHaptics.selection()
+                        copiedSSHKey = true
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ControlValueRow(key: "SSH Tunnel Key", value: copiedSSHKey ? "Copied ✓" : "Copy ↗")
+                            Text("Optional — paste into ~/.ssh/authorized_keys on your Mac for Screen Sharing over SSH.")
+                                .font(.caption)
+                                .foregroundStyle(ControlDesign.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.bottom, 8)
+                        }
                     }
                     .buttonStyle(ControlRowPressStyle())
                 }
@@ -224,6 +292,24 @@ struct ControlSettingsView: View {
     private func link(_ title: LocalizedStringKey, _ url: URL) -> some View {
         Link(destination: url) { ControlValueRow(key: title, value: "↗") }
             .buttonStyle(ControlRowPressStyle())
+    }
+
+    private func explainedToggle(
+        _ title: LocalizedStringKey,
+        detail: LocalizedStringKey,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .foregroundStyle(ControlDesign.ink)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(ControlDesign.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 6)
+        }
     }
 }
 
@@ -382,6 +468,7 @@ struct ControlChoiceRow<Value: Hashable>: View {
 struct ControlTrustedMacsView: View {
     @ObservedObject var trusted: ClientTrustedHostsViewModel
     @ObservedObject var companion: BeetCodeRemoteSessionViewModel
+    @ObservedObject var screenSharing: ScreenSharingLibraryViewModel
     /// This device's fingerprint, shown beside the list in the Trusted tab.
     var deviceFingerprint: String?
     @State private var forgetAction: (() -> Void)?
@@ -390,7 +477,7 @@ struct ControlTrustedMacsView: View {
 
     var body: some View {
         ControlPage {
-            if trusted.trustedHosts.isEmpty && companion.savedAssistants.isEmpty {
+            if trusted.trustedHosts.isEmpty && companion.savedAssistants.isEmpty && screenSharing.savedHosts.isEmpty {
                 VStack(alignment: .leading, spacing: ControlDesign.gap) {
                     ControlPrompt(command: "ls paired", label: "Paired Macs")
                     VStack(alignment: .leading, spacing: ControlDesign.stack) {
@@ -425,6 +512,20 @@ struct ControlTrustedMacsView: View {
                                   detail: ControlConnectionProgress.grouped(host.fingerprint),
                                   action: "Revoke") {
                             forgetAction = { Task { await trusted.forget(host) } }
+                            showsForget = true
+                        }
+                    }
+                }
+            }
+            if !screenSharing.savedHosts.isEmpty {
+                ControlConfigSection(command: "ls saved --screensharing", label: "Mac Screen Sharing",
+                                     note: "Forgetting a Mac removes its address and any Keychain password stored on this device.") {
+                    ForEach(Array(screenSharing.savedHosts.enumerated()), id: \.element.id) { index, host in
+                        if index > 0 { ControlRule() }
+                        pairedRow(name: host.displayName,
+                                  detail: "\(host.hostname):\(host.port)\(host.username.isEmpty ? "" : " · \(host.username)")",
+                                  action: "Forget") {
+                            forgetAction = { screenSharing.forgetHost(host.id) }
                             showsForget = true
                         }
                     }
@@ -503,17 +604,20 @@ struct ControlSwitchStyle: ToggleStyle {
 struct ControlTrustedTab: View {
     let environment: ClientAppEnvironment
     @ObservedObject var companion: BeetCodeRemoteSessionViewModel
+    @ObservedObject var screenSharing: ScreenSharingLibraryViewModel
     @StateObject private var trusted: ClientTrustedHostsViewModel
 
-    init(environment: ClientAppEnvironment, companion: BeetCodeRemoteSessionViewModel) {
+    init(environment: ClientAppEnvironment, companion: BeetCodeRemoteSessionViewModel,
+         screenSharing: ScreenSharingLibraryViewModel) {
         self.environment = environment
         self.companion = companion
+        self.screenSharing = screenSharing
         _trusted = StateObject(wrappedValue: ClientTrustedHostsViewModel(peerStore: environment.trustedPeerStore))
     }
 
     var body: some View {
         NavigationStack {
-            ControlTrustedMacsView(trusted: trusted, companion: companion,
+            ControlTrustedMacsView(trusted: trusted, companion: companion, screenSharing: screenSharing,
                                    deviceFingerprint: environment.clientIdentity.publicKeyFingerprint)
                 .navigationBarTitleDisplayMode(.inline)
         }

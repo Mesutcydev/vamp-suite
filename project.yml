@@ -57,7 +57,7 @@ targetTemplates:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_MINI_HOST"
         MARKETING_VERSION: "4.0.0"
-        CURRENT_PROJECT_VERSION: 95
+        CURRENT_PROJECT_VERSION: 96
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.host
         PRODUCT_NAME: Vamp Sync
         GENERATE_INFOPLIST_FILE: NO
@@ -162,7 +162,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSLocalNetworkUsageDescription: "Vamp Control discovers and connects privately to your Macs running Vamp Sync or Vamp Companion."
+        NSLocalNetworkUsageDescription: "Vamp Control discovers and connects privately to your Macs via built-in macOS Screen Sharing, Vamp Sync, or Vamp Companion."
         NSCameraUsageDescription: "Vamp Control uses the camera to scan the pairing code shown by Sync or Companion on your Mac."
         NSFaceIDUsageDescription: "Use Face ID to unlock Vamp Control and protect access to your paired Macs."
         # No NSAppTransportSecurity exception: the Assistant client uses Network.framework
@@ -170,20 +170,24 @@ targets:
         # to private LAN/Tailscale peers.
         NSSpeechRecognitionUsageDescription: "Transcribes your voice on-device so you can dictate text into the remote Mac."
         NSMicrophoneUsageDescription: "Captures your voice for on-device dictation into the remote Mac."
-        # The wire-compatibility contract is `_screenharbor._tcp` (AGENTS.md). This spec said
-        # `_macremote._tcp`, so regenerating the project rewrote the committed plist to a
-        # service name no host advertises — silent discovery failure.
+        # The wire-compatibility contract is `_screenharbor._tcp` (AGENTS.md). `_rfb._tcp`
+        # enables automatic local discovery of built-in macOS Screen Sharing (no companion app needed).
         NSBonjourServices:
           - _screenharbor._tcp
           - _screenharbor._tcp.
+          - _rfb._tcp
+          - _rfb._tcp.
         # Background audio for remote sessions. It was only ever in the plist, so the next
         # xcodegen run dropped it.
         UIBackgroundModes:
           - audio
+        CFBundleURLTypes:
+          - CFBundleURLName: com.mesutcy.remotedesktop.ios
+            CFBundleURLSchemes: [vampcontrol]
     settings:
       base:
         MARKETING_VERSION: 4.0.2
-        CURRENT_PROJECT_VERSION: 65
+        CURRENT_PROJECT_VERSION: 68
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
         # The App Store build sets app-store; it is the only build that sells Vamp Pro.
@@ -231,6 +235,8 @@ targets:
       # stayed hidden.
       - package: RemoteDesktopTool
         product: SharedUI
+      - package: RemoteDesktopTool
+        product: ScreenSharingRFB
       - package: SwiftTerm
       - target: iOSRemoteLiveActivityExtension
         embed: true
@@ -253,7 +259,7 @@ targets:
     settings:
       base:
         MARKETING_VERSION: 4.0.2
-        CURRENT_PROJECT_VERSION: 65
+        CURRENT_PROJECT_VERSION: 68
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios.liveactivity
         PRODUCT_NAME: iOSRemoteLiveActivity
         INFOPLIST_FILE: Configuration/ClientiOSLiveActivity-Info.plist
@@ -262,6 +268,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
       configs:
         AppStore:
+          PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE)"
+        TestFlight:
           PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE)"
     dependencies:
       - package: RemoteDesktopTool
@@ -424,6 +432,8 @@ targets:
         product: Permissions
       - package: RemoteDesktopTool
         product: SharedUI
+      - package: RemoteDesktopTool
+        product: ScreenSharingRFB
       - package: SwiftTerm
 
 schemes:

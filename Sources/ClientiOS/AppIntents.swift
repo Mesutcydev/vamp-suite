@@ -56,9 +56,42 @@ struct WakeMacIntent: AppIntent {
     }
 }
 
+/// "Open my computer" from Siri, Spotlight, or Shortcuts — launches Vamp Control and
+/// connects straight to a saved computer (either Vamp Sync or built-in Screen Sharing).
+struct OpenComputerIntent: AppIntent {
+    static var title: LocalizedStringResource = "Open my computer"
+    static var description = IntentDescription("Open Vamp Control and connect to a saved computer by name.")
+    static var openAppWhenRun = true
+
+    @Parameter(title: "Computer name")
+    var computerName: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let trimmed = computerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else {
+            return .result(dialog: "Opening Vamp Control.")
+        }
+        #if VAMP_CONTROL_APP
+        ControlDeepLinkRouter.shared.submit(.connectByName(trimmed))
+        #endif
+        return .result(dialog: "Connecting to \(trimmed).")
+    }
+}
+
 /// Exposes the app's intents to Siri / Spotlight / Shortcuts with spoken phrases.
 struct VampAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: OpenComputerIntent(),
+            phrases: [
+                "Open my computer in \(.applicationName)",
+                "Connect to my computer with \(.applicationName)",
+                "\(.applicationName) open my computer"
+            ],
+            shortTitle: "Open my computer",
+            systemImageName: "display"
+        )
         AppShortcut(
             intent: WakeMacIntent(),
             phrases: [

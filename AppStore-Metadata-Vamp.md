@@ -87,6 +87,24 @@ This build includes off-LAN Tailscale connections at the publisher's request. Ap
 
 Pair with a Mac running Vamp Sync on the same LAN. Verify fingerprints and approve the device on the Mac, then select an existing TextEdit window. The host reports Full Control or View Only, and Stream hides keyboard, remote app closing, and remote resizing in View Only mode. The comparison screen is available during onboarding and in Settings. For full input review, use the website Vamp Sync edition after independently granting its Accessibility permission. No account or in-app purchase is required.
 
+## Vamp Control (iOS / iPadOS & macOS) — Built-in Screen Sharing + Vamp Sync
+
+- Name: Vamp Control
+- Subtitle: Mac Screen Sharing & Remote Desktop
+- Category: Productivity / Utilities
+- Bundles: `com.mesutcy.remotedesktop.ios` (iOS/iPadOS), `com.mesutcy.remotedesktop.macclient` (macOS)
+- Minimum OS: iOS/iPadOS 18, macOS 13
+
+Description highlights:
+
+- **Nothing to install on your Mac**: Connect straight to macOS built-in Screen Sharing (standard RFB / VNC with Apple Mac authentication, Type 30 ARD Diffie-Hellman, or VNC password) over local Wi-Fi (`_rfb._tcp`), your private Tailscale network, or a built-in SSH-2 Ed25519 tunnel. No account and no cloud relay.
+- **Built for iPhone, iPad, Mac & iPhone Duo**: Direct touch and trackpad modes, pinch-to-zoom, iPad hardware keyboard/mouse/trackpad pointer support, Mac shortcut bar (Mission Control, Spotlight, App Switcher), on-device voice dictation, clipboard sharing, multi-display switching, Home Screen Quick Actions, Siri/Shortcuts (`Open my computer`), `vampcontrol://` URL scheme, Face ID App Lock with hidden App Switcher previews, and optional iCloud library sync (passwords stay strictly in Apple Keychain).
+- **Add Vamp Sync for more**: Install Vamp Sync on your Mac anytime for hardware-accelerated H.264/HEVC streaming, audio, single-app window streaming, Wake-on-LAN, file transfer, and persistent Terminal Mode.
+
+Review notes for Vamp Control:
+
+Vamp Control connects directly to the user's own Mac on their local network, private Tailscale tailnet, or private SSH tunnel (`direct-tcpip` to loopback Screen Sharing). No third-party relay or account is used. To review without installing a companion Mac app, enable **System Settings → General → Sharing → Screen Sharing** on a Mac on the same Wi-Fi, tap **Add a Mac → Screen Sharing**, choose the discovered Mac, and sign in with the Mac's account credentials. Credentials are stored locally in Apple Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) and never leave the user's devices.
+
 ## Before submitting
 
 1. Validate signed archives and their actual entitlements in Xcode Organizer. The Sync store bundle must have App Sandbox, incoming/outgoing networking, and no Sparkle, Accessibility exception, or external updater. Stream does not request multicast entitlement; Bonjour discovery uses its declared service and Local Network consent.

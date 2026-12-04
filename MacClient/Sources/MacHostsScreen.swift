@@ -12,6 +12,7 @@ struct MacHostsScreen: View {
 
     @ObservedObject var environment: ClientAppEnvironment
     @ObservedObject var assistant: MacAssistantSession
+    @ObservedObject var screenSharing: MacScreenSharingSessionModel
     @ObservedObject private var hostsVM: HostsListViewModel
     @ObservedObject private var coordinator: ClientSessionCoordinator
     @StateObject private var trustedVM: ClientTrustedHostsViewModel
@@ -41,6 +42,7 @@ struct MacHostsScreen: View {
     /// to an address that can't resolve without Tailscale up.
     @State private var pendingTailscaleHost: DiscoveredHostRow?
     @State private var showsAssistantPairing = false
+    @State private var showsScreenSharingSheet = false
     @State private var confirmForgetAssistant = false
 
     @ObservedObject private var nicknames = MacHostNicknameStore.shared
@@ -58,10 +60,12 @@ struct MacHostsScreen: View {
     private let onSessionBlocked: () -> Void
 
     init(environment: ClientAppEnvironment, assistant: MacAssistantSession,
+         screenSharing: MacScreenSharingSessionModel,
          allowsNewSession: @escaping () -> Bool = { true },
          onSessionBlocked: @escaping () -> Void = {}) {
         self.environment = environment
         self.assistant = assistant
+        self.screenSharing = screenSharing
         self.hostsVM = environment.sharedHostsViewModel
         self.coordinator = environment.sessionCoordinator
         _trustedVM = StateObject(wrappedValue: ClientTrustedHostsViewModel(peerStore: environment.trustedPeerStore))
@@ -86,6 +90,14 @@ struct MacHostsScreen: View {
             wordmarkItem
             tabsItem
             statusItem
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showsScreenSharingSheet = true
+                } label: {
+                    Label("Screen Sharing", systemImage: "display")
+                }
+                .help("Connect directly to macOS Screen Sharing (no Mac app needed)")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     Task { await hostsVM.refresh() }
@@ -139,6 +151,13 @@ struct MacHostsScreen: View {
         }
         .sheet(isPresented: $showsAssistantPairing) {
             MacAssistantPairingSheet(model: assistant)
+        }
+        .sheet(isPresented: $showsScreenSharingSheet) {
+            MacScreenSharingConnectSheet(
+                model: screenSharing,
+                allowsNewSession: allowsNewSession,
+                onSessionBlocked: onSessionBlocked
+            )
         }
         .confirmationDialog("Forget the saved Assistant?", isPresented: $confirmForgetAssistant, titleVisibility: .visible) {
             Button("Forget", role: .destructive) { assistant.disconnect(forget: true) }

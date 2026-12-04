@@ -43,7 +43,8 @@ let package = Package(
         .library(name: "Discovery", targets: ["Discovery"]),
         .library(name: "Diagnostics", targets: ["Diagnostics"]),
         .library(name: "HostWidgetShared", targets: ["HostWidgetShared"]),
-        .library(name: "SharedUI", targets: ["SharedUI"])
+        .library(name: "SharedUI", targets: ["SharedUI"]),
+        .library(name: "ScreenSharingRFB", targets: ["ScreenSharingRFB"])
     ],
     dependencies: [
         // Pinned below 1.19.0: that release added a build-tool plugin whose host executable
@@ -128,6 +129,12 @@ let package = Package(
             name: "SharedUI",
             dependencies: ["SharedModels"],
             swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
+        .target(
+            name: "ScreenSharingRFB",
+            dependencies: ["SharedModels", "SharedUtilities"],
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")],
+            linkerSettings: [.linkedLibrary("z")]
         ),
         .executableTarget(
             name: "HostApp",
@@ -240,7 +247,8 @@ let package = Package(
                 "InputControl",
                 "Permissions",
                 "HostApp",
-                "ClientiOS"
+                "ClientiOS",
+                "ScreenSharingRFB"
             ],
             path: "Tests/RemoteDesktopToolTests"
         )

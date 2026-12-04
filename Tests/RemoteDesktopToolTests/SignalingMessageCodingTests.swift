@@ -57,6 +57,22 @@ final class SignalingMessageCodingTests: XCTestCase {
         XCTAssertEqual(decodedBlocked.reason, .terminalOnlyHost)
     }
 
+    func testPermissionBlockedCaptureFailureReasonRoundTrips() throws {
+        let blocked = PermissionBlockedMessage(
+            sessionID: UUID(),
+            blockedPermissions: [],
+            reason: .captureFailure
+        )
+        let decoded = try JSONDecoder().decode(PermissionBlockedMessage.self, from: JSONEncoder().encode(blocked))
+        XCTAssertEqual(decoded.reason, .captureFailure)
+
+        // A permissionBlocked message with NO reason (older hosts, or the
+        // genuine pre-auth permission case) must still decode with nil reason.
+        let legacy = PermissionBlockedMessage(sessionID: UUID(), blockedPermissions: [])
+        let decodedLegacy = try JSONDecoder().decode(PermissionBlockedMessage.self, from: JSONEncoder().encode(legacy))
+        XCTAssertNil(decodedLegacy.reason)
+    }
+
     func testLegacyOfferWithoutClientProductRoleStillDecodes() throws {
         let data = Data("{\"sessionID\":\"66666666-6666-6666-6666-666666666666\",\"sdp\":\"v=0\",\"requestedDisplayID\":null,\"qualityPreset\":\"balanced\",\"sessionToken\":null,\"clientCapabilities\":null,\"preferredDynamicRange\":null}".utf8)
 

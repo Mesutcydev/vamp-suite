@@ -79,7 +79,7 @@ targets:
     settings:
       base:
         MARKETING_VERSION: 2.0.0
-        CURRENT_PROJECT_VERSION: 78
+        CURRENT_PROJECT_VERSION: 79
         VAMP_DISTRIBUTION_CHANNEL: website
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.macclient
         PRODUCT_NAME: Vamp Control macOS
@@ -109,6 +109,8 @@ targets:
         product: Diagnostics
       - package: RemoteDesktopTool
         product: Permissions
+      - package: RemoteDesktopTool
+        product: ScreenSharingRFB
       - package: SwiftTerm
         product: SwiftTerm
 

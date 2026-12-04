@@ -1,0 +1,761 @@
+import CryptoKit
+import Foundation
+import Network
+import Security
+import os
+
+private let sshLog = Logger(subsystem: "com.mesutcy.remotedesktop", category: "SSHTunnel")
+
+public enum SSHTunnelError: LocalizedError, Sendable {
+    case invalidEndpoint(String)
+    case connectionFailed(String)
+    case handshakeFailed(String)
+    case hostKeyMismatch(expected: String, actual: String)
+    case authenticationFailed
+    case channelOpenFailed(String)
+    case listenerFailed(String)
+    case closed
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidEndpoint(let v): return "Invalid SSH server address: \(v)."
+        case .connectionFailed(let msg): return "SSH connection failed: \(msg)"
+        case .handshakeFailed(let msg): return "SSH handshake failed: \(msg)"
+        case .hostKeyMismatch(let expected, let actual):
+            return "SSH host key changed! Expected \(expected), got \(actual). Connection blocked for safety."
+        case .authenticationFailed:
+            return "SSH sign-in failed. Make sure your Vamp Control public key is in ~/.ssh/authorized_keys on the Mac (or verify your SSH password)."
+        case .channelOpenFailed(let msg):
+            return "SSH port forward to Screen Sharing was refused: \(msg)"
+        case .listenerFailed(let msg):
+            return "Could not start local tunnel listener: \(msg)"
+        case .closed:
+            return "The SSH tunnel closed."
+        }
+    }
+}
+
+/// Serializes outbound SSH packet framing, AES-256-GCM encryption, and 64-bit nonce increment
+/// so concurrent channel data and window-adjust sends can never race or reorder on the wire.
+private actor SSHOutboundWriter {
+    private var connection: NWConnection?
+    private var isEncrypted = false
+    private var key: SymmetricKey?
+    private var iv = [UInt8](repeating: 0, count: 12)
+
+    func attach(_ connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func detach() {
+        self.connection = nil
+    }
+
+    func enableEncryption(key: SymmetricKey, iv: [UInt8]) {
+        self.key = key
+        self.iv = iv
+        self.isEncrypted = true
+    }
+
+    func sendRaw(_ data: Data) async throws {
+        guard let conn = connection else { throw SSHTunnelError.closed }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            conn.send(content: data, completion: .contentProcessed { err in
+                if let err { cont.resume(throwing: SSHTunnelError.connectionFailed(err.localizedDescription)) }
+                else { cont.resume() }
+            })
+        }
+    }
+
+    func sendPacket(_ payload: Data) async throws {
+        if !isEncrypted {
+            let blockSize = 8
+            let unpadded = 4 + 1 + payload.count
+            var padLen = blockSize - (unpadded % blockSize)
+            if padLen < 4 { padLen += blockSize }
+            var padding = [UInt8](repeating: 0, count: padLen)
+            _ = SecRandomCopyBytes(kSecRandomDefault, padLen, &padding)
+
+            let packetLen = UInt32(1 + payload.count + padLen)
+            var frame = Data(capacity: 4 + Int(packetLen))
+            frame.appendBigEndian(packetLen)
+            frame.append(UInt8(padLen))
+            frame.append(payload)
+            frame.append(contentsOf: padding)
+            try await sendRaw(frame)
+        } else {
+            guard let key else { throw SSHTunnelError.closed }
+            let blockSize = 16
+            let unpadded = 1 + payload.count
+            var padLen = blockSize - (unpadded % blockSize)
+            if padLen < 4 { padLen += blockSize }
+            var padding = [UInt8](repeating: 0, count: padLen)
+            _ = SecRandomCopyBytes(kSecRandomDefault, padLen, &padding)
+
+            let packetLen = UInt32(1 + payload.count + padLen)
+            var aad = Data(capacity: 4)
+            aad.appendBigEndian(packetLen)
+
+            var plain = Data(capacity: Int(packetLen))
+            plain.append(UInt8(padLen))
+            plain.append(payload)
+            plain.append(contentsOf: padding)
+
+            let nonce = try AES.GCM.Nonce(data: iv)
+            incrementNonce()
+            let sealed = try AES.GCM.seal(plain, using: key, nonce: nonce, authenticating: aad)
+
+            var wire = Data(capacity: 4 + sealed.ciphertext.count + 16)
+            wire.append(aad)
+            wire.append(sealed.ciphertext)
+            wire.append(sealed.tag)
+            try await sendRaw(wire)
+        }
+    }
+
+    private func incrementNonce() {
+        for i in stride(from: 11, through: 4, by: -1) {
+            let (next, overflow) = iv[i].addingReportingOverflow(1)
+            iv[i] = next
+            if !overflow { break }
+        }
+    }
+}
+
+/// Pure-Swift SSH-2 (`curve25519-sha256` + `aes256-gcm@openssh.com` + `ssh-ed25519`)
+/// `direct-tcpip` port forwarder that exposes an ephemeral `127.0.0.1:<port>` loopback
+/// endpoint for `RFBClientSession`.
+public final class SSHTunnelForwarder: @unchecked Sendable {
+    private let config: SSHTunnelConfiguration
+    private let sshPassword: String?
+    private let privateKey: Curve25519.Signing.PrivateKey
+
+    private let ioQueue = DispatchQueue(label: "com.mesutcy.remotedesktop.ssh.io", qos: .userInteractive)
+    private let outbound = SSHOutboundWriter()
+    private var sshConnection: NWConnection?
+    private var localListener: NWListener?
+    private var localClientConnection: NWConnection?
+    private var receiveBuffer = Data()
+    private var receiveCursor = 0
+
+    // Inbound cipher state (AES-256-GCM after NEWKEYS; single reader task only)
+    private var isInboundEncrypted = false
+    private var s2cKey: SymmetricKey?
+    private var s2cIV = [UInt8](repeating: 0, count: 12)
+    private var sessionID = Data()
+
+    private var remoteChannelID: UInt32 = 0
+    private var remoteMaxPacket: Int = 28_000
+    private var pumpTask: Task<Void, Never>?
+    private var isStopped = false
+
+    public private(set) var localPort: UInt16 = 0
+    public private(set) var hostKeyFingerprint: String?
+
+    public init(
+        config: SSHTunnelConfiguration,
+        sshPassword: String? = nil,
+        privateKey: Curve25519.Signing.PrivateKey = SSHTunnelKeyStore.loadOrCreatePrivateKey()
+    ) {
+        self.config = config
+        self.sshPassword = sshPassword
+        self.privateKey = privateKey
+    }
+
+    deinit {
+        stop()
+    }
+
+    /// Connects SSH, authenticates, opens `direct-tcpip` to the remote RFB port,
+    /// and returns the local loopback port for `RFBClientSession` to connect to.
+    public func start() async throws -> UInt16 {
+        let host = config.sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, let nwPort = NWEndpoint.Port(rawValue: config.sshPort) else {
+            throw SSHTunnelError.invalidEndpoint("\(config.sshHost):\(config.sshPort)")
+        }
+
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 15
+        let params = NWParameters(tls: nil, tcp: tcp)
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+        self.sshConnection = conn
+        await outbound.attach(conn)
+
+        try await connectNW(conn, timeoutSeconds: 12)
+        try await performSSHHandshakeAndAuth(host: host, port: config.sshPort)
+        try await openDirectTCPIPChannel()
+        let port = try await startLoopbackListener()
+        self.localPort = port
+        return port
+    }
+
+    public func stop() {
+        ioQueue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.isStopped = true
+            self.pumpTask?.cancel()
+            self.pumpTask = nil
+            self.localClientConnection?.cancel()
+            self.localClientConnection = nil
+            self.localListener?.cancel()
+            self.localListener = nil
+            self.sshConnection?.cancel()
+            self.sshConnection = nil
+            Task { await self.outbound.detach() }
+        }
+    }
+
+    // MARK: - SSH-2 Handshake & Authentication
+
+    private func performSSHHandshakeAndAuth(host: String, port: UInt16) async throws {
+        // 1. Version exchange
+        let clientVersion = "SSH-2.0-VampControl_1.0"
+        try await outbound.sendRaw(Data("\(clientVersion)\r\n".utf8))
+        let serverVersion = try await readServerVersionBanner()
+        guard serverVersion.hasPrefix("SSH-2.0-") else {
+            throw SSHTunnelError.handshakeFailed("server banner \(serverVersion)")
+        }
+
+        // 2. KEXINIT
+        let clientKexInit = buildKexInitPayload()
+        try await outbound.sendPacket(clientKexInit)
+
+        let serverKexInit = try await readPacket()
+        guard serverKexInit.first == 20 else {
+            throw SSHTunnelError.handshakeFailed("expected KEXINIT")
+        }
+        try validateServerKexInit(serverKexInit)
+
+        // 3. Curve25519 ECDH Key Exchange (RFC 8731)
+        let ephemeralPriv = Curve25519.KeyAgreement.PrivateKey()
+        let clientPubRaw = ephemeralPriv.publicKey.rawRepresentation
+        var kexInitMsg = Data([30]) // SSH_MSG_KEX_ECDH_INIT
+        kexInitMsg.appendSSHString(clientPubRaw)
+        try await outbound.sendPacket(kexInitMsg)
+
+        let kexReply = try await readPacket()
+        guard kexReply.first == 31 else {
+            throw SSHTunnelError.handshakeFailed("expected KEX_ECDH_REPLY")
+        }
+
+        var reader = SSHBinaryReader(data: kexReply, offset: 1)
+        guard let hostKeyBlob = reader.readStringData(),
+              let serverPubRaw = reader.readStringData(),
+              let signatureBlob = reader.readStringData() else {
+            throw SSHTunnelError.handshakeFailed("malformed KEX_ECDH_REPLY")
+        }
+
+        let serverEphemeralPub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: serverPubRaw)
+        let sharedSecret = try ephemeralPriv.sharedSecretFromKeyAgreement(with: serverEphemeralPub)
+        let sharedRaw = sharedSecret.withUnsafeBytes { Data($0) }
+        guard sharedRaw.contains(where: { $0 != 0 }) else {
+            throw SSHTunnelError.handshakeFailed("invalid all-zero ECDH shared secret")
+        }
+
+        // Exchange hash H = SHA256(V_C || V_S || I_C || I_S || K_S || Q_C || Q_S || K)
+        var hashInput = Data()
+        hashInput.appendSSHString(clientVersion)
+        hashInput.appendSSHString(serverVersion)
+        hashInput.appendSSHString(clientKexInit)
+        hashInput.appendSSHString(serverKexInit)
+        hashInput.appendSSHString(hostKeyBlob)
+        hashInput.appendSSHString(clientPubRaw)
+        hashInput.appendSSHString(serverPubRaw)
+        hashInput.appendSSHMPInt(sharedRaw)
+        let exchangeHash = Data(SHA256.hash(data: hashInput))
+        self.sessionID = exchangeHash
+
+        // Verify server's Ed25519 signature over H BEFORE checking/saving any TOFU host key pin!
+        try verifyHostSignatureIfEd25519(hostKeyBlob: hostKeyBlob, signatureBlob: signatureBlob, exchangeHash: exchangeHash)
+
+        // Now check / TOFU-pin the cryptographically proven server host key fingerprint.
+        let fingerprint = SSHTunnelKeyStore.sha256Fingerprint(ofKeyBlob: hostKeyBlob)
+        self.hostKeyFingerprint = fingerprint
+        if let pinned = SSHTunnelKeyStore.pinnedFingerprint(host: host, port: port) {
+            if pinned != fingerprint {
+                throw SSHTunnelError.hostKeyMismatch(expected: pinned, actual: fingerprint)
+            }
+        } else {
+            SSHTunnelKeyStore.savePinnedFingerprint(fingerprint, host: host, port: port)
+        }
+
+        // Derive AES-256-GCM keys & 12-byte IVs (RFC 4253 §7.2 + RFC 5647)
+        var kEncoded = Data()
+        kEncoded.appendSSHMPInt(sharedRaw)
+
+        let ivC2S = deriveKey(kEncoded: kEncoded, h: exchangeHash, letter: "A", length: 12)
+        let ivS2C = deriveKey(kEncoded: kEncoded, h: exchangeHash, letter: "B", length: 12)
+        let keyC2S = deriveKey(kEncoded: kEncoded, h: exchangeHash, letter: "C", length: 32)
+        let keyS2C = deriveKey(kEncoded: kEncoded, h: exchangeHash, letter: "D", length: 32)
+
+        // 4. NEWKEYS
+        try await outbound.sendPacket(Data([21])) // SSH_MSG_NEWKEYS
+        let serverNewKeys = try await readPacket()
+        guard serverNewKeys.first == 21 else {
+            throw SSHTunnelError.handshakeFailed("expected NEWKEYS")
+        }
+
+        await outbound.enableEncryption(key: SymmetricKey(data: keyC2S), iv: Array(ivC2S))
+        self.s2cIV = Array(ivS2C)
+        self.s2cKey = SymmetricKey(data: keyS2C)
+        self.isInboundEncrypted = true
+
+        // 5. Request ssh-userauth service
+        var svcReq = Data([5]) // SSH_MSG_SERVICE_REQUEST
+        svcReq.appendSSHString("ssh-userauth")
+        try await outbound.sendPacket(svcReq)
+
+        let svcResp = try await readNextNonIgnorePacket()
+        guard svcResp.first == 6 else { // SSH_MSG_SERVICE_ACCEPT
+            throw SSHTunnelError.handshakeFailed("ssh-userauth service rejected")
+        }
+
+        // 6. User authentication (Ed25519 publickey or password)
+        let user = config.sshUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty else { throw SSHTunnelError.authenticationFailed }
+
+        if config.usePublicKeyAuth {
+            let pubBlob = SSHTunnelKeyStore.publicKeyBlob(for: privateKey.publicKey)
+            var toSign = Data()
+            toSign.appendSSHString(sessionID)
+            toSign.append(50) // SSH_MSG_USERAUTH_REQUEST
+            toSign.appendSSHString(user)
+            toSign.appendSSHString("ssh-connection")
+            toSign.appendSSHString("publickey")
+            toSign.append(1) // has signature
+            toSign.appendSSHString("ssh-ed25519")
+            toSign.appendSSHString(pubBlob)
+
+            let rawSig = try privateKey.signature(for: toSign)
+            var sigBlob = Data()
+            sigBlob.appendSSHString("ssh-ed25519")
+            sigBlob.appendSSHString(rawSig)
+
+            var authReq = Data([50])
+            authReq.appendSSHString(user)
+            authReq.appendSSHString("ssh-connection")
+            authReq.appendSSHString("publickey")
+            authReq.append(1)
+            authReq.appendSSHString("ssh-ed25519")
+            authReq.appendSSHString(pubBlob)
+            authReq.appendSSHString(sigBlob)
+            try await outbound.sendPacket(authReq)
+        } else {
+            guard let pw = sshPassword, !pw.isEmpty else {
+                throw SSHTunnelError.authenticationFailed
+            }
+            var authReq = Data([50])
+            authReq.appendSSHString(user)
+            authReq.appendSSHString("ssh-connection")
+            authReq.appendSSHString("password")
+            authReq.append(0) // FALSE
+            authReq.appendSSHString(pw)
+            try await outbound.sendPacket(authReq)
+        }
+
+        while true {
+            let resp = try await readNextNonIgnorePacket()
+            guard let msgType = resp.first else { throw SSHTunnelError.closed }
+            if msgType == 52 { // SSH_MSG_USERAUTH_SUCCESS
+                break
+            } else if msgType == 53 { // SSH_MSG_USERAUTH_BANNER
+                continue
+            } else {
+                throw SSHTunnelError.authenticationFailed
+            }
+        }
+    }
+
+    private func validateServerKexInit(_ serverKexInit: Data) throws {
+        // 1 byte msg type + 16 byte cookie, followed by 10 name-lists.
+        guard serverKexInit.count > 17 else {
+            throw SSHTunnelError.handshakeFailed("truncated server KEXINIT")
+        }
+        var r = SSHBinaryReader(data: serverKexInit, offset: 17)
+        guard let kexList = r.readUTF8String()?.split(separator: ",").map(String.init),
+              let hostKeyList = r.readUTF8String()?.split(separator: ",").map(String.init),
+              let encC2S = r.readUTF8String()?.split(separator: ",").map(String.init),
+              let encS2C = r.readUTF8String()?.split(separator: ",").map(String.init) else {
+            throw SSHTunnelError.handshakeFailed("malformed server KEXINIT name-lists")
+        }
+        guard kexList.contains("curve25519-sha256") || kexList.contains("curve25519-sha256@libssh.org") else {
+            throw SSHTunnelError.handshakeFailed("server does not support curve25519-sha256 key exchange")
+        }
+        guard hostKeyList.contains("ssh-ed25519") else {
+            throw SSHTunnelError.handshakeFailed("server does not support ssh-ed25519 host keys")
+        }
+        guard encC2S.contains("aes256-gcm@openssh.com") && encS2C.contains("aes256-gcm@openssh.com") else {
+            throw SSHTunnelError.handshakeFailed("server does not support aes256-gcm@openssh.com")
+        }
+    }
+
+    private func openDirectTCPIPChannel() async throws {
+        var openMsg = Data([90]) // SSH_MSG_CHANNEL_OPEN
+        openMsg.appendSSHString("direct-tcpip")
+        openMsg.appendBigEndian(UInt32(0))            // sender channel = 0
+        openMsg.appendBigEndian(UInt32(2 * 1024 * 1024)) // initial window = 2 MiB
+        openMsg.appendBigEndian(UInt32(32_768))       // max packet = 32 KiB
+        openMsg.appendSSHString(config.remoteTargetHost)
+        openMsg.appendBigEndian(UInt32(config.remoteTargetPort))
+        openMsg.appendSSHString("127.0.0.1")          // originator IP
+        openMsg.appendBigEndian(UInt32(0))            // originator port
+        try await outbound.sendPacket(openMsg)
+
+        while true {
+            let resp = try await readNextNonIgnorePacket()
+            guard let msgType = resp.first else { throw SSHTunnelError.closed }
+            if msgType == 91 { // SSH_MSG_CHANNEL_OPEN_CONFIRMATION
+                var r = SSHBinaryReader(data: resp, offset: 1)
+                _ = r.readUInt32() // recipient channel
+                guard let senderChan = r.readUInt32(),
+                      let _ = r.readUInt32(), // initial window
+                      let maxPkt = r.readUInt32() else {
+                    throw SSHTunnelError.channelOpenFailed("invalid confirmation")
+                }
+                self.remoteChannelID = senderChan
+                self.remoteMaxPacket = max(1024, min(Int(maxPkt), 28_000))
+                return
+            } else if msgType == 92 { // SSH_MSG_CHANNEL_OPEN_FAILURE
+                var r = SSHBinaryReader(data: resp, offset: 1)
+                _ = r.readUInt32()
+                _ = r.readUInt32()
+                let desc = r.readUTF8String() ?? "port forward denied"
+                throw SSHTunnelError.channelOpenFailed(desc)
+            } else if msgType == 80 { // SSH_MSG_GLOBAL_REQUEST (e.g. hostkeys-00@openssh.com)
+                continue
+            }
+        }
+    }
+
+    // MARK: - Ephemeral Loopback Bridge
+
+    private func startLoopbackListener() async throws -> UInt16 {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcp)
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: params)
+        self.localListener = listener
+
+        let port: UInt16 = try await withCheckedThrowingContinuation { cont in
+            final class ReadyGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                private let cont: CheckedContinuation<UInt16, Error>
+                init(_ cont: CheckedContinuation<UInt16, Error>) { self.cont = cont }
+                func finish(_ res: Result<UInt16, Error>) {
+                    lock.lock(); defer { lock.unlock() }
+                    guard !done else { return }
+                    done = true
+                    cont.resume(with: res)
+                }
+            }
+            let gate = ReadyGate(cont)
+
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if let p = listener.port?.rawValue, p > 0 {
+                        gate.finish(.success(p))
+                    } else {
+                        gate.finish(.failure(SSHTunnelError.listenerFailed("no ephemeral port assigned")))
+                    }
+                case .failed(let err):
+                    gate.finish(.failure(SSHTunnelError.listenerFailed(err.localizedDescription)))
+                case .cancelled:
+                    gate.finish(.failure(SSHTunnelError.closed))
+                default:
+                    break
+                }
+            }
+
+            listener.newConnectionHandler = { [weak self] clientConn in
+                guard let self else { clientConn.cancel(); return }
+                // Accept only a single RFB client connection per tunnel.
+                if self.localClientConnection != nil {
+                    clientConn.cancel()
+                    return
+                }
+                self.localClientConnection = clientConn
+                clientConn.start(queue: self.ioQueue)
+                self.startBidirectionalPump(clientConn: clientConn)
+            }
+
+            listener.start(queue: ioQueue)
+        }
+        return port
+    }
+
+    private func startBidirectionalPump(clientConn: NWConnection) {
+        pumpTask = Task { [weak self] in
+            guard let self else { return }
+            await withTaskGroup(of: Void.self) { group in
+                // Local RFB -> SSH channel
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    while !Task.isCancelled {
+                        do {
+                            let chunk = try await self.receiveNWChunk(from: clientConn)
+                            guard !chunk.isEmpty else { break }
+                            var offset = 0
+                            while offset < chunk.count {
+                                let end = min(offset + self.remoteMaxPacket, chunk.count)
+                                let slice = Data(chunk[offset..<end])
+                                var msg = Data([94]) // SSH_MSG_CHANNEL_DATA
+                                msg.appendBigEndian(self.remoteChannelID)
+                                msg.appendSSHString(slice)
+                                try await self.outbound.sendPacket(msg)
+                                offset = end
+                            }
+                        } catch {
+                            break
+                        }
+                    }
+                    self.stop()
+                }
+
+                // SSH channel -> Local RFB
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    var bytesSinceWindowAdjust: UInt32 = 0
+                    while !Task.isCancelled {
+                        do {
+                            let packet = try await self.readNextNonIgnorePacket()
+                            guard let msgType = packet.first else { break }
+                            switch msgType {
+                            case 94: // SSH_MSG_CHANNEL_DATA
+                                var r = SSHBinaryReader(data: packet, offset: 1)
+                                _ = r.readUInt32() // recipient channel
+                                if let payload = r.readStringData(), !payload.isEmpty {
+                                    try await self.sendNW(payload, on: clientConn)
+                                    bytesSinceWindowAdjust &+= UInt32(payload.count)
+                                    if bytesSinceWindowAdjust >= 512 * 1024 {
+                                        var adj = Data([93]) // SSH_MSG_CHANNEL_WINDOW_ADJUST
+                                        adj.appendBigEndian(self.remoteChannelID)
+                                        adj.appendBigEndian(bytesSinceWindowAdjust)
+                                        try await self.outbound.sendPacket(adj)
+                                        bytesSinceWindowAdjust = 0
+                                    }
+                                }
+                            case 96, 97: // CHANNEL_EOF / CHANNEL_CLOSE
+                                self.stop()
+                                return
+                            default:
+                                break
+                            }
+                        } catch {
+                            break
+                        }
+                    }
+                    self.stop()
+                }
+            }
+        }
+    }
+
+    // MARK: - SSH Packet Framing & Crypto
+
+    private func buildKexInitPayload() -> Data {
+        var payload = Data([20]) // SSH_MSG_KEXINIT
+        var cookie = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, 16, &cookie)
+        payload.append(contentsOf: cookie)
+        payload.appendSSHString("curve25519-sha256,curve25519-sha256@libssh.org") // kex
+        payload.appendSSHString("ssh-ed25519")                                   // host key
+        payload.appendSSHString("aes256-gcm@openssh.com")                        // cipher c2s
+        payload.appendSSHString("aes256-gcm@openssh.com")                        // cipher s2c
+        payload.appendSSHString("none")                                          // mac c2s (AEAD)
+        payload.appendSSHString("none")                                          // mac s2c (AEAD)
+        payload.appendSSHString("none")                                          // compression c2s
+        payload.appendSSHString("none")                                          // compression s2c
+        payload.appendSSHString("")                                              // lang c2s
+        payload.appendSSHString("")                                              // lang s2c
+        payload.append(0)                                                        // first_kex_packet_follows
+        payload.appendBigEndian(UInt32(0))                                       // reserved
+        return payload
+    }
+
+    private func verifyHostSignatureIfEd25519(hostKeyBlob: Data, signatureBlob: Data, exchangeHash: Data) throws {
+        var kr = SSHBinaryReader(data: hostKeyBlob)
+        guard let keyAlgo = kr.readUTF8String(), keyAlgo == "ssh-ed25519",
+              let rawPub = kr.readStringData() else {
+            throw SSHTunnelError.handshakeFailed("unsupported server host key type")
+        }
+        var sr = SSHBinaryReader(data: signatureBlob)
+        guard let sigAlgo = sr.readUTF8String(), sigAlgo == "ssh-ed25519",
+              let rawSig = sr.readStringData() else {
+            throw SSHTunnelError.handshakeFailed("malformed server signature")
+        }
+        let pub = try Curve25519.Signing.PublicKey(rawRepresentation: rawPub)
+        guard pub.isValidSignature(rawSig, for: exchangeHash) else {
+            throw SSHTunnelError.handshakeFailed("invalid SSH server host key signature")
+        }
+    }
+
+    private func deriveKey(kEncoded: Data, h: Data, letter: Character, length: Int) -> Data {
+        var result = Data()
+        var seed = Data()
+        seed.append(kEncoded)
+        seed.append(h)
+        seed.append(UInt8(letter.asciiValue!))
+        seed.append(sessionID)
+        var block = Data(SHA256.hash(data: seed))
+        result.append(block)
+        while result.count < length {
+            var nextSeed = Data()
+            nextSeed.append(kEncoded)
+            nextSeed.append(h)
+            nextSeed.append(result)
+            block = Data(SHA256.hash(data: nextSeed))
+            result.append(block)
+        }
+        return Data(result.prefix(length))
+    }
+
+    private func incrementGCMNonce(_ iv: inout [UInt8]) {
+        // RFC 5647: bytes 4..11 are a 64-bit big-endian invocation counter.
+        for i in stride(from: 11, through: 4, by: -1) {
+            let (next, overflow) = iv[i].addingReportingOverflow(1)
+            iv[i] = next
+            if !overflow { break }
+        }
+    }
+
+    private func readPacket() async throws -> Data {
+        let lenBytes = try await readExact(4)
+        let packetLen = Int(lenBytes.readUInt32BE(at: 0))
+        guard packetLen >= 2 && packetLen <= 350_000 else {
+            throw SSHTunnelError.handshakeFailed("invalid SSH packet length \(packetLen)")
+        }
+
+        if !isInboundEncrypted {
+            let body = try await readExact(packetLen)
+            let padLen = Int(body[0])
+            let payloadLen = packetLen - 1 - padLen
+            guard payloadLen >= 0 else { throw SSHTunnelError.handshakeFailed("invalid SSH padding") }
+            return Data(body[1..<(1 + payloadLen)])
+        } else {
+            guard let key = s2cKey else { throw SSHTunnelError.closed }
+            let cipherAndTag = try await readExact(packetLen + 16)
+            let ciphertext = cipherAndTag.prefix(packetLen)
+            let tag = cipherAndTag.suffix(16)
+            let nonce = try AES.GCM.Nonce(data: s2cIV)
+            incrementGCMNonce(&s2cIV)
+            let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+            let plain = try AES.GCM.open(box, using: key, authenticating: lenBytes)
+            let padLen = Int(plain[0])
+            let payloadLen = plain.count - 1 - padLen
+            guard payloadLen >= 0 else { throw SSHTunnelError.handshakeFailed("invalid encrypted SSH padding") }
+            return Data(plain[1..<(1 + payloadLen)])
+        }
+    }
+
+    private func readNextNonIgnorePacket() async throws -> Data {
+        while true {
+            let pkt = try await readPacket()
+            guard let t = pkt.first else { throw SSHTunnelError.closed }
+            if t == 2 || t == 4 { // SSH_MSG_IGNORE / SSH_MSG_DEBUG
+                continue
+            }
+            if t == 1 { // SSH_MSG_DISCONNECT
+                throw SSHTunnelError.closed
+            }
+            return pkt
+        }
+    }
+
+    private func readServerVersionBanner() async throws -> String {
+        for _ in 0..<20 {
+            var line = Data()
+            while line.count < 255 {
+                let b = try await readExact(1)[0]
+                if b == 0x0A { break }
+                if b != 0x0D { line.append(b) }
+            }
+            if let str = String(data: line, encoding: .utf8), str.hasPrefix("SSH-") {
+                return str
+            }
+        }
+        throw SSHTunnelError.handshakeFailed("missing SSH server banner")
+    }
+
+    // MARK: - Network.framework Helpers
+
+    private func connectNW(_ conn: NWConnection, timeoutSeconds: Double) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            final class Gate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                private let cont: CheckedContinuation<Void, Error>
+                init(_ cont: CheckedContinuation<Void, Error>) { self.cont = cont }
+                func finish(_ r: Result<Void, Error>) {
+                    lock.lock(); defer { lock.unlock() }
+                    guard !done else { return }
+                    done = true
+                    cont.resume(with: r)
+                }
+            }
+            let gate = Gate(cont)
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready: gate.finish(.success(()))
+                case .failed(let e): gate.finish(.failure(SSHTunnelError.connectionFailed(e.localizedDescription)))
+                case .cancelled: gate.finish(.failure(SSHTunnelError.closed))
+                default: break
+                }
+            }
+            conn.start(queue: ioQueue)
+            ioQueue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                gate.finish(.failure(SSHTunnelError.connectionFailed("connection timed out")))
+            }
+        }
+        conn.stateUpdateHandler = nil
+    }
+
+    private func sendRaw(_ data: Data) async throws {
+        guard let conn = sshConnection else { throw SSHTunnelError.closed }
+        try await sendNW(data, on: conn)
+    }
+
+    private func sendNW(_ data: Data, on conn: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            conn.send(content: data, completion: .contentProcessed { err in
+                if let err { cont.resume(throwing: SSHTunnelError.connectionFailed(err.localizedDescription)) }
+                else { cont.resume() }
+            })
+        }
+    }
+
+    private func readExact(_ count: Int) async throws -> Data {
+        guard let conn = sshConnection else { throw SSHTunnelError.closed }
+        while receiveBuffer.count - receiveCursor < count {
+            if receiveCursor > 65_536 {
+                receiveBuffer = Data(receiveBuffer[receiveCursor...])
+                receiveCursor = 0
+            }
+            let chunk = try await receiveNWChunk(from: conn)
+            guard !chunk.isEmpty else { throw SSHTunnelError.closed }
+            receiveBuffer.append(chunk)
+        }
+        let slice = Data(receiveBuffer[receiveCursor..<(receiveCursor + count)])
+        receiveCursor += count
+        if receiveCursor == receiveBuffer.count {
+            receiveBuffer.removeAll(keepingCapacity: true)
+            receiveCursor = 0
+        }
+        return slice
+    }
+
+    private func receiveNWChunk(from conn: NWConnection) async throws -> Data {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                if let error { cont.resume(throwing: SSHTunnelError.connectionFailed(error.localizedDescription)) }
+                else if let data, !data.isEmpty { cont.resume(returning: data) }
+                else if isComplete { cont.resume(throwing: SSHTunnelError.closed) }
+                else { cont.resume(throwing: SSHTunnelError.closed) }
+            }
+        }
+    }
+}

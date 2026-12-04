@@ -22,6 +22,8 @@ struct AppStreamBrowserView: View {
     let environment: ClientAppEnvironment
     @ObservedObject var vm: AppStreamViewModel
     let chrome: AppStreamChrome
+    @ObservedObject var pictureInPicture: RemotePictureInPictureController
+    let appLockEnabled: Bool
     @ObservedObject private var sessionCoordinator: ClientSessionCoordinator
     /// Disconnect / leave this Mac.
     var onClose: () -> Void
@@ -30,6 +32,7 @@ struct AppStreamBrowserView: View {
     @StateObject private var cursorModel = LocalCursorModel()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(PictureInPicturePreferences.autoStartKey) private var autoStartPiP = true
     @AppStorage("vampstream.favoriteApps") private var favoriteStorage = "[]"
     @AppStorage("vampstream.recentApps") private var recentStorage = "[]"
     @AppStorage("vampstream.qualityMode") private var qualityMode = "quality"
@@ -56,11 +59,17 @@ struct AppStreamBrowserView: View {
     @StateObject private var bluetoothInput = BluetoothInputController()
     @State private var showsBluetoothStatus = false
 
-    init(environment: ClientAppEnvironment, vm: AppStreamViewModel, chrome: AppStreamChrome = .stream,
+    init(environment: ClientAppEnvironment,
+         vm: AppStreamViewModel,
+         chrome: AppStreamChrome = .stream,
+         pictureInPicture: RemotePictureInPictureController,
+         appLockEnabled: Bool = false,
          onClose: @escaping () -> Void) {
         self.environment = environment
         self.vm = vm
         self.chrome = chrome
+        self.pictureInPicture = pictureInPicture
+        self.appLockEnabled = appLockEnabled
         self.onClose = onClose
         self.sessionCoordinator = environment.sessionCoordinator
         _rendererVM = StateObject(
@@ -107,6 +116,9 @@ struct AppStreamBrowserView: View {
             rendererVM.onNeedsKeyframe = { [weak sc = environment.sessionCoordinator] in
                 sc?.requestKeyframeRefresh(reason: "app stream decode")
             }
+            pictureInPicture.onPauseStateChanged = { [weak rendererVM = rendererVM] paused in
+                rendererVM?.isPresentationPaused = paused
+            }
             vm.start()
             // Observe a paired Bluetooth mouse/keyboard for the whole session, the same way
             // Vamp Control does. The sink is the stream input controller, so button and scroll
@@ -135,11 +147,23 @@ struct AppStreamBrowserView: View {
                 }
                 if !didShowGestureHelp { showsHelp = true; didShowGestureHelp = true }
             default:
-                // Leaving the stream surface must release any drag-lock and stop decoding;
+                // Leaving the stream surface must release any drag-lock, stop PiP, and stop decoding;
                 // the browser can remain mounted while the app target changes.
+                pictureInPicture.stop()
                 input.stop()
                 rendererVM.stopReceiving()
             }
+            syncPiPEligibility()
+        }
+        .onChangeCompat(of: rendererVM.hasDecodedFrame) { _ in
+            pictureInPicture.notifyPlaybackStateChanged()
+            syncPiPEligibility()
+        }
+        .onChangeCompat(of: rendererVM.frameSize) { _ in
+            pictureInPicture.notifyPlaybackStateChanged()
+        }
+        .onChangeCompat(of: autoStartPiP) { _ in
+            syncPiPEligibility()
         }
         .onChangeCompat(of: vm.geometryRevision) { _ in
             input.isEnabled = false
@@ -153,14 +177,23 @@ struct AppStreamBrowserView: View {
             input.isEnabled = false
             if phase == .active, !hostIsLocked {
                 vm.resumeAfterHostUnlock()
-                if case .streaming = vm.status { rendererVM.startReceiving() }
+                if case .streaming = vm.status, !rendererVM.isReceiving {
+                    rendererVM.startReceiving()
+                }
             } else {
                 vm.suspendInteraction()
-                rendererVM.stopReceiving()
+                // Keep decoding while Picture in Picture owns the live app-window stream.
+                let keepStreamingForPiP = pictureInPicture.isActive
+                    || pictureInPicture.isStarting
+                    || pictureInPicture.canAutoStartNow
+                if !keepStreamingForPiP {
+                    rendererVM.stopReceiving()
+                }
             }
         }
         .onChangeCompat(of: sessionCoordinator.hostLockState) { state in
             if state == .lockedOrLoginWindow {
+                pictureInPicture.stop()
                 rendererVM.stopReceiving()
                 input.stop()
                 vm.pauseForHostLock()
@@ -168,6 +201,7 @@ struct AppStreamBrowserView: View {
                 vm.resumeAfterHostUnlock()
                 if case .streaming = vm.status { rendererVM.startReceiving() }
             }
+            syncPiPEligibility()
         }
         .sheet(isPresented: $showsHelp) { AppStreamGestureHelpView(isViewOnly: isViewOnly) }
         .sheet(isPresented: $showsBluetoothStatus) {
@@ -190,6 +224,8 @@ struct AppStreamBrowserView: View {
         }
         .onChangeCompat(of: qualityMode) { _ in applyQuality() }
         .onDisappear {
+            pictureInPicture.stop()
+            rendererVM.isPresentationPaused = false
             rendererVM.stopReceiving()
             input.stop()
             vm.stop()
@@ -198,6 +234,17 @@ struct AppStreamBrowserView: View {
             // view no longer owns, and so re-entering does not double-subscribe.
             bluetoothInput.stopObserving()
         }
+    }
+
+    private func syncPiPEligibility() {
+        let isStreaming: Bool
+        if case .streaming = vm.status { isStreaming = true } else { isStreaming = false }
+        pictureInPicture.updateAutoStartEligibility(
+            userPreferenceEnabled: autoStartPiP && isStreaming,
+            appLockEnabled: appLockEnabled,
+            hostLocked: hostIsLocked,
+            hasDecodedFrame: rendererVM.hasDecodedFrame && isStreaming
+        )
     }
 
     private var videoStalled: Bool {
@@ -211,7 +258,7 @@ struct AppStreamBrowserView: View {
     private var canInteract: Bool { !isViewOnly && isVideoReady }
 
     private var isVideoReady: Bool {
-        scenePhase == .active && !hostIsLocked && !vm.isResizing && !vm.isGeometryChanging && !videoStalled
+        scenePhase == .active && !hostIsLocked && !pictureInPicture.isActive && !vm.isResizing && !vm.isGeometryChanging && !videoStalled
             && rendererVM.hasDecodedFrame && rendererVM.isReceiving
     }
 
@@ -469,7 +516,8 @@ struct AppStreamBrowserView: View {
                     VideoFrameRendererView(
                         pixelBuffer: rendererVM.latestPixelBuffer,
                         displayMode: .fitDisplay,
-                        renderer: rendererVM
+                        renderer: rendererVM,
+                        pictureInPicture: pictureInPicture
                     )
                     .scaleEffect(viewportZoom, anchor: .center)
                     .offset(viewportOffset)
@@ -538,6 +586,7 @@ struct AppStreamBrowserView: View {
                         }
                     )
                     .frame(width: picture.width, height: picture.height)
+                    .allowsHitTesting(!pictureInPicture.isActive)
                     .overlay {
                         // Cursorless capture: the host omits the macOS cursor, so the
                         // pointer is drawn here at the exact points the input pipeline
@@ -545,7 +594,7 @@ struct AppStreamBrowserView: View {
                         // viewport's zoom/pan so it stays glued to the content when the
                         // picture is magnified. It sits inside the picture's frame, before
                         // the anchoring below, so a cover-crop cannot offset it.
-                        if usesLocalCursor {
+                        if usesLocalCursor && !pictureInPicture.isActive {
                             LocalCursorOverlay(cursor: cursorModel, contentZoom: viewportZoom,
                                                pointsPerDesktopPoint: input.cursorViewPointsPerDesktopPoint)
                                 .scaleEffect(viewportZoom, anchor: .center)
@@ -648,8 +697,36 @@ struct AppStreamBrowserView: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if viewportZoom > 1.05 || viewportOffset != .zero {
+                if (viewportZoom > 1.05 || viewportOffset != .zero) && !pictureInPicture.isActive {
                     zoomResetChip()
+                }
+            }
+            .overlay {
+                if pictureInPicture.isActive {
+                    ZStack {
+                        Color.black.opacity(0.92)
+                        VStack(spacing: 14) {
+                            Image(systemName: "pip.fill")
+                                .font(.system(size: 32, weight: .light))
+                                .foregroundStyle(.white.opacity(0.75))
+                            Text("Streaming in Picture in Picture")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Button {
+                                AppHaptics.selection()
+                                pictureInPicture.stop()
+                            } label: {
+                                Label("Return to full screen", systemImage: "pip.exit")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 18)
+                                    .frame(minHeight: 42)
+                                    .background(Color.white, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(24)
+                    }
                 }
             }
             .task(id: vm.streamedWindow?.windowID) {
@@ -709,6 +786,16 @@ struct AppStreamBrowserView: View {
                 viewportZoom = 2
                 viewportOffset = .zero
                 adjustsViewport = true
+            }
+            if RemotePictureInPictureController.isSupported {
+                Button(
+                    pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
+                    systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
+                ) {
+                    AppHaptics.selection()
+                    pictureInPicture.toggle()
+                }
+                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
             }
         }
         // "Auto" named a mechanism this preset does not have — it maps to the fixed

@@ -33,6 +33,9 @@ private struct AppLockPrivacyCover: View {
 
 @main
 struct ClientiOSApp: App {
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(ControlAppDelegate.self) private var appDelegate
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var environment = ClientAppEnvironment.makeDefault(clientName: "Vamp Control", requestsDesktop: true)
     @StateObject private var keepaliveService = BackgroundKeepaliveService()
@@ -52,6 +55,11 @@ struct ClientiOSApp: App {
             // fallback (the `if #available(iOS 16.1, *)` else-branch) was statically dead and
             // was removed along with those files. RootTabView is the sole live UI path.
             RootTabView(environment: environment, appLock: appLock)
+            #if os(iOS)
+            .onOpenURL { url in
+                ControlDeepLinkRouter.shared.handleURL(url)
+            }
+            #endif
             .overlay {
                 if launchIsVisible && !appLock.isLocked {
                     ControlLaunchView {

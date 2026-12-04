@@ -1189,20 +1189,10 @@ final class HostSessionCoordinator: ObservableObject {
             #endif
 
             // Start capture
-            try await captureEngine.startCapture(
+            try await startCaptureAndWaitForFirstFrame(
                 displayID: displayID,
-                qualityPreset: qualityPreset,
-                allowsHighResolution: captureAllowsHighResolution,
-                dynamicRange: captureDynamicRange
+                qualityPreset: qualityPreset
             )
-            encoderPipeline.forceKeyframe()
-            performanceStateController.setActivePreset(qualityPreset)
-            startAdaptiveStreamingControl(for: qualityPreset)
-
-            // Avoid hanging in "pipeline starting" when capture starts but frames never flow.
-            // This can happen on some macOS setups when ScreenCaptureKit starts successfully
-            // but no frames are produced (for example after display/runtime transitions).
-            try await waitForFirstFrame(timeoutSeconds: startupFirstFrameTimeoutSeconds)
             markActiveStreamDisplay(display)
 
             logger.info("Pipeline started: capture → encode → transport")
@@ -1223,10 +1213,24 @@ final class HostSessionCoordinator: ObservableObject {
 
         } catch {
             logger.error("Pipeline start failed: \(error.localizedDescription)")
-            // Notify the client that the pipeline failed
+            let isPermissionError: Bool
+            if let captureError = error as? CaptureEngineError,
+               case .permissionDenied = captureError {
+                isPermissionError = true
+            } else {
+                isPermissionError = false
+            }
+            // Notify the client that the pipeline failed. A generic failure is
+            // NOT a permission problem: sending permissionBlocked without a
+            // reason made updated clients render "grant Screen Recording" for
+            // a capture pipeline that had nothing to do with TCC.
             if let sessionID = activeSessionID {
                 try? await sendSignalingEvent(
-                    .permissionBlocked(PermissionBlockedMessage(sessionID: sessionID, blockedPermissions: [])),
+                    .permissionBlocked(PermissionBlockedMessage(
+                        sessionID: sessionID,
+                        blockedPermissions: [],
+                        reason: isPermissionError ? nil : .captureFailure
+                    )),
                     sessionID: sessionID,
                     recipient: nil
                 )
@@ -1237,13 +1241,6 @@ final class HostSessionCoordinator: ObservableObject {
                 message: "Pipeline failed: \(error.localizedDescription)"
             ))
 
-            let isPermissionError: Bool
-            if let captureError = error as? CaptureEngineError,
-               case .permissionDenied = captureError {
-                isPermissionError = true
-            } else {
-                isPermissionError = false
-            }
             let userMessage = isPermissionError
                 ? "Screen Recording permission required. Open System Settings → Privacy & Security → Screen Recording, enable this app, then ask the client to reconnect."
                 : "Pipeline failed. Waiting for a new client."
@@ -1253,6 +1250,46 @@ final class HostSessionCoordinator: ObservableObject {
                 userErrorMessage: userMessage
             )
         }
+    }
+
+    /// Starts capture and waits for the first frame to actually flow.
+    ///
+    /// ScreenCaptureKit occasionally attaches the stream, reports start success,
+    /// and then never delivers a single sample buffer (observed after OS updates
+    /// and display/runtime transitions — a fresh stream attempt recovers it).
+    /// Waiting blindly used to burn the client's 10 s patience and fail the whole
+    /// pipeline; now the first zero-frame attempt gets ONE clean stream restart
+    /// before the failure surfaces. A startCapture error (e.g. permission denied)
+    /// is rethrown immediately — restarting cannot fix a denied grant.
+    private func startCaptureAndWaitForFirstFrame(
+        displayID: String,
+        qualityPreset: StreamQualityPreset
+    ) async throws {
+        do {
+            try await captureEngine.startCapture(
+                displayID: displayID,
+                qualityPreset: qualityPreset,
+                allowsHighResolution: captureAllowsHighResolution,
+                dynamicRange: captureDynamicRange
+            )
+            try await waitForFirstFrame(timeoutSeconds: startupFirstFrameTimeoutSeconds)
+            return
+        } catch {
+            // Only a live stream with no frames benefits from a restart.
+            guard captureEngine.captureState == .running else { throw error }
+        }
+
+        logger.warning("Capture started but produced no frames — restarting capture once")
+        connectionDebugger.mark("capture produced no frames — restarting capture once")
+        await captureEngine.stopCapture()
+        try await captureEngine.startCapture(
+            displayID: displayID,
+            qualityPreset: qualityPreset,
+            allowsHighResolution: captureAllowsHighResolution,
+            dynamicRange: captureDynamicRange
+        )
+        encoderPipeline.forceKeyframe()
+        try await waitForFirstFrame(timeoutSeconds: startupFirstFrameTimeoutSeconds)
     }
 
     private func waitForFirstFrame(timeoutSeconds: Double) async throws {

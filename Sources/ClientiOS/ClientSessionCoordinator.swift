@@ -341,6 +341,8 @@ final class ClientSessionCoordinator: ObservableObject {
     // sleeps, locks, or briefly loses network.
     private(set) var lastEndpoint: ResolvedHostEndpoint?
     private(set) var lastQualityPreset: StreamQualityPreset = .balanced
+    /// Preserves the user's preset while a temporary Picture-in-Picture quality step-down is active.
+    private var preOverrideQualityPreset: StreamQualityPreset?
     /// Suppresses automatic resume after a policy-driven disconnect. It remains
     /// available to shared clients that need to require a deliberate fresh
     /// connection after terminating a session.
@@ -1270,6 +1272,9 @@ final class ClientSessionCoordinator: ObservableObject {
         self.connectedSignalingPort = nil
         self.connectedHostFingerprint = nil
         self.activeQualityPreset = .balanced
+        self.preOverrideQualityPreset = nil
+        self.qualityAdjustRetryTask?.cancel()
+        self.qualityAdjustRetryTask = nil
         self.errorMessage = nil
         self.blockedState = nil
         self.sessionMode = .fullControl
@@ -2269,10 +2274,31 @@ final class ClientSessionCoordinator: ObservableObject {
 
     func setPreferredQuality(_ preset: StreamQualityPreset) {
         lastQualityPreset = preset
+        preOverrideQualityPreset = nil
         activeQualityPreset = preset
         consecutivePoorQualitySamples = 0
         consecutiveGoodQualitySamples = 0
         sendQualityAdjust(preset, reason: "user_preference", upgrade: true)
+    }
+
+    /// Temporarily step down (or restore) streaming quality for Picture in Picture
+    /// without overwriting `lastQualityPreset` so reconnects and PiP exit always
+    /// return to the user's preferred preset.
+    func setTemporaryQualityOverride(_ preset: StreamQualityPreset?, reason: String) {
+        guard phase == .receiving else { return }
+        if let preset {
+            if preOverrideQualityPreset == nil {
+                preOverrideQualityPreset = activeQualityPreset
+            }
+            guard activeQualityPreset != preset else { return }
+            activeQualityPreset = preset
+            sendQualityAdjust(preset, reason: reason, upgrade: false)
+        } else if let restore = preOverrideQualityPreset {
+            preOverrideQualityPreset = nil
+            guard activeQualityPreset != restore else { return }
+            activeQualityPreset = restore
+            sendQualityAdjust(restore, reason: reason, upgrade: true)
+        }
     }
 
     private func sendQualityAdjust(_ preset: StreamQualityPreset, reason: String, upgrade: Bool) {

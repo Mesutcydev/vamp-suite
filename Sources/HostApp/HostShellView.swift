@@ -3215,6 +3215,12 @@ private struct TrustPromptBanner: View {
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.primary)
 
+            if prompt.wasRevoked {
+                Label("This device was revoked earlier — approving restores its access.", systemImage: "arrow.uturn.backward.circle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             Text(prompt.fingerprint)
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)

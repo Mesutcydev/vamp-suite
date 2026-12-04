@@ -866,7 +866,7 @@ final class InProcessPipelineHarness {
         try FileManager.default.createDirectory(at: trustDirectory, withIntermediateDirectories: true)
         let store = PersistentTrustedPeerStore(directory: trustDirectory)
         let trustGate = PeerTrustGate(store: store)
-        await trustGate.setApprovalHandler { _, _, _ in true }
+        await trustGate.setApprovalHandler { _, _, _, _ in true }
         let recordingService = await MainActor.run { SessionRecordingService() }
         let modeProvider = await MainActor.run { HostSessionModeController(mode: .fullControl) }
 

@@ -36,6 +36,10 @@ final class ClientAppEnvironment: ObservableObject {
     let settingsSyncService: any ClientSettingsSyncing
     private let performancePolicyService = SessionPerformancePolicyService()
     private var cancellables = Set<AnyCancellable>()
+    /// Reports live Picture-in-Picture state so backgrounding keeps `.receiving` sessions
+    /// alive while PiP is active, starting, or armed to auto-start from inline.
+    var pictureInPictureStateProvider: (() -> (isActive: Bool, isStarting: Bool, canAutoStart: Bool))?
+    private var backgroundDisconnectGraceTask: Task<Void, Never>?
 
     @Published var showsStatsOverlay: Bool {
         didSet { persistSettings() }
@@ -395,20 +399,60 @@ final class ClientAppEnvironment: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self else { return }
-                // Any in-flight session must be torn down cleanly: iOS kills the
-                // sockets seconds after backgrounding, and a session left in a
-                // mid-handshake phase (.connecting/.negotiating/.waitingForMedia)
-                // comes back to the foreground stuck — connect() refuses to run
-                // unless phase is .idle or .error.
-                switch self.sessionCoordinator.phase {
-                case .idle, .error:
-                    return
-                case .connecting, .signalingConnected, .negotiating, .waitingForMedia, .receiving:
-                    Task { await self.sessionCoordinator.disconnect() }
-                }
+                self?.handleDidEnterBackground()
             }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.backgroundDisconnectGraceTask?.cancel()
+                self?.backgroundDisconnectGraceTask = nil
+            }
+            .store(in: &cancellables)
+    }
+
+    private func handleDidEnterBackground() {
+        backgroundDisconnectGraceTask?.cancel()
+        backgroundDisconnectGraceTask = nil
+        let pip = pictureInPictureStateProvider?() ?? (isActive: false, isStarting: false, canAutoStart: false)
+        let action = PictureInPictureBackgroundPolicy.actionOnEnterBackground(
+            phase: sessionCoordinator.phase,
+            isPiPActive: pip.isActive,
+            isPiPStarting: pip.isStarting,
+            canAutoStartPiP: pip.canAutoStart
+        )
+        switch action {
+        case .keepAlive:
+            return
+        case .disconnectImmediately:
+            Task { await self.sessionCoordinator.disconnect() }
+        case .graceWindow:
+            // Auto-PiP's `willStartPictureInPicture` can arrive right after
+            // `didEnterBackgroundNotification`. Hold briefly, then disconnect
+            // cleanly if the system did not start PiP.
+            backgroundDisconnectGraceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard let self, !Task.isCancelled else { return }
+                let latest = self.pictureInPictureStateProvider?() ?? (isActive: false, isStarting: false, canAutoStart: false)
+                guard UIApplication.shared.applicationState == .background,
+                      !latest.isActive, !latest.isStarting else { return }
+                await self.sessionCoordinator.disconnect()
+            }
+        }
+    }
+
+    /// Called when Picture in Picture finishes stopping. If the user closed the floating
+    /// PiP window while the app remained in the background, tear down the session cleanly
+    /// so sockets and usage metering do not linger.
+    func handlePictureInPictureDidStop() {
+        backgroundDisconnectGraceTask?.cancel()
+        backgroundDisconnectGraceTask = nil
+        guard PictureInPictureBackgroundPolicy.shouldDisconnectOnPiPStop(
+            isApplicationInBackground: UIApplication.shared.applicationState == .background,
+            phase: sessionCoordinator.phase
+        ) else { return }
+        Task { await self.sessionCoordinator.disconnect() }
     }
     #endif
 

@@ -111,6 +111,110 @@ private final class AudioDecodeWorker: @unchecked Sendable {
     }
 }
 
+/// Coordinates iOS `AVAudioSession` configuration across remote audio playback,
+/// Picture in Picture, and voice dictation so no consumer tears down or downgrades
+/// another consumer's session.
+@MainActor
+final class SessionAudioPolicy {
+    enum Consumer: Hashable, Sendable {
+        case remoteAudio
+        case pictureInPicture
+        case dictation
+    }
+
+    struct Configuration: Equatable, Sendable {
+        enum Category: Equatable, Sendable {
+            case playback
+            case playAndRecord
+        }
+        enum Mode: Equatable, Sendable {
+            case `default`
+            case moviePlayback
+            case measurement
+        }
+
+        let category: Category
+        let mode: Mode
+        let mixWithOthers: Bool
+        let defaultToSpeaker: Bool
+    }
+
+    static let shared = SessionAudioPolicy()
+
+    private(set) var activeConsumers: Set<Consumer> = []
+
+    /// Pure policy decision so unit tests can verify priority and mixability on macOS.
+    static func configuration(for consumers: Set<Consumer>) -> Configuration? {
+        if consumers.contains(.dictation) {
+            return Configuration(
+                category: .playAndRecord,
+                mode: .measurement,
+                mixWithOthers: true,
+                defaultToSpeaker: true
+            )
+        }
+        if consumers.contains(.pictureInPicture) {
+            // Non-mixable `.playback` + `.moviePlayback` satisfies iOS PiP and
+            // automatic-from-inline eligibility even when remote audio is silent or muted.
+            return Configuration(
+                category: .playback,
+                mode: .moviePlayback,
+                mixWithOthers: false,
+                defaultToSpeaker: false
+            )
+        }
+        if consumers.contains(.remoteAudio) {
+            return Configuration(
+                category: .playback,
+                mode: .default,
+                mixWithOthers: true,
+                defaultToSpeaker: false
+            )
+        }
+        return nil
+    }
+
+    @discardableResult
+    func acquire(_ consumer: Consumer) -> Bool {
+        activeConsumers.insert(consumer)
+        return applyCurrentConfiguration()
+    }
+
+    func release(_ consumer: Consumer) {
+        activeConsumers.remove(consumer)
+        _ = applyCurrentConfiguration()
+    }
+
+    @discardableResult
+    func applyCurrentConfiguration() -> Bool {
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        let session = AVAudioSession.sharedInstance()
+        guard let config = Self.configuration(for: activeConsumers) else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            return true
+        }
+        let category: AVAudioSession.Category = config.category == .playAndRecord ? .playAndRecord : .playback
+        let mode: AVAudioSession.Mode = switch config.mode {
+        case .default: .default
+        case .moviePlayback: .moviePlayback
+        case .measurement: .measurement
+        }
+        var options: AVAudioSession.CategoryOptions = []
+        if config.mixWithOthers { options.insert(.mixWithOthers) }
+        if config.defaultToSpeaker { options.insert(.defaultToSpeaker) }
+        do {
+            try session.setCategory(category, mode: mode, options: options)
+            try session.setActive(true)
+            return true
+        } catch {
+            return false
+        }
+        #else
+        return true
+        #endif
+    }
+}
+
 /// Receives AudioFrameMessage packets from the Mac host, decodes Opus or AAC-LC to Float32 PCM
 /// off the main actor, and plays them via AVAudioEngine + AVAudioPlayerNode.
 @MainActor
@@ -165,9 +269,7 @@ final class ClientAudioRenderer: ObservableObject {
         lastFrameID = 0
         engineRetryCount = 0
         isActive = false
-        #if os(iOS) || os(tvOS) || os(watchOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        #endif
+        SessionAudioPolicy.shared.release(.remoteAudio)
     }
 
     // MARK: - Receive
@@ -279,9 +381,7 @@ final class ClientAudioRenderer: ObservableObject {
 
         do {
             #if os(iOS) || os(tvOS) || os(watchOS)
-            // .mixWithOthers lets remote audio coexist with other playback on the shared session.
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try AVAudioSession.sharedInstance().setActive(true)
+            _ = SessionAudioPolicy.shared.acquire(.remoteAudio)
             #endif
             newEngine.prepare()
             try newEngine.start()

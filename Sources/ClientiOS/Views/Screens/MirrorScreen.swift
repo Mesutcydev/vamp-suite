@@ -26,6 +26,7 @@ struct MirrorFullscreenStreamView: View {
     let environment: ClientAppEnvironment
     @ObservedObject var rendererVM: VideoRendererViewModel
     @ObservedObject var statsVM: SessionStatsViewModel
+    @ObservedObject var pictureInPicture: RemotePictureInPictureController
     let onClose: () -> Void
     /// Opens the app-window browser on the same session. Nil hides the Apps control.
     let onOpenApps: (() -> Void)?
@@ -66,7 +67,8 @@ struct MirrorFullscreenStreamView: View {
         sessionCoordinator.negotiatedCapabilities?.supportsCursorlessCapture == true
     }
     @StateObject private var audioRenderer = ClientAudioRenderer()
-    @StateObject private var pictureInPicture = RemotePictureInPictureController()
+    @State private var audioMutedBeforePiPPause: Bool?
+    @State private var multiDisplaysCountBeforePiP: Int?
     @State private var isControlsHidden = false
     @State private var isBluetoothStatusPresented = false
     @State private var isTerminalModePresented = false
@@ -96,6 +98,7 @@ struct MirrorFullscreenStreamView: View {
         environment: ClientAppEnvironment,
         rendererVM: VideoRendererViewModel,
         statsVM: SessionStatsViewModel,
+        pictureInPicture: RemotePictureInPictureController,
         onClose: @escaping () -> Void,
         onOpenApps: (() -> Void)? = nil,
         restoresDesktop: Bool = false,
@@ -104,6 +107,7 @@ struct MirrorFullscreenStreamView: View {
         self.environment = environment
         self.rendererVM = rendererVM
         self.statsVM = statsVM
+        self.pictureInPicture = pictureInPicture
         self.onClose = onClose
         self.onOpenApps = onOpenApps
         self.restoresDesktop = restoresDesktop
@@ -280,6 +284,18 @@ struct MirrorFullscreenStreamView: View {
             bluetoothInput.startObserving()
             audioRenderer.start()
             sessionCoordinator.onAudioFrame = { [weak audioRenderer = audioRenderer] msg in audioRenderer?.receive(msg) }
+            pictureInPicture.onPauseStateChanged = { [weak rendererVM = rendererVM, weak audioRenderer = audioRenderer] paused in
+                rendererVM?.isPresentationPaused = paused
+                if paused {
+                    if audioMutedBeforePiPPause == nil {
+                        audioMutedBeforePiPPause = audioRenderer?.isMuted ?? false
+                    }
+                    audioRenderer?.isMuted = true
+                } else if let priorMute = audioMutedBeforePiPPause {
+                    audioRenderer?.isMuted = priorMute
+                    audioMutedBeforePiPPause = nil
+                }
+            }
             if let sessionID = sessionCoordinator.activeSessionID {
                 terminalSession.activate(sessionID: sessionID, send: { [weak sessionCoordinator = sessionCoordinator] env in
                     try sessionCoordinator?.sendTerminalEnvelope(env)
@@ -326,6 +342,35 @@ struct MirrorFullscreenStreamView: View {
             // can never return to the original display.
             guard frameSize != nil else { return }
             displayLayoutViewModel.noteFirstFrameAfterSwitch()
+            pictureInPicture.notifyPlaybackStateChanged()
+        }
+        .onChangeCompat(of: rendererVM.hasDecodedFrame) { _ in
+            pictureInPicture.notifyPlaybackStateChanged()
+        }
+        .onChange(of: pictureInPicture.isActive) { _, active in
+            if active {
+                if viewportZoom > 1.01 || viewportOffset != .zero {
+                    viewportZoom = 1.0
+                    viewportOffset = .zero
+                }
+                if multiActive {
+                    multiDisplaysCountBeforePiP = displayLayoutViewModel.displays.count
+                    multiDisplay.setActive(count: 1)
+                }
+            } else if let priorCount = multiDisplaysCountBeforePiP {
+                multiDisplaysCountBeforePiP = nil
+                if multiActive {
+                    multiDisplay.setActive(count: priorCount)
+                }
+            }
+        }
+        .onChange(of: pictureInPicture.lastErrorMessage) { _, message in
+            guard let message, !message.isEmpty else { return }
+            screenshotStatus = message
+            pictureInPicture.lastErrorMessage = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                if screenshotStatus == message { screenshotStatus = "" }
+            }
         }
         .onDisappear {
             isKeyboardOverlayPresented = false
@@ -334,6 +379,13 @@ struct MirrorFullscreenStreamView: View {
             bluetoothInput.stopObserving()
             audioRenderer.stop()
             sessionCoordinator.onAudioFrame = nil
+            if !pictureInPicture.isActive && !pictureInPicture.isStarting {
+                rendererVM.isPresentationPaused = false
+            }
+            if let priorMute = audioMutedBeforePiPPause {
+                audioRenderer.isMuted = priorMute
+                audioMutedBeforePiPPause = nil
+            }
             // Keep remote PTYs detached (persistent-sessions contract) while the session itself stays alive.
             if sessionCoordinator.phase == .receiving || sessionCoordinator.activeSessionID != nil {
                 terminalSession.suspendForReattach()
@@ -400,6 +452,7 @@ struct MirrorFullscreenStreamView: View {
             || isBluetoothStatusPresented
             || showsControlsHelp
             || showsFullGuide
+            || pictureInPicture.isActive
             || sessionCoordinator.hostLockState == .lockedOrLoginWindow
     }
 
@@ -528,9 +581,14 @@ struct MirrorFullscreenStreamView: View {
                         .frame(width: fitted.width, height: fitted.height)
                 }
                 .overlay {
-                    if usesLocalCursor {
+                    if usesLocalCursor && !pictureInPicture.isActive {
                         LocalCursorOverlay(cursor: cursorModel, contentZoom: 1,
                                            pointsPerDesktopPoint: interactionVM.cursorViewPointsPerDesktopPoint)
+                    }
+                }
+                .overlay {
+                    if pictureInPicture.isActive {
+                        pictureInPicturePlaceholder
                     }
                 }
         }
@@ -552,6 +610,8 @@ struct MirrorFullscreenStreamView: View {
                 TrackpadSurfaceView(interactionVM: interactionVM, onRelativeMove: { dx, dy in
                     updateLocalCursorRelative(dx: dx, dy: dy)
                 })
+                .allowsHitTesting(!pictureInPicture.isActive)
+                .opacity(pictureInPicture.isActive ? 0.35 : 1)
                 .transition(.opacity)
             } else {
                 Spacer(minLength: 0)
@@ -959,11 +1019,14 @@ struct MirrorFullscreenStreamView: View {
             Button { AppHaptics.selection(); sendCommandTab() } label: {
                 Label("Switch Remote App (⌘Tab)", systemImage: "command")
             }
-            Button { AppHaptics.selection(); pictureInPicture.toggle() } label: {
-                Label(
-                    pictureInPicture.isActive ? "Stop Picture in Picture" : "Picture in Picture",
-                    systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
-                )
+            if RemotePictureInPictureController.isSupported {
+                Button { AppHaptics.selection(); pictureInPicture.toggle() } label: {
+                    Label(
+                        pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
+                        systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
+                    )
+                }
+                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
             }
             Menu("Display Size") {
                 displayModeButton(.fitDisplay, label: "Fit Display", systemImage: "rectangle.arrowtriangle.2.inward")
@@ -1010,11 +1073,15 @@ struct MirrorFullscreenStreamView: View {
             }
             modernBarButton(icon: "camera") { captureScreenshot() }
                 .accessibilityLabel("Take screenshot")
-            modernBarButton(
-                icon: pictureInPicture.isActive ? "pip.exit" : "pip.enter",
-                active: pictureInPicture.isActive
-            ) { pictureInPicture.toggle() }
-            .accessibilityLabel(pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture")
+            if RemotePictureInPictureController.isSupported {
+                modernBarButton(
+                    icon: pictureInPicture.isActive ? "pip.exit" : "pip.enter",
+                    active: pictureInPicture.isActive
+                ) { pictureInPicture.toggle() }
+                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+                .opacity((!pictureInPicture.isPossible && !pictureInPicture.isActive) ? 0.35 : 1)
+                .accessibilityLabel(pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture")
+            }
             modernBarButton(
                 icon: bluetoothInput.isMouseConnected || bluetoothInput.isKeyboardConnected ? "magicmouse.fill" : "magicmouse",
                 active: bluetoothInput.isMouseConnected || bluetoothInput.isKeyboardConnected
@@ -1266,11 +1333,12 @@ struct MirrorFullscreenStreamView: View {
                     }
                 }
             )
+            .allowsHitTesting(!pictureInPicture.isActive)
             .overlay {
                 // Cursorless capture: the host omits the macOS cursor from the video,
                 // so the pointer is drawn locally for zero-latency hover feedback. The
                 // overlay carries the viewport's zoom/pan to stay glued under magnify.
-                if usesLocalCursor {
+                if usesLocalCursor && !pictureInPicture.isActive {
                     LocalCursorOverlay(cursor: cursorModel, contentZoom: viewportZoom,
                                        pointsPerDesktopPoint: interactionVM.cursorViewPointsPerDesktopPoint)
                         .scaleEffect(viewportZoom, anchor: .center)
@@ -1278,7 +1346,11 @@ struct MirrorFullscreenStreamView: View {
                 }
             }
 
-            if annotationStore.isVisible {
+            if pictureInPicture.isActive {
+                pictureInPicturePlaceholder
+            }
+
+            if annotationStore.isVisible && !pictureInPicture.isActive {
                 AnnotationCanvasOverlay(store: annotationStore)
             }
         }
@@ -1288,6 +1360,38 @@ struct MirrorFullscreenStreamView: View {
             mapper: interactionVM.mapper
         )
 #endif
+    }
+
+    private var pictureInPicturePlaceholder: some View {
+        ZStack {
+            Color.black.opacity(0.92).ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "pip.fill")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(.white.opacity(0.75))
+                Text("Streaming in Picture in Picture")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text("Touch controls are paused while the floating window is active.")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 280)
+                Button {
+                    AppHaptics.selection()
+                    pictureInPicture.stop()
+                } label: {
+                    Label("Return to full screen", systemImage: "pip.exit")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 42)
+                        .background(Color.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(24)
+        }
     }
 
     @ViewBuilder
@@ -1410,10 +1514,17 @@ struct MirrorFullscreenStreamView: View {
                         viewportOffset = .zero
                     }
                     Button("Take screenshot", systemImage: "camera", action: captureScreenshot)
-                    Button(pictureInPicture.isActive ? "Close Picture in Picture" : "Picture in Picture", systemImage: "pip") {
+                } label: { Label("Picture", systemImage: "photo.on.rectangle") }
+                if RemotePictureInPictureController.isSupported {
+                    Button(
+                        pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
+                        systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
+                    ) {
+                        AppHaptics.selection()
                         pictureInPicture.toggle()
                     }
-                } label: { Label("Picture", systemImage: "photo.on.rectangle") }
+                    .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+                }
                 if effectiveSessionMode != .viewOnly {
                     Menu {
                         Button("Terminal", systemImage: "terminal") { isTerminalModePresented = true }
