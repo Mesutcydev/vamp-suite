@@ -197,20 +197,21 @@
       "versions": [
         {
           "version": "4.0.2",
-          "buildVersion": "65",
+          "buildVersion": "68",
           "marketingVersion": "4.0.2 (65)",
-          "date": "2026-12-03",
+          "date": "2026-12-04T17:45:52Z",
           "localizedDescription": "Adds an interactive first-launch walkthrough, Home setup checklist, searchable Guide & Help manual, contextual hints across Add Mac, Settings, Trusted, and Terminal Mode, and an in-session gesture & controls cheat sheet.",
-          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.2-build-65/VampControl-iOS-4.0.2-build-65-altstore-unsigned.ipa",
-          "size": 10533184,
-          "minOSVersion": "18.0"
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.2-build-68/VampControl-iOS-4.0.2-build-68-altstore-unsigned.ipa",
+          "size": 11376271,
+          "minOSVersion": "18.0",
+          "sha256": "c0c97ea05116615bb2e32863c7630bafe00cfb84be5a9361f34e9dccf4524bfe"
         },
         {
           "version": "4.0.1",
           "buildVersion": "63",
           "marketingVersion": "4.0.1 (63)",
           "date": "2026-12-02",
-          "localizedDescription": "Fixes keyboard and toolbar overlaps across Desktop, App Windows, Companion, and Terminal Mode; fixes App Lock re-lock loops, Terminal Mode reconnect sync, and Bluetooth keyboard focus gating; moves audio decoding and thumbnails off the main thread for smoother 60–120 fps streaming; completes translations across all 18 languages.",
+          "localizedDescription": "Fixes keyboard and toolbar overlaps across Desktop, App Windows, Companion, and Terminal Mode; fixes App Lock re-lock loops, Terminal Mode reconnect sync, and Bluetooth keyboard focus gating; moves audio decoding and thumbnails off the main thread for smoother 60\u2013120 fps streaming; completes translations across all 18 languages.",
           "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-63/VampControl-iOS-4.0.1-build-63-altstore-unsigned.ipa",
           "size": 10246076,
           "minOSVersion": "18.0"
