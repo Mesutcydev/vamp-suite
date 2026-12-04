@@ -44,6 +44,7 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
     private weak var _frameReceiver: (any CaptureFrameReceiver)?
     private weak var _audioReceiver: (any CaptureAudioReceiver)?
     private var _showsCursor = true
+    private var unclassifiedFrameLogged = false
     private var stateContinuations: [UUID: AsyncStream<CaptureState>.Continuation] = [:]
     // Ordered audio conduit. Spawning a fresh `Task { await receiver.didCapture... }` per
     // buffer didn't guarantee actor-entry order, so audio frameID/sampleTime could be
@@ -404,6 +405,18 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         receiver?.didCaptureFrame(sampleBuffer, displayID: displayID)
     }
 
+    /// A valid screen buffer whose frame-status attachment could not be read.
+    /// Count it and pass it on instead of discarding every frame: some macOS
+    /// builds omit the status key, and a silent drop made the whole pipeline
+    /// look dead (macOS 27.3 beta 3, 2026-12-04).
+    func handleUnclassifiedFrame(_ sampleBuffer: CMSampleBuffer, displayID: String) {
+        if !unclassifiedFrameLogged {
+            unclassifiedFrameLogged = true
+            logger.warning("Screen buffer without readable frame status — forwarding as complete")
+        }
+        handleFrame(sampleBuffer, displayID: displayID)
+    }
+
     func handleAudioBuffer(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
         guard _audioReceiver != nil else {
@@ -538,10 +551,16 @@ private final class StreamOutputHandler: NSObject, SCStreamOutput, SCStreamDeleg
             return
         }
 
-        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-              let statusRaw = attachments.first?[.status] as? Int,
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]] else {
+            // macOS can deliver screen buffers with no status attachment at all.
+            // Dropping every one of them turned into "capture produced no frames"
+            // on macOS 27.3 beta 3 (2026-12-04) even though the stream was healthy.
+            engine?.handleUnclassifiedFrame(sampleBuffer, displayID: displayID)
+            return
+        }
+        guard let statusRaw = attachments.first?[.status] as? Int,
               let status = SCFrameStatus(rawValue: statusRaw) else {
-            engine?.handleDroppedFrame()
+            engine?.handleUnclassifiedFrame(sampleBuffer, displayID: displayID)
             return
         }
 
