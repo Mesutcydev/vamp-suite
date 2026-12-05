@@ -1,4 +1,5 @@
 #if os(macOS)
+import Accelerate
 @preconcurrency import AVFoundation
 import CaptureEngine
 @preconcurrency import CoreMedia
@@ -25,6 +26,16 @@ actor HostAudioCapturePipeline: @preconcurrency CaptureAudioReceiver {
     private var opusEncoder: OpusAudioEncoder?
     private var opusFormatKey = ""
 
+    // ScreenCaptureKit delivers audio continuously, silence included, and encoding and
+    // sending that silence was ~15% of the host's streaming CPU (plus decoding on the
+    // client). Sending pauses once input has been silent for `silenceHangover` and resumes
+    // with the next sound; the client plays whatever arrives back to back, so a gap is
+    // just silence. Starting at 0 sends the first second, so the client's audio engine is
+    // already up when the first sound arrives.
+    static let silenceThreshold: Float = 1.0 / 32_768 // one 16-bit step, about -90 dBFS
+    static let silenceHangover: TimeInterval = 1.0
+    private var silentFor: TimeInterval = 0
+
     // MARK: - Session lifecycle
 
     func activate(sessionID: UUID, preferOpus: Bool, send: @escaping (DataChannelEnvelope) throws -> Void) {
@@ -33,6 +44,7 @@ actor HostAudioCapturePipeline: @preconcurrency CaptureAudioReceiver {
         self.frameCounter = 0
         self.sessionStartTime = CACurrentMediaTime()
         self.preferOpus = preferOpus
+        silentFor = 0
         encoder = nil
         encoderInputFormat = nil
         opusEncoder = nil
@@ -63,11 +75,22 @@ actor HostAudioCapturePipeline: @preconcurrency CaptureAudioReceiver {
 
         let sampleRate = Double(asbd.mSampleRate)
         let channelCount = Int(asbd.mChannelsPerFrame)
+        guard sampleRate > 0, channelCount > 0,
+              let samples = planarSamples(sampleBuffer, channelCount: channelCount) else { return }
+
+        var peak: Float = 0
+        vDSP_maxmgv(samples.baseAddress!, 1, &peak, vDSP_Length(samples.count))
+        if peak > Self.silenceThreshold {
+            silentFor = 0
+        } else {
+            silentFor += Double(samples.count / channelCount) / sampleRate
+            if silentFor > Self.silenceHangover { return }
+        }
 
         // Opus path: one capture buffer may yield zero or more 20 ms packets; each is its
         // own AudioFrameMessage. `encodeToOpus` returns nil only when Opus can't be used
         // for this stream (rate/channels) — then we fall through to AAC.
-        if preferOpus, let packets = encodeToOpus(sampleBuffer, sampleRate: sampleRate, channelCount: channelCount) {
+        if preferOpus, let packets = encodeToOpus(samples, sampleRate: sampleRate, channelCount: channelCount) {
             for (index, packet) in packets.enumerated() {
                 let message = AudioFrameMessage(
                     frameID: frameCounter,
@@ -105,36 +128,36 @@ actor HostAudioCapturePipeline: @preconcurrency CaptureAudioReceiver {
 
     /// Returns Opus packets (possibly empty while buffering a 20 ms frame), or nil if Opus
     /// can't encode this stream's rate/channels — signalling the caller to use AAC.
-    private func encodeToOpus(_ sampleBuffer: CMSampleBuffer, sampleRate: Double, channelCount: Int) -> [Data]? {
+    private func encodeToOpus(_ planar: UnsafeBufferPointer<Float>, sampleRate: Double, channelCount: Int) -> [Data]? {
         let key = "\(sampleRate)_\(channelCount)"
         if opusFormatKey != key {
             opusFormatKey = key
             opusEncoder = OpusAudioEncoder(sampleRate: Int(sampleRate), channelCount: channelCount)
         }
         guard let enc = opusEncoder else { return nil } // unsupported rate/channels → AAC
-        guard let interleaved = interleavedPCM(from: sampleBuffer, sampleRate: sampleRate, channelCount: channelCount) else {
-            return []
+        // Opus takes interleaved PCM: interleave straight from the capture buffer, one copy
+        // (this used to go through a throwaway AVAudioPCMBuffer first).
+        let frames = planar.count / channelCount
+        var interleaved = [Float](repeating: 0, count: planar.count)
+        for c in 0..<channelCount {
+            for f in 0..<frames {
+                interleaved[f * channelCount + c] = planar[c * frames + f]
+            }
         }
         return enc.encode(interleaved)
     }
 
-    /// Extract the capture buffer as interleaved Float32 PCM (Opus's input layout).
-    private func interleavedPCM(from sampleBuffer: CMSampleBuffer, sampleRate: Double, channelCount: Int) -> [Float]? {
-        guard sampleRate > 0, channelCount > 0,
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
-                                         channels: AVAudioChannelCount(channelCount), interleaved: false) else { return nil }
-        let numSamples = CMSampleBufferGetNumSamples(sampleBuffer)
-        guard numSamples > 0,
-              let pcm = extractPCMBuffer(from: sampleBuffer, format: format, frameCount: numSamples),
-              let channels = pcm.floatChannelData else { return nil }
-        let frames = Int(pcm.frameLength)
-        var out = [Float](repeating: 0, count: frames * channelCount)
-        for f in 0..<frames {
-            for c in 0..<channelCount {
-                out[f * channelCount + c] = channels[c][f]
-            }
-        }
-        return out
+    /// The capture buffer's Float32 samples in ScreenCaptureKit's planar layout
+    /// ([ch0_0..ch0_N][ch1_0..ch1_N]), without copying. Valid while `sampleBuffer` lives.
+    private func planarSamples(_ sampleBuffer: CMSampleBuffer, channelCount: Int) -> UnsafeBufferPointer<Float>? {
+        let count = CMSampleBufferGetNumSamples(sampleBuffer) * channelCount
+        guard count > 0, let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+        var length = 0
+        var pointer: UnsafeMutablePointer<CChar>?
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &length,
+                                          totalLengthOut: nil, dataPointerOut: &pointer) == kCMBlockBufferNoErr,
+              let pointer, length >= count * MemoryLayout<Float>.size else { return nil }
+        return UnsafeBufferPointer(start: UnsafeRawPointer(pointer).assumingMemoryBound(to: Float.self), count: count)
     }
 
     // MARK: - AAC Encoding
