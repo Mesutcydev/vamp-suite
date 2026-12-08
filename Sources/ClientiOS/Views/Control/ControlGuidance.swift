@@ -1,4 +1,5 @@
 import SwiftUI
+import ScreenSharingRFB
 import SharedModels
 
 /// Persistent flags for Vamp Control's onboarding, setup checklist, and contextual tips.
@@ -63,6 +64,7 @@ struct ControlGuideView: View {
     var onReplayWalkthrough: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTopic: ControlGuideTopic
     @State private var query = ""
 
@@ -107,7 +109,7 @@ struct ControlGuideView: View {
 
                     quickActionsSection
                 }
-                .frame(maxWidth: ControlDesign.maxWidth, alignment: .leading)
+                .frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
                 .padding(.horizontal, ControlDesign.gutter)
                 .padding(.top, ControlDesign.gap)
                 .padding(.bottom, ControlDesign.section)
@@ -116,9 +118,12 @@ struct ControlGuideView: View {
             .scrollDismissesKeyboard(.interactively)
             .background { ControlBackground() }
             .navigationBarTitleDisplayMode(.inline)
+            #if SCREENSHOTS
+            .modifier(DisableDuoVerticalBarModifier())
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }
@@ -131,7 +136,7 @@ struct ControlGuideView: View {
         VStack(alignment: .leading, spacing: 4) {
             ControlMono(text: "Vamp Control Manual", size: 10)
             Text("Guide & Help")
-                .font(.system(size: 30, weight: .regular, design: .serif))
+                .font(.system(.title, design: .serif))
                 .foregroundStyle(ControlDesign.ink)
                 .accessibilityAddTraits(.isHeader)
             Text("Everything you need to connect, control your Mac, and use Terminal Mode.")
@@ -148,7 +153,7 @@ struct ControlGuideView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ControlDesign.secondary)
                 .accessibilityHidden(true)
-            TextField("Search gestures, Tailscale, unlock, Terminal…", text: $query)
+            TextField("Search Screen Sharing, whoami, SSH, Tailscale, Terminal…", text: $query)
                 .font(.subheadline)
                 .foregroundStyle(ControlDesign.ink)
                 .textInputAutocapitalization(.never)
@@ -162,6 +167,8 @@ struct ControlGuideView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
                         .foregroundStyle(ControlDesign.secondary)
+                        .frame(width: ControlDesign.minTouchTarget, height: ControlDesign.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
@@ -179,7 +186,7 @@ struct ControlGuideView: View {
                     let isSelected = selectedTopic == topic
                     Button {
                         AppHaptics.selection()
-                        withAnimation(.snappy(duration: 0.2)) {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
                             selectedTopic = topic
                         }
                     } label: {
@@ -191,7 +198,7 @@ struct ControlGuideView: View {
                         }
                         .foregroundStyle(isSelected ? ControlDesign.buttonInk : ControlDesign.ink)
                         .padding(.horizontal, ControlDesign.inset - 2)
-                        .frame(minHeight: ControlDesign.buttonHeight - 4)
+                        .frame(minHeight: ControlDesign.buttonHeight)
                         .background(
                             isSelected ? ControlDesign.accent : Color.clear,
                             in: Capsule()
@@ -263,23 +270,42 @@ struct ControlGuideView: View {
                     ControlGuideStepRow(
                         number: "01",
                         title: "Turn on Screen Sharing on your Mac",
-                        detail: "Open System Settings → General → Sharing and enable Screen Sharing. No companion app is needed on your Mac."
+                        detail: "Open System Settings → General → Sharing and turn on Screen Sharing. Click ⓘ and confirm “Allow access for” includes your Mac account. Tip: if Remote Management is on, turn it off first (macOS only allows one at a time)."
                     )
                     ControlRule().padding(.leading, 44)
                     ControlGuideStepRow(
                         number: "02",
-                        title: "Choose Screen Sharing in Add a Mac",
-                        detail: "Tap your nearby Mac on Wi-Fi (or enter its Tailscale 100.x IP or .local name) and sign in with your Mac short username and login password (run `whoami` in Mac Terminal if unsure)."
+                        title: "Find your Mac’s address & short username",
+                        detail: "On the same Wi-Fi, your Mac appears automatically. Elsewhere, copy the vnc:// address shown inside Screen Sharing → ⓘ (or use your Tailscale 100.x IP). Use your short username — NOT your Apple Account email or full name. In Finder, press ⇧⌘H (Go → Home) to see your short name next to the house icon."
                     )
                     ControlRule().padding(.leading, 44)
                     ControlGuideStepRow(
                         number: "03",
+                        title: "Sign in directly — passwords stay in Keychain",
+                        detail: "Pick Mac Account (recommended) for Apple’s encrypted sign-in — it even works at the macOS Lock Screen. Passwords are saved strictly on this device in Apple Keychain and never sync via iCloud. Only switch to VNC Password if you enabled legacy VNC password access in Screen Sharing → ⓘ → Computer Settings."
+                    )
+                    ControlRule().padding(.leading, 44)
+                    ControlGuideStepRow(
+                        number: "04",
                         title: "Optional: SSH Tunnel when port 5900 is blocked",
-                        detail: "Skip this on home Wi-Fi or Tailscale. Only turn on Connect over SSH tunnel if a network blocks VNC port 5900: enable Remote Login in macOS Sharing settings and paste Vamp Control’s Ed25519 key into ~/.ssh/authorized_keys."
+                        detail: "Skip this on home Wi-Fi or Tailscale. If a corporate or hotel network blocks port 5900, enable Remote Login in macOS Sharing settings, copy Vamp Control’s Ed25519 key into ~/.ssh/authorized_keys, and turn on Connect over SSH tunnel."
                     )
                 }
                 .padding(.horizontal, ControlDesign.inset)
                 .controlGlass()
+
+                VStack(alignment: .leading, spacing: ControlDesign.gap) {
+                    ControlMono(text: "Quick Mac Terminal commands (tap to copy)", size: 9.5)
+                        .padding(.leading, ControlDesign.inset)
+                    ControlCopyCommandChip(label: "Mac short username", command: "whoami")
+                    ControlCopyCommandChip(label: "Local .local hostname", command: "scutil --get LocalHostName")
+                    ControlCopyCommandChip(label: "Wi-Fi IP address (Apple Silicon / modern Macs)", command: "ipconfig getifaddr en0")
+                    ControlCopyCommandChip(label: "Tailscale private IP", command: "tailscale ip -4")
+                    ControlCopyCommandChip(
+                        label: "Authorize this device’s SSH key on your Mac",
+                        command: "mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\\n' '\(SSHTunnelKeyStore.authorizedKeysLine())' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+                    )
+                }
             }
 
             VStack(alignment: .leading, spacing: ControlDesign.gap) {
@@ -355,7 +381,7 @@ struct ControlGuideView: View {
             VStack(alignment: .leading, spacing: ControlDesign.gap) {
                 ControlPrompt(command: "bar", label: "Session bar & tools")
                 VStack(spacing: 0) {
-                    ControlGestureRow(symbol: "chevron.left", title: "Macs", detail: "Returns to Home while keeping the session live. Tap the live preview card to jump back in, or End to disconnect.")
+                    ControlGestureRow(symbol: "chevron.left", title: "Macs", detail: "In Vamp Sync, returns to Home while keeping your session live (tap the live preview card to jump back in, or End to disconnect). In built-in Screen Sharing, tapping End disconnects immediately.")
                     ControlRule().padding(.leading, 44)
                     ControlGestureRow(symbol: "keyboard", title: "Keyboard", detail: "Type with the iOS keyboard, sticky ⌘ ⌥ ⌃ ⇧ modifiers, and Mac shortcuts.")
                     ControlRule().padding(.leading, 44)
@@ -606,139 +632,163 @@ private struct ControlGuideArticle: Identifiable {
             id: "not-found",
             topic: .troubleshooting,
             symbol: "wifi.exclamationmark",
-            title: "Mac doesn’t appear nearby",
-            summary: "Make sure Vamp Sync is open in your Mac’s menu bar and both devices are on the same Wi-Fi. Check that iOS Settings → Vamp Control → Local Network is enabled. On a different network, connect Tailscale on both devices and add your Mac by QR code or its 100.x IP.",
-            keywords: ["wifi", "lan", "bonjour", "discover", "nearby", "missing", "offline", "local network", "tailscale"]
+            title: String(localized: "Mac doesn’t appear nearby"),
+            summary: String(localized: "For built-in Screen Sharing, verify System Settings → General → Sharing → Screen Sharing is on and your Mac is awake. For Vamp Sync, make sure Sync is open in your Mac’s menu bar. Check iOS Settings → Vamp Control → Local Network is enabled and both devices share the same Wi-Fi. Away from home, use Tailscale and connect with your Mac’s 100.x IP."),
+            keywords: ["wifi", "lan", "bonjour", "discover", "nearby", "missing", "offline", "local network", "tailscale", "screen sharing", "5900", "rfb", "vnc"]
+        ),
+        ControlGuideArticle(
+            id: "remote-management-conflict",
+            topic: .troubleshooting,
+            symbol: "switch.2",
+            title: String(localized: "Screen Sharing toggle is grayed out (Remote Management)"),
+            summary: String(localized: "macOS doesn’t allow Screen Sharing and Remote Management (ARD) to run at the same time. In System Settings → General → Sharing, turn off Remote Management so you can turn on Screen Sharing — or keep Remote Management on and click ⓘ → Computer Settings to confirm your user has Control access."),
+            keywords: ["remote management", "ard", "grayed out", "greyed out", "disabled", "sharing", "screen sharing", "conflict", "toggle"]
+        ),
+        ControlGuideArticle(
+            id: "screensharing-auth",
+            topic: .troubleshooting,
+            symbol: "person.badge.key",
+            title: String(localized: "Screen Sharing username & password rejected"),
+            summary: String(localized: "Use your Mac’s short account username (not your Apple Account email or full name) and regular macOS login password under Mac Account. To check your short name without Terminal, open Finder → Go → Home (⇧⌘H) and read the folder name next to the house icon, or run `whoami` in Terminal. Also click Screen Sharing → ⓘ on your Mac and confirm your user is allowed. Only pick VNC Password if you enabled “VNC viewers may control screen with password”."),
+            keywords: ["screen sharing", "vnc", "rfb", "username", "short name", "apple id", "email", "password", "auth", "whoami", "login", "rejected"]
+        ),
+        ControlGuideArticle(
+            id: "firewall-sleep",
+            topic: .troubleshooting,
+            symbol: "flame",
+            title: String(localized: "Connection refused, firewall, or Mac asleep"),
+            summary: String(localized: "If port 5900 is refused, confirm Screen Sharing is turned on and check System Settings → Network → Firewall → Options: make sure “Block all incoming connections” is off and Screen Sharing is allowed. If a sleeping Mac won’t respond, wake it or turn on “Wake for network access” in macOS Battery / Energy settings."),
+            keywords: ["firewall", "refused", "5900", "port", "sleep", "asleep", "timeout", "wake", "screen sharing"]
         ),
         ControlGuideArticle(
             id: "view-only",
             topic: .troubleshooting,
             symbol: "eye",
-            title: "Can see my Mac, but can’t click or type",
-            summary: "Check three things: (1) View only in Settings isn’t turned on; (2) your Mac is running the free website edition of Vamp Sync (the Mac App Store edition is View Only by sandbox policy); and (3) Accessibility permission is enabled for Vamp Sync in macOS System Settings.",
-            keywords: ["view only", "accessibility", "click", "type", "input", "app store", "sandbox", "keyboard", "mouse"]
+            title: String(localized: "Can see my Mac, but can’t click or type"),
+            summary: String(localized: "In built-in Screen Sharing, check whether the VIEW ONLY badge is shown at the top (tap it to enable control) or long-press the Mac on Home → Edit Connection to turn off View only; also check macOS Screen Sharing → ⓘ doesn’t restrict your user to Observe only. In Vamp Sync, verify View only is off in Settings, you’re running the free website edition (the Mac App Store edition is View Only), and Accessibility is granted in macOS System Settings."),
+            keywords: ["view only", "accessibility", "click", "type", "input", "app store", "sandbox", "keyboard", "mouse", "observe", "screen sharing"]
         ),
         ControlGuideArticle(
             id: "remote-unlock",
             topic: .troubleshooting,
             symbol: "lock.open",
-            title: "Mac is locked (Remote Unlock)",
-            summary: "When your Mac shows the lock screen, enter your Mac login password in the prompt to unlock remotely (available on full-control hosts that enable it). On View Only hosts, unlock directly on your Mac and tap Refresh.",
-            keywords: ["lock", "unlock", "password", "login", "screen"]
+            title: String(localized: "Mac is locked (Lock Screen & Remote Unlock)"),
+            summary: String(localized: "Built-in macOS Screen Sharing lets you sign in and unlock right at the macOS Lock Screen or Login Window (as long as the Mac is awake). In Vamp Sync, enter your Mac login password in the unlock prompt on full-control hosts; on View Only hosts, unlock directly on your Mac and tap Refresh."),
+            keywords: ["lock", "unlock", "password", "login", "screen", "screen sharing"]
         ),
         ControlGuideArticle(
             id: "wake-mac",
             topic: .troubleshooting,
             symbol: "sun.max",
-            title: "Waking a sleeping Mac (Wake-on-LAN)",
-            summary: "Long-press an offline local Mac on Home and choose Wake Mac. Wake-on-LAN works over local networks (most reliably on Ethernet). For Wi-Fi Macs that sleep deeply, turn on Keep Mac Awake in Vamp Sync.",
+            title: String(localized: "Waking a sleeping Mac (Wake-on-LAN)"),
+            summary: String(localized: "Long-press an offline local Vamp Sync Mac on Home and choose Wake Mac. Wake-on-LAN works over local networks (most reliably on Ethernet). For Wi-Fi Macs that sleep deeply, turn on “Wake for network access” in macOS settings or Keep Mac Awake in Vamp Sync."),
             keywords: ["wake", "wol", "sleep", "offline", "ethernet", "wifi", "awake"]
         ),
         ControlGuideArticle(
             id: "performance",
             topic: .troubleshooting,
             symbol: "gauge.with.dots.needle.67percent",
-            title: "Lag, blurriness, or battery usage",
-            summary: "Open Settings → Sync streaming and choose Balanced or Eco quality, or turn on Low power mode. Enable Stats overlay to inspect live FPS, latency, and bandwidth during a session.",
-            keywords: ["lag", "slow", "fps", "latency", "quality", "eco", "balanced", "sharp", "full", "battery", "low power", "stats"]
+            title: String(localized: "Lag, blurriness, or battery usage"),
+            summary: String(localized: "In built-in Screen Sharing, open the in-session ⋯ menu → Quality and choose Balanced or Data Saver, or switch to Vamp Sync for hardware H.264/HEVC video. In Vamp Sync, open Settings → Sync streaming to choose Balanced or Eco quality or turn on Low power mode. Turn on Stats to check live FPS and bandwidth."),
+            keywords: ["lag", "slow", "fps", "latency", "quality", "eco", "balanced", "sharp", "full", "data saver", "battery", "low power", "stats", "screen sharing"]
         ),
         ControlGuideArticle(
             id: "controls-hidden",
             topic: .troubleshooting,
             symbol: "eye.slash",
-            title: "Bring back hidden session controls",
-            summary: "If you chose Hide controls from the More menu, tap the small semi-transparent eye button in the bottom-right corner of the stream to reveal the bar again.",
-            keywords: ["hide", "controls", "bar", "eye", "missing", "menu", "disconnect"]
+            title: String(localized: "Bring back hidden session controls"),
+            summary: String(localized: "If you chose Hide controls / Hide Toolbar from the More menu, tap the small semi-transparent eye button in the bottom-right corner of the stream to reveal the bar again."),
+            keywords: ["hide", "controls", "toolbar", "bar", "eye", "missing", "menu", "disconnect"]
         ),
         ControlGuideArticle(
             id: "app-lock",
             topic: .troubleshooting,
             symbol: "faceid",
-            title: "App Lock & privacy cover",
-            summary: "Enable App Lock in Settings to require Face ID or your passcode before opening Vamp Control. While enabled, Vamp also hides your Mac’s live screen from the iOS app switcher snapshot and pauses Auto Picture in Picture.",
+            title: String(localized: "App Lock & privacy cover"),
+            summary: String(localized: "Enable App Lock in Settings to require Face ID or your passcode before opening Vamp Control. While enabled, Vamp also hides your Mac’s live screen from the iOS app switcher snapshot and pauses Picture in Picture."),
             keywords: ["face id", "passcode", "lock", "privacy", "security", "switcher", "pip"]
-        ),
-        ControlGuideArticle(
-            id: "screensharing-auth",
-            topic: .troubleshooting,
-            symbol: "person.badge.key",
-            title: "Screen Sharing username & password rejected",
-            summary: "Use your Mac’s short account username (run `whoami` in Terminal on your Mac) and regular macOS login password under Mac Account. Only switch to VNC Password if you specifically enabled 'VNC viewers may control screen with password' in macOS System Settings → General → Sharing → Screen Sharing → ⓘ.",
-            keywords: ["screen sharing", "vnc", "rfb", "username", "password", "auth", "whoami", "login"]
         ),
         ControlGuideArticle(
             id: "pip-help",
             topic: .troubleshooting,
             symbol: "pip.enter",
-            title: "Picture in Picture won’t start or auto-start",
-            summary: "Wait for the first live frame to appear before tapping More → Picture in Picture. Auto Picture in Picture can be toggled in Settings → Sync streaming, and is automatically disabled while App Lock is enabled so your Mac never floats over other apps without Face ID.",
+            title: String(localized: "Picture in Picture won’t start or auto-start"),
+            summary: String(localized: "Wait for the first live frame to appear before tapping More → Picture in Picture. Auto Picture in Picture can be toggled in Settings and is automatically paused while App Lock is enabled so your Mac never floats over other apps without Face ID."),
             keywords: ["pip", "picture in picture", "floating", "background", "auto", "app lock"]
         ),
         ControlGuideArticle(
             id: "ssh-tunnel",
             topic: .troubleshooting,
             symbol: "key.fill",
-            title: "Screen Sharing over an SSH tunnel",
-            summary: "You don’t need an SSH tunnel on home Wi-Fi or Tailscale. If port 5900 is blocked, turn on Remote Login in macOS System Settings → General → Sharing, copy Vamp Control’s Ed25519 key (Settings or Add a Mac) into ~/.ssh/authorized_keys on your Mac, then enable Connect over SSH tunnel.",
-            keywords: ["ssh", "tunnel", "port 22", "port 5900", "remote login", "authorized_keys", "key"]
+            title: String(localized: "Screen Sharing over an SSH tunnel & host keys"),
+            summary: String(localized: "You don’t need an SSH tunnel on home Wi-Fi or Tailscale. If port 5900 is blocked, turn on Remote Login in macOS System Settings → General → Sharing (confirm your user is allowed), copy Vamp Control’s Ed25519 key into ~/.ssh/authorized_keys, and enable Connect over SSH tunnel. Vamp Control pins your Mac’s SSH host key on first connect (TOFU); if you reinstall macOS and see a host-key warning, verify the new fingerprint in the prompt or clear pinned SSH keys in Settings → Paired Macs."),
+            keywords: ["ssh", "tunnel", "port 22", "port 5900", "remote login", "authorized_keys", "key", "host key", "fingerprint", "tofu", "mismatch"]
         )
     ]
 
     static let all: [ControlGuideArticle] = [
         ControlGuideArticle(
+            id: "screensharing-setup",
+            topic: .setup,
+            symbol: "display",
+            title: String(localized: "Built-in macOS Screen Sharing (no Mac app needed)"),
+            summary: String(localized: "Turn on System Settings → General → Sharing → Screen Sharing on your Mac (confirm your user is allowed under ⓘ). Back in Vamp Control, tap your nearby Mac on Wi-Fi or paste its vnc:// / .local / Tailscale IP, then sign in with your Mac short username (Finder → Go → Home or `whoami`) and login password. Passwords stay on this device in Apple Keychain."),
+            keywords: ["screen sharing", "no app", "hostless", "vnc", "rfb", "5900", "setup", "whoami", "local", "keychain", "mac account", "built-in"]
+        ),
+        ControlGuideArticle(
             id: "install-sync",
             topic: .setup,
             symbol: "arrow.down.app",
-            title: "Install Vamp Sync & macOS permissions",
-            summary: "Install Vamp Sync on your Mac and grant Screen Recording (required) plus Accessibility (website edition, for pointer and keyboard control). The Mac App Store edition is View Only.",
-            keywords: ["install", "sync", "permissions", "screen recording", "accessibility", "setup", "editions"]
+            title: String(localized: "Install Vamp Sync & macOS permissions"),
+            summary: String(localized: "Install Vamp Sync on your Mac for hardware H.264/HEVC video, Mac audio, single-app windows, and Terminal Mode. Grant Screen Recording (required) plus Accessibility (website edition, for pointer and keyboard control). The Mac App Store edition is View Only."),
+            keywords: ["install", "sync", "permissions", "screen recording", "accessibility", "setup", "editions", "audio", "h264"]
         ),
         ControlGuideArticle(
             id: "tailscale-lan",
             topic: .setup,
             symbol: "network",
-            title: "Local Wi-Fi vs. Tailscale",
-            summary: "Same Wi-Fi discovers Macs automatically. For remote access from anywhere without port forwarding or cloud relays, install Tailscale on both devices and connect using your Mac’s 100.x IP or MagicDNS name (port 9471).",
-            keywords: ["tailscale", "remote", "internet", "wifi", "lan", "ip", "port", "9471", "magicdns"]
+            title: String(localized: "Local Wi-Fi vs. Tailscale"),
+            summary: String(localized: "Same Wi-Fi discovers both Screen Sharing and Vamp Sync Macs automatically. For remote access from anywhere without port forwarding or cloud relays, install Tailscale on both devices and connect using your Mac’s 100.x IP or MagicDNS name (port 5900 for Screen Sharing, 9471 for Vamp Sync)."),
+            keywords: ["tailscale", "remote", "internet", "wifi", "lan", "ip", "port", "9471", "5900", "magicdns", "vnc"]
         ),
         ControlGuideArticle(
             id: "qr-fingerprint",
             topic: .setup,
             symbol: "qrcode.viewfinder",
-            title: "Pair via QR code & verify fingerprints",
-            summary: "Tap Add a Mac → Scan your Mac’s code to scan Vamp Sync’s QR code from its menu bar. Compare the fingerprint on both screens before clicking Approve on your Mac.",
+            title: String(localized: "Pair Vamp Sync via QR code & verify fingerprints"),
+            summary: String(localized: "Tap Add a Mac → Vamp Sync → Scan your Mac’s code to scan Vamp Sync’s QR code from its menu bar. Compare the fingerprint on both screens before clicking Approve on your Mac."),
             keywords: ["qr", "scan", "pair", "fingerprint", "approve", "trust", "security"]
         ),
         ControlGuideArticle(
             id: "touch-gestures",
             topic: .controls,
             symbol: "hand.tap",
-            title: "Touch & trackpad gestures",
-            summary: "Tap to click, double-tap to double-click, two-finger tap to right-click, three-finger tap to middle-click, one-finger drag to move, touch-and-hold for drag-lock, two-finger drag to scroll (or pan when zoomed), and pinch to zoom up to 5×.",
+            title: String(localized: "Touch & trackpad gestures"),
+            summary: String(localized: "Tap to click, double-tap to double-click, two-finger tap to right-click, two-finger drag to scroll. In Vamp Sync, pinch anytime up to 5× and touch-and-hold toggles drag-lock. In built-in Screen Sharing, hold-and-drag drags while pressed, and tap Zoom & Pan in the dock to pinch up to 4×."),
             keywords: ["tap", "click", "right click", "middle click", "scroll", "zoom", "pinch", "drag", "trackpad", "gestures"]
         ),
         ControlGuideArticle(
             id: "displays-apps",
             topic: .controls,
             symbol: "display.2",
-            title: "Switch displays, single Apps & PiP",
-            summary: "Use Displays in the session bar to switch monitors or view all displays at once. Tap Apps to stream one Mac window at a time, or open More → Picture in Picture to float your Mac over other apps.",
+            title: String(localized: "Switch displays, single Apps & PiP"),
+            summary: String(localized: "Switch between connected Mac monitors from the Displays bar, tap Apps in Vamp Sync to stream one Mac window at a time, or open More → Picture in Picture to float your Mac over other apps."),
             keywords: ["display", "monitor", "multi display", "apps", "window", "pip", "picture in picture", "screenshot", "audio", "mute"]
         ),
         ControlGuideArticle(
             id: "screensharing-controls",
             topic: .controls,
             symbol: "rectangle.and.hand.point.up.left",
-            title: "Screen Sharing: Direct Touch, Trackpad & Voice",
-            summary: "In built-in Screen Sharing sessions, switch between Direct Touch (tap where you want to click) and Trackpad (slide anywhere to move the cursor) from the bottom dock. Tap ⌘ for Mac shortcuts, the mic icon for on-device voice dictation, or ⋯ for Picture in Picture and quality.",
-            keywords: ["screen sharing", "vnc", "direct touch", "trackpad", "voice", "dictation", "shortcuts", "dock"]
+            title: String(localized: "Screen Sharing: Direct Touch, Trackpad & Voice"),
+            summary: String(localized: "In built-in Screen Sharing sessions, tap the first icon next to End to toggle Direct Touch (tap where you want to click) and Trackpad (slide anywhere to move the cursor). Tap ⌘ for Mac shortcuts, the mic icon for on-device voice dictation, Zoom & Pan to inspect fine details, or ⋯ for Picture in Picture and quality."),
+            keywords: ["screen sharing", "vnc", "direct touch", "trackpad", "voice", "dictation", "shortcuts", "dock", "zoom"]
         ),
         ControlGuideArticle(
             id: "terminal-mode",
             topic: .terminal,
             symbol: "terminal",
-            title: "Terminal Mode & AI coding agents",
-            summary: "Turn on Terminal Mode in Vamp Sync’s menu bar, then open More → Tools → Terminal during a session. Switch between Command bar and Raw terminal in ⋯, use the accessory keys (ctrl, esc, tab, ⌃C, arrows), and run agents like Claude, Codex, OpenCode, or Aider inside tmux so sessions survive disconnects.",
+            title: String(localized: "Terminal Mode & AI coding agents"),
+            summary: String(localized: "Turn on Terminal Mode in Vamp Sync’s menu bar, then open More → Tools → Terminal during a session. Switch between Command bar and Raw terminal in ⋯, use the accessory keys (ctrl, esc, tab, ⌃C, arrows), and run agents like Claude, Codex, OpenCode, or Aider inside tmux so sessions survive disconnects."),
             keywords: ["terminal", "shell", "pty", "tmux", "claude", "codex", "opencode", "aider", "gemini", "agent", "raw", "explain"]
         )
     ] + troubleshootingItems
@@ -791,7 +841,7 @@ struct ControlSessionControlsSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ControlMono(text: isViewOnly ? "View only session" : (isDeckMode ? "Trackpad deck" : "Desktop session"), size: 10)
                         Text("Session Controls")
-                            .font(.system(size: 28, weight: .regular, design: .serif))
+                            .font(.system(.title, design: .serif))
                             .foregroundStyle(ControlDesign.ink)
                             .accessibilityAddTraits(.isHeader)
                         Text(isViewOnly
@@ -870,7 +920,7 @@ struct ControlSessionControlsSheet: View {
                         .buttonStyle(ControlPressStyle())
                     }
                 }
-                .frame(maxWidth: ControlDesign.maxWidth, alignment: .leading)
+                .frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
                 .padding(.horizontal, ControlDesign.gutter)
                 .padding(.top, ControlDesign.gap)
                 .padding(.bottom, ControlDesign.section)
@@ -878,9 +928,12 @@ struct ControlSessionControlsSheet: View {
             }
             .background { ControlBackground() }
             .navigationBarTitleDisplayMode(.inline)
+            #if SCREENSHOTS
+            .modifier(DisableDuoVerticalBarModifier())
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }
@@ -915,19 +968,20 @@ struct ControlSessionQuickTipBanner: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("Controls", action: onOpenControls)
-                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.black)
                 .padding(.horizontal, 10)
-                .frame(minHeight: 28)
+                .frame(minHeight: 32)
                 .background(Color.white, in: Capsule())
+                .contentShape(Rectangle().inset(by: -6))
                 .buttonStyle(.plain)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle().inset(by: -6))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss gesture tip")
@@ -948,6 +1002,7 @@ struct ControlSessionQuickTipBanner: View {
 /// Side-by-side plain-English guide comparing Built-in macOS Screen Sharing and Vamp Sync.
 /// Used both in the full Guide and as an expandable helper inside Add a Mac.
 struct ControlConnectionComparisonCard: View {
+    var selectedSource: ControlMacSource? = nil
     var onSelectSync: (() -> Void)? = nil
     var onSelectScreenSharing: (() -> Void)? = nil
 
@@ -955,14 +1010,14 @@ struct ControlConnectionComparisonCard: View {
         VStack(alignment: .leading, spacing: ControlDesign.stack) {
             modeBlock(
                 symbol: "display",
-                badge: "Fastest start",
+                badge: selectedSource == .screenSharing ? "Selected" : "Fastest start",
                 title: "macOS Screen Sharing",
                 points: [
                     "Nothing to install on your Mac — turn it on in macOS System Settings.",
-                    "Sign in with your Mac username and password over Wi-Fi, Tailscale, or SSH.",
-                    "Includes Direct Touch & Trackpad modes, Mac shortcuts, Voice Dictation, and PiP."
+                    "Sign in with your Mac short username & password over Wi-Fi, Tailscale, or SSH.",
+                    "Works at the Lock Screen with Direct Touch, Trackpad, Mac shortcuts, Voice & PiP."
                 ],
-                buttonTitle: onSelectScreenSharing != nil ? "Choose Screen Sharing" : nil,
+                buttonTitle: (onSelectScreenSharing != nil && selectedSource != .screenSharing) ? "Choose Screen Sharing" : nil,
                 action: onSelectScreenSharing
             )
 
@@ -970,14 +1025,14 @@ struct ControlConnectionComparisonCard: View {
 
             modeBlock(
                 symbol: "macwindow.on.rectangle",
-                badge: "Best quality",
-                title: "Vamp Sync (Mac menu-bar app)",
+                badge: selectedSource == .sync ? "Selected" : "Best quality",
+                title: "Vamp Sync",
                 points: [
                     "Hardware H.264/HEVC video, Mac audio streaming, and HDR support.",
                     "Stream single Mac app windows, switch multi-display thumbnails, and use Terminal Mode.",
                     "Pair once with a QR code — no Mac password needed after approval."
                 ],
-                buttonTitle: onSelectSync != nil ? "Choose Vamp Sync" : nil,
+                buttonTitle: (onSelectSync != nil && selectedSource != .sync) ? "Choose Vamp Sync" : nil,
                 action: onSelectSync
             )
         }
@@ -1005,27 +1060,31 @@ struct ControlConnectionComparisonCard: View {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ControlDesign.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 ControlMono(text: badge, size: 8.5, color: ControlDesign.endInk)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(ControlDesign.endFill, in: Capsule())
+                    .fixedSize()
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(points.enumerated()), id: \.offset) { _, point in
                     HStack(alignment: .top, spacing: 6) {
                         Text(verbatim: "•")
                             .font(.footnote.weight(.bold))
                             .foregroundStyle(ControlDesign.secondary)
+                            .accessibilityHidden(true)
                         Text(point)
                             .font(.footnote)
                             .foregroundStyle(ControlDesign.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
-            .padding(.leading, 34)
+            .padding(.leading, 36)
 
             if let buttonTitle, let action {
                 Button {
@@ -1035,7 +1094,7 @@ struct ControlConnectionComparisonCard: View {
                     ControlCapsule(title: buttonTitle, symbol: "arrow.right")
                 }
                 .buttonStyle(ControlPressStyle())
-                .padding(.leading, 34)
+                .padding(.leading, 36)
                 .padding(.top, 2)
             }
         }
@@ -1045,53 +1104,68 @@ struct ControlConnectionComparisonCard: View {
 /// Compact one-time tip pill shown on the user's first built-in Screen Sharing session.
 struct ScreenSharingQuickTipBanner: View {
     let isTrackpadMode: Bool
+    var isViewOnly: Bool = false
     let onOpenControls: () -> Void
     let onDismiss: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tipSymbol: String {
+        if isViewOnly { return "eye" }
+        return isTrackpadMode ? "rectangle.and.hand.point.up.left" : "hand.tap"
+    }
+
+    private var tipText: LocalizedStringKey {
+        if isViewOnly {
+            return "View Only · Tap Zoom & Pan to inspect · Tap VIEW ONLY at top to control"
+        }
+        return isTrackpadMode
+            ? "Slide anywhere to move cursor · Tap to click · ⌘ for shortcuts"
+            : "Tap to click · Tap the hand icon for Trackpad · Mic dictates"
+    }
 
     var body: some View {
         HStack(spacing: ControlDesign.stack) {
-            Image(systemName: isTrackpadMode ? "rectangle.and.hand.point.up.left" : "hand.tap")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
+            Image(systemName: tipSymbol)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.92))
                 .accessibilityHidden(true)
 
-            Text(isTrackpadMode
-                 ? "Slide anywhere to move cursor · Tap to click · ⌘ for shortcuts"
-                 : "Tap to click · Switch to Trackpad for fine pointing · Mic dictates")
-                .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.92))
+            Text(tipText)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.white.opacity(0.94))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("Controls", action: onOpenControls)
-                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.black)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 28)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
                 .background(Color.white, in: Capsule())
+                .contentShape(Rectangle().inset(by: -5))
                 .buttonStyle(.plain)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle().inset(by: -5))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss Screen Sharing tip")
         }
-        .padding(.leading, 12)
+        .padding(.leading, 14)
         .padding(.trailing, 8)
         .padding(.vertical, 8)
-        .frame(maxWidth: 420)
-        .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(maxWidth: 440)
+        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
         }
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
     }
 }
 
@@ -1113,7 +1187,9 @@ struct ScreenSharingControlsSheet: View {
                             .font(.system(size: 28, weight: .regular, design: .serif))
                             .foregroundStyle(ControlDesign.ink)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Every button in the bottom dock explained — switch between Direct Touch and Trackpad anytime.")
+                        Text(isViewOnly
+                             ? "View Only is active — remote clicks and typing are paused. Tap VIEW ONLY at the top (or ⋯ → Enable Control) anytime to resume control."
+                             : "Every button in the bottom dock explained — switch between Direct Touch and Trackpad anytime.")
                             .font(.subheadline)
                             .foregroundStyle(ControlDesign.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1123,32 +1199,52 @@ struct ScreenSharingControlsSheet: View {
                     VStack(alignment: .leading, spacing: ControlDesign.gap) {
                         ControlPrompt(command: "dock", label: "Bottom dock buttons")
                         VStack(spacing: 0) {
-                            ControlGestureRow(symbol: "hand.tap", title: "Direct Touch / Trackpad", detail: "Direct Touch clicks exactly where you tap. Trackpad lets you slide anywhere to move the Mac pointer smoothly.")
+                            ControlGestureRow(symbol: "chevron.left", title: "End", detail: "Disconnects the Screen Sharing session and returns to your Macs list.")
+                            if !isViewOnly {
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: isTrackpadMode ? "rectangle.and.hand.point.up.left" : "hand.tap", title: "Direct Touch / Trackpad", detail: "Direct Touch clicks directly where you tap. Trackpad lets you slide anywhere to move the Mac cursor smoothly.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "keyboard", title: "Keyboard", detail: "Compose text and tap Send, or tap modifier (⌘ ⌥ ⌃ ⇧) and special keys directly.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "command", title: "Mac Shortcuts", detail: "One-tap chips for Mission Control, Spotlight, Switch Apps, Copy, Paste, Undo, Esc, and Lock Mac.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "mic", title: "Voice Dictation", detail: "Transcribes speech on-device into your Mac. Tap Send to type or ✕ to cancel.")
+                            }
                             ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "keyboard", title: "Keyboard", detail: "Type directly into your Mac with the iOS keyboard.")
+                            ControlGestureRow(symbol: "arrow.up.left.and.arrow.down.right", title: "Zoom & Pan", detail: "Pauses remote clicks so you can pinch-zoom up to 4× and drag around fine UI details. Tap Done when finished.")
                             ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "command", title: "Mac Shortcuts", detail: "Shows quick one-tap chips for ⌘C, ⌘V, ⌘Tab, Spotlight, Esc, and more.")
-                            ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "mic", title: "Voice Dictation", detail: "Speaks text into your Mac using private on-device speech recognition.")
-                            ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "arrow.up.left.and.arrow.down.right", title: "Zoom & Pan", detail: "Temporarily pauses remote clicks so you can pinch-zoom and drag around fine UI details.")
-                            ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "ellipsis.circle", title: "More options", detail: "Picture in Picture, Quality (Sharp / Balanced / Low Bandwidth), Fit vs Fill, View Only, Clipboard, Stats, and Hide Toolbar.")
+                            ControlGestureRow(symbol: "ellipsis.circle", title: "More options", detail: "Send Clipboard, Refresh Screen, Quality (Fastest / Balanced / Data Saver), Fit vs Fill, Picture in Picture, View Only, Stats, and Hide Toolbar (tap the bottom-right eye icon to bring it back).")
                         }
                         .padding(.horizontal, ControlDesign.inset)
                         .controlGlass()
                     }
 
                     VStack(alignment: .leading, spacing: ControlDesign.gap) {
-                        ControlPrompt(command: "gestures", label: "Touch gestures")
+                        ControlPrompt(command: "gestures", label: isViewOnly ? "Viewing gestures" : (isTrackpadMode ? "Trackpad gestures" : "Direct Touch gestures"))
                         VStack(spacing: 0) {
-                            ControlGestureRow(symbol: "hand.tap", title: "Tap / Double-tap", detail: "Left-click or double-click.")
-                            ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "hand.point.up.left", title: "Two-finger tap", detail: "Right-click to open context menus.")
-                            ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "arrow.up.arrow.down", title: "Two-finger drag", detail: "Scroll windows — or pan around while Zoom & Pan is active.")
-                            ControlRule().padding(.leading, 44)
-                            ControlGestureRow(symbol: "hand.point.down", title: "Touch and hold", detail: "Click-and-drag to move windows or select text.")
+                            if isViewOnly {
+                                ControlGestureRow(symbol: "arrow.up.left.and.arrow.down.right", title: "Zoom & Pan mode", detail: "Tap the Zoom & Pan button in the dock, then pinch up to 4× and drag to inspect details.")
+                            } else if isTrackpadMode {
+                                ControlGestureRow(symbol: "hand.draw", title: "One-finger slide", detail: "Move the Mac pointer relatively from its current position.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "hand.tap", title: "Tap / Double-tap", detail: "Left-click or double-click wherever the Mac pointer is.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "hand.point.up.left", title: "Two-finger tap", detail: "Right-click at the Mac pointer.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "arrow.up.arrow.down", title: "Two-finger drag", detail: "Scroll windows vertically or horizontally.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "hand.point.down", title: "Press, hold & slide", detail: "Click-and-drag windows or select text; releasing lifts the click.")
+                            } else {
+                                ControlGestureRow(symbol: "hand.tap", title: "Tap / Double-tap", detail: "Left-click or double-click right where you tap.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "hand.point.up.left", title: "Two-finger tap", detail: "Right-click to open context menus.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "arrow.up.arrow.down", title: "Two-finger drag", detail: "Scroll windows smoothly.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "hand.point.down", title: "Press, hold & drag", detail: "Click-and-drag to move windows or select text; releasing lifts the click.")
+                                ControlRule().padding(.leading, 44)
+                                ControlGestureRow(symbol: "arrow.up.left.and.arrow.down.right", title: "Pinch & pan (via Zoom & Pan)", detail: "Tap Zoom & Pan in the dock, then pinch up to 4× and drag with one finger to pan.")
+                            }
                         }
                         .padding(.horizontal, ControlDesign.inset)
                         .controlGlass()
@@ -1173,7 +1269,7 @@ struct ScreenSharingControlsSheet: View {
                         .buttonStyle(ControlPressStyle())
                     }
                 }
-                .frame(maxWidth: ControlDesign.maxWidth, alignment: .leading)
+                .frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
                 .padding(.horizontal, ControlDesign.gutter)
                 .padding(.top, ControlDesign.gap)
                 .padding(.bottom, ControlDesign.section)
@@ -1181,9 +1277,12 @@ struct ScreenSharingControlsSheet: View {
             }
             .background { ControlBackground() }
             .navigationBarTitleDisplayMode(.inline)
+            #if SCREENSHOTS
+            .modifier(DisableDuoVerticalBarModifier())
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }

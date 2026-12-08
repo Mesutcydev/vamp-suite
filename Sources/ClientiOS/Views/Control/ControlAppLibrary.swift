@@ -22,18 +22,25 @@ struct ControlAppLibrary: View {
     let onRequestClose: (RemoteApplication) -> Void
     let onRefresh: () -> Void
     let onLeave: () -> Void
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            VStack(spacing: 12) {
-                search
-                filters
+            if verticalSizeClass != .compact {
+                VStack(spacing: 12) {
+                    search
+                    filters
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 14)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 14)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    if verticalSizeClass == .compact {
+                        search
+                        filters
+                    }
                     if let failure { notice(failure) }
                     if apps.isEmpty {
                         emptyState
@@ -50,7 +57,7 @@ struct ControlAppLibrary: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable { onRefresh() }
         }
-        .frame(maxWidth: ControlDesign.maxWidth, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: ControlDesign.readableWidth, maxHeight: .infinity, alignment: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background { ControlBackground().ignoresSafeArea() }
     }
@@ -107,24 +114,27 @@ struct ControlAppLibrary: View {
     }
 
     private var filters: some View {
-        HStack(spacing: 8) {
-            ForEach(StreamLibraryFilter.allCases) { option in
-                let selected = option == filter
-                Button {
-                    withAnimation(.smooth) { filter = option }
-                } label: {
-                    ControlMono(text: option.title, size: 9.5,
-                                color: selected ? ControlDesign.buttonInk : ControlDesign.secondary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(Capsule().fill(selected ? ControlDesign.ink : Color.clear))
-                        .overlay { Capsule().strokeBorder(ControlDesign.line, lineWidth: 0.5) }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(StreamLibraryFilter.allCases) { option in
+                    let selected = option == filter
+                    Button {
+                        withAnimation(.smooth) { filter = option }
+                    } label: {
+                        ControlMono(text: option.title, size: 9.5,
+                                    color: selected ? ControlDesign.buttonInk : ControlDesign.secondary)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(Capsule().fill(selected ? ControlDesign.ink : Color.clear))
+                            .overlay { Capsule().strokeBorder(ControlDesign.line, lineWidth: 0.5) }
+                            .contentShape(Rectangle().inset(by: -4))
+                    }
+                    .buttonStyle(ControlPressStyle())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                .buttonStyle(ControlPressStyle())
-                .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private var sectionLabel: some View {

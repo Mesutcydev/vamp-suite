@@ -10,6 +10,7 @@ final class ControlDeepLinkRouter: ObservableObject {
     static let shared = ControlDeepLinkRouter()
 
     enum Request: Equatable {
+        case openActiveSession
         case connectByID(UUID)
         case connectByName(String)
         case screenSharingEndpoint(hostname: String, port: UInt16, username: String?, displayName: String?)
@@ -48,6 +49,10 @@ final class ControlDeepLinkRouter: ObservableObject {
         )
 
         switch action {
+        case "session":
+            submit(.openActiveSession)
+            return true
+
         case "connect":
             if let idStr = query["id"], let uuid = UUID(uuidString: idStr) {
                 submit(.connectByID(uuid))

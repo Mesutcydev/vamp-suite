@@ -11,25 +11,34 @@ struct ControlLaunchView: View {
 
     var body: some View {
         Button(action: finish) {
-            ZStack {
-                ControlBackground()
-                VStack(spacing: 30) {
-                    ControlLaunchMark(connected: connected, reduceMotion: reduceMotion)
-                        .frame(width: 132, height: 132)
+            GeometryReader { proxy in
+                let isCompactHeight = proxy.size.height < 460
+                let markSize: CGFloat = isCompactHeight ? 88 : 132
+                let wordmarkSize: CGFloat = isCompactHeight ? 30 : 40
+                ZStack {
+                    ControlBackground()
+                    VStack(spacing: isCompactHeight ? 18 : 30) {
+                        ControlLaunchMark(connected: connected, reduceMotion: reduceMotion)
+                            .frame(width: markSize, height: markSize)
 
-                    VStack(spacing: 10) {
-                        ControlSerifWordmark(size: 40)
-                        Text(verbatim: "YOUR MAC, WITHIN REACH")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .tracking(2.2)
-                            .foregroundStyle(ControlDesign.secondary)
+                        VStack(spacing: 10) {
+                            ControlSerifWordmark(size: wordmarkSize)
+                            Text(verbatim: "YOUR MAC, WITHIN REACH")
+                                .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                .tracking(2.2)
+                                .foregroundStyle(ControlDesign.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .padding(.horizontal, ControlDesign.gutter)
+                        .opacity(typeVisible ? 1 : 0)
+                        .offset(y: reduceMotion || typeVisible ? 0 : 7)
                     }
-                    .opacity(typeVisible ? 1 : 0)
-                    .offset(y: reduceMotion || typeVisible ? 0 : 7)
+                    .offset(y: isCompactHeight ? -8 : -24)
                 }
-                .offset(y: -24)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Open Vamp Control")

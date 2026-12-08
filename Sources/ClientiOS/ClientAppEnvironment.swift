@@ -250,6 +250,10 @@ final class ClientAppEnvironment: ObservableObject {
     }
 
     #if canImport(UIKit)
+    /// Window-scoped screen from the active scene; updated by UI views so quality capability checks
+    /// follow the active display (e.g. iPhone Duo inner vs. outer panel) instead of deprecated `UIScreen.main`.
+    weak var activeWindowScreen: UIScreen?
+
     func supportsUltraQualityPreset(screen: UIScreen) -> Bool {
         Self.supportsUltraQualityPreset(
             isPhone: UIDevice.current.userInterfaceIdiom == .phone,
@@ -258,11 +262,29 @@ final class ClientAppEnvironment: ObservableObject {
             physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory
         )
     }
+
+    func effectivePreferredQualityPreset(screen: UIScreen?) -> StreamQualityPreset {
+        let resolved = performancePolicyService.profile(
+            preferredPreset: preferredQualityPreset,
+            lowPowerModeEnabled: lowPowerModeEnabled,
+            thermalState: .nominal
+        ).effectivePreset
+        let entitled = screen.map { supportsUltraQualityPreset(screen: $0) } ?? isUltraQualityEntitled
+        if resolved == .ultra && !entitled {
+            return .quality
+        }
+        return resolved
+    }
     #endif
 
     /// Ultra is available whenever the client hardware supports it.
     var isUltraQualityEntitled: Bool {
-        supportsUltraQualityPreset
+        #if canImport(UIKit)
+        if let screen = activeWindowScreen {
+            return supportsUltraQualityPreset(screen: screen)
+        }
+        #endif
+        return supportsUltraQualityPreset
     }
 
     var ultraQualityAvailabilityMessage: String? {
@@ -380,7 +402,8 @@ final class ClientAppEnvironment: ObservableObject {
         "iphone18,1", // iPhone 17 family (A19, 8 GB+)
         "iphone18,2",
         "iphone18,3",
-        "iphone18,4"
+        "iphone18,4",
+        "iphone19,4"  // iPhone Duo (inner panel 2853×2007 @3x)
     ]
 
     // MARK: - Idle Timer / Screen Sleep

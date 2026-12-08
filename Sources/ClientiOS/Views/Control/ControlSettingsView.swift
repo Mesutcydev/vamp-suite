@@ -17,8 +17,11 @@ struct ControlSettingsView: View {
     @State private var showsWalkthrough = false
     @State private var didResetTips = false
     @State private var copiedSSHKey = false
+    @State private var copiedSSHKeyTask: Task<Void, Never>?
     @StateObject private var trusted: ClientTrustedHostsViewModel
     @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
+    @AppStorage(ControlKeyboardTheme.storageKey) private var keyboardTheme = ControlKeyboardTheme.vampStudio
+    @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
     @AppStorage("client.liveActivity.enabled") private var liveActivityEnabled = true
     @AppStorage(PictureInPicturePreferences.autoStartKey) private var autoStartPiP = true
     @AppStorage("client.clipboard.enabled") private var clipboardEnabled = true
@@ -54,6 +57,35 @@ struct ControlSettingsView: View {
                         .accessibilityIdentifier("control.appearance")
                 }
 
+                ControlConfigSection(
+                    command: "config input",
+                    label: "Keyboard & Trackpad",
+                    note: "Vamp Studio is the default Mac keyboard. You can also change theme or trackpad speed live from the deck’s gear menu."
+                ) {
+                    ControlChoiceRow(
+                        key: "Keyboard",
+                        selection: $keyboardTheme,
+                        options: [
+                            (.vampStudio, "Vamp Studio"),
+                            (.liquidGlass, "Liquid Glass"),
+                            (.spaceBlack, "Space Black")
+                        ]
+                    )
+                    .accessibilityIdentifier("control.keyboard.theme")
+                    ControlRule()
+                    ControlChoiceRow(
+                        key: "Trackpad speed",
+                        selection: $trackpadSpeed,
+                        options: [
+                            (.slow, "Slow"),
+                            (.normal, "Normal"),
+                            (.fast, "Fast"),
+                            (.max, "Max")
+                        ]
+                    )
+                    .accessibilityIdentifier("control.trackpad.speed")
+                }
+
                 ControlConfigSection(command: "config stream", label: "Sync streaming",
                                      note: "Balanced is a good start on most networks.") {
                     ControlChoiceRow(key: "Quality", selection: $environment.preferredQualityPreset,
@@ -77,7 +109,7 @@ struct ControlSettingsView: View {
                             "Auto Picture in Picture",
                             detail: appLock.isEnabled
                                 ? "Paused while App Lock is on so your Mac never floats over other apps."
-                                : "Floats your Mac automatically when you swipe to another app.",
+                                : "Floats your Mac automatically when you swipe to another app (Sync & Screen Sharing).",
                             isOn: $autoStartPiP
                         )
                         .disabled(appLock.isEnabled)
@@ -94,7 +126,7 @@ struct ControlSettingsView: View {
                     ControlRule()
                     explainedToggle(
                         "Clipboard",
-                        detail: "Send and fetch text between this device and your Mac.",
+                        detail: "Send and fetch text between this device and your Mac (Sync & Screen Sharing).",
                         isOn: $clipboardEnabled
                     )
                     ControlRule()
@@ -139,6 +171,13 @@ struct ControlSettingsView: View {
                         UIPasteboard.general.string = SSHTunnelKeyStore.authorizedKeysLine()
                         AppHaptics.selection()
                         copiedSSHKey = true
+                        UIAccessibility.post(notification: .announcement, argument: String(localized: "Vamp Control SSH public key copied"))
+                        copiedSSHKeyTask?.cancel()
+                        copiedSSHKeyTask = Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(2.5))
+                            guard !Task.isCancelled else { return }
+                            copiedSSHKey = false
+                        }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             ControlValueRow(key: "SSH Tunnel Key", value: copiedSSHKey ? "Copied ✓" : "Copy ↗")
@@ -181,12 +220,12 @@ struct ControlSettingsView: View {
                 }
 
                 ControlConfigSection(command: "vamp help", label: "Guide & help",
-                                     note: "Learn setup, touch gestures, Terminal Mode, and fixes for common issues.") {
+                                     note: "Learn built-in Screen Sharing setup, Vamp Sync pairing, touch gestures, Terminal Mode, and fixes for common issues.") {
                     Button {
                         AppHaptics.selection()
                         guideTopic = .setup
                     } label: {
-                        ControlValueRow(key: "Vamp Control Guide", value: "→")
+                        ControlValueRow(key: "Setup & Screen Sharing Guide", value: "→")
                     }
                     .buttonStyle(ControlRowPressStyle())
                     .accessibilityIdentifier("control.settings.guide")
@@ -204,6 +243,14 @@ struct ControlSettingsView: View {
                         guideTopic = .terminal
                     } label: {
                         ControlValueRow(key: "Terminal & AI Agents", value: "→")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                    ControlRule()
+                    Button {
+                        AppHaptics.selection()
+                        guideTopic = .troubleshooting
+                    } label: {
+                        ControlValueRow(key: "Troubleshooting & Fixes", value: "→")
                     }
                     .buttonStyle(ControlRowPressStyle())
                     ControlRule()
@@ -235,7 +282,7 @@ struct ControlSettingsView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: "Vamp Control \(version)")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).textCase(.uppercase).tracking(1.1)
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold)).textCase(.uppercase).tracking(1.1)
                     Text("Made for the way you Mac.").font(.footnote)
                 }
                 .foregroundStyle(ControlDesign.secondary)
@@ -244,8 +291,9 @@ struct ControlSettingsView: View {
             .toggleStyle(ControlSwitchStyle())
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(removing: .title)
+            .controlHideInlineNavigationTitle()
             .task { await trusted.refresh() }
+            .onDisappear { copiedSSHKeyTask?.cancel() }
             .sheet(isPresented: $showsPaywall) {
                 StreamingPaywallView(unlockStore: unlock, usage: usage, onDismiss: { showsPaywall = false })
             }
@@ -259,14 +307,14 @@ struct ControlSettingsView: View {
                         }
                     }
                 )
-                .presentationSizing(.page)
+                .controlPresentationSizing(.page)
             }
             .sheet(isPresented: $showsWalkthrough) {
                 ControlOnboardingView { _ in
                     UserDefaults.standard.set(true, forKey: ControlGuidanceKeys.onboardingCompleted)
                     showsWalkthrough = false
                 }
-                .presentationSizing(.page)
+                .controlPresentationSizing(.page)
             }
         }
         .tint(ControlDesign.accent)
@@ -275,7 +323,7 @@ struct ControlSettingsView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Settings")
-                .font(.system(size: 30, weight: .regular, design: .serif))
+                .font(.system(.title, design: .serif))
                 .foregroundStyle(ControlDesign.ink)
                 .accessibilityAddTraits(.isHeader)
             Text("How Vamp Control looks and connects on this device.").font(.subheadline).foregroundStyle(ControlDesign.secondary)
@@ -314,29 +362,42 @@ struct ControlSettingsView: View {
 }
 
 /// A scrolling Control page on the ambient backdrop, laid out on the shared grid.
-/// One scrolling column of sections. On an open Duo held like a book, `trailing` becomes a
-/// second page right of the crease; everywhere else it follows `content` in the same column.
+/// One scrolling column of sections on compact screens. On an open Duo held like a book
+/// OR a regular-height wide iPad, `trailing` becomes a second column; everywhere else it follows `content`.
 struct ControlPage<Content: View, Trailing: View>: View {
     private let content: Content
     private let trailing: Trailing
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var fold: ControlFold?
+    @State private var layoutWidth: CGFloat = 0
 
     init(@ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
         self.content = content()
         self.trailing = trailing()
     }
 
+    private var showsTwoColumns: Bool {
+        guard Trailing.self != EmptyView.self else { return false }
+        if let fold, fold.isVertical { return true }
+        return layoutWidth >= ControlDesign.wideMinWidth && verticalSizeClass == .regular
+    }
+
     var body: some View {
         ScrollView {
             Group {
-                if let fold, fold.isVertical, Trailing.self != EmptyView.self {
-                    HStack(alignment: .top, spacing: ControlFold.gutter * 2) {
-                        column { content }.frame(width: max(fold.crease - ControlFold.gutter, 240), alignment: .leading)
+                if showsTwoColumns {
+                    let spacing = fold.map(\.bandThickness) ?? ControlDesign.section
+                    HStack(alignment: .top, spacing: spacing) {
+                        if let fold, fold.isVertical {
+                            column { content }.frame(width: max(fold.primaryEnd, 240), alignment: .leading)
+                        } else {
+                            column { content }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         column { trailing }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxWidth: ControlDesign.wideMaxWidth, alignment: .leading)
                 } else {
-                    column { content; trailing }.frame(maxWidth: ControlDesign.maxWidth, alignment: .leading)
+                    column { content; trailing }.frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
                 }
             }
             .background { ControlHingeReader(fold: $fold) }
@@ -345,7 +406,9 @@ struct ControlPage<Content: View, Trailing: View>: View {
             .padding(.bottom, ControlDesign.section)
             .frame(maxWidth: .infinity)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { layoutWidth = $0 }
         .animation(.smooth, value: fold)
+        .animation(.smooth, value: showsTwoColumns)
         .background { ControlBackground() }
     }
 
@@ -430,37 +493,118 @@ struct ControlToggleStyle: ToggleStyle {
 }
 
 /// `key` above a row of capsules, the chosen one filled: a segmented control in mono.
+/// Automatically stacks cleanly on narrow 320–375 pt viewports or Accessibility Dynamic Type sizes.
 struct ControlChoiceRow<Value: Hashable>: View {
     let key: LocalizedStringKey
     @Binding var selection: Value
     let options: [(Value, LocalizedStringKey)]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var rowWidth: CGFloat = 340
+
     var body: some View {
         VStack(alignment: .leading, spacing: ControlDesign.gap) {
             Text(key).foregroundStyle(ControlDesign.secondary)
-            HStack(spacing: 4) {
-                ForEach(options.indices, id: \.self) { index in
-                    let (value, title) = options[index]
-                    let isOn = selection == value
-                    Button {
-                        AppHaptics.selection()
-                        selection = value
-                    } label: {
-                        Text(title).font(.subheadline.weight(.semibold))
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                            .foregroundStyle(isOn ? ControlDesign.buttonInk : ControlDesign.ink)
-                            .frame(maxWidth: .infinity, minHeight: ControlDesign.smallButtonHeight)
-                            .background(isOn ? ControlDesign.accent : .clear, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                }
+            if dynamicTypeSize.isAccessibilitySize {
+                verticalOptions
+            } else if rowWidth < 300 || dynamicTypeSize >= .xxxLarge {
+                wrappedGridOptions
+            } else {
+                horizontalTrack
             }
-            .padding(4)
-            .background(ControlDesign.ink.opacity(0.06), in: Capsule())
-            .animation(.snappy(duration: 0.2), value: selection)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
         .padding(.vertical, ControlDesign.stack)
+    }
+
+    private var horizontalTrack: some View {
+        HStack(spacing: 4) {
+            ForEach(options.indices, id: \.self) { index in
+                let (value, title) = options[index]
+                let isOn = selection == value
+                Button {
+                    AppHaptics.selection()
+                    selection = value
+                } label: {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                        .padding(.horizontal, 6)
+                        .foregroundStyle(isOn ? ControlDesign.buttonInk : ControlDesign.ink)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(isOn ? ControlDesign.accent : .clear, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(ControlDesign.ink.opacity(0.06), in: Capsule())
+        .animation(.snappy(duration: 0.2), value: selection)
+    }
+
+    private var wrappedGridOptions: some View {
+        let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+        return LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(options.indices, id: \.self) { index in
+                let (value, title) = options[index]
+                let isOn = selection == value
+                Button {
+                    AppHaptics.selection()
+                    selection = value
+                } label: {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(isOn ? ControlDesign.buttonInk : ControlDesign.ink)
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(isOn ? ControlDesign.accent : ControlDesign.ink.opacity(0.06), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: selection)
+    }
+
+    private var verticalOptions: some View {
+        VStack(spacing: 6) {
+            ForEach(options.indices, id: \.self) { index in
+                let (value, title) = options[index]
+                let isOn = selection == value
+                Button {
+                    AppHaptics.selection()
+                    selection = value
+                } label: {
+                    HStack {
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: ControlDesign.gap)
+                        if isOn {
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.bold))
+                        }
+                    }
+                    .foregroundStyle(isOn ? ControlDesign.buttonInk : ControlDesign.ink)
+                    .padding(.horizontal, ControlDesign.stack)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget, alignment: .leading)
+                    .background(
+                        isOn ? ControlDesign.accent : ControlDesign.ink.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: selection)
     }
 }
 
@@ -472,20 +616,25 @@ struct ControlTrustedMacsView: View {
     /// This device's fingerprint, shown beside the list in the Trusted tab.
     var deviceFingerprint: String?
     @State private var forgetAction: (() -> Void)?
+    @State private var forgetDialogTitle: LocalizedStringKey = "Remove this Mac’s pairing?"
+    @State private var forgetDialogMessage: LocalizedStringKey = "You’ll need to pair again before reconnecting."
+    @State private var forgetConfirmLabel: LocalizedStringKey = "Remove pairing"
     @State private var showsForget = false
     @State private var showsPairingGuide = false
+    @State private var editingScreenSharingHost: SavedScreenSharingHost?
+    @State private var pinnedSSHHosts: [(hostPort: String, fingerprint: String)] = []
 
     var body: some View {
         ControlPage {
             if trusted.trustedHosts.isEmpty && companion.savedAssistants.isEmpty && screenSharing.savedHosts.isEmpty {
                 VStack(alignment: .leading, spacing: ControlDesign.gap) {
-                    ControlPrompt(command: "ls paired", label: "Paired Macs")
+                    ControlPrompt(command: "ls paired", label: "Paired & Saved Macs")
                     VStack(alignment: .leading, spacing: ControlDesign.stack) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("No paired Macs yet")
+                            Text("No saved or paired Macs yet")
                                 .font(.headline)
                                 .foregroundStyle(ControlDesign.ink)
-                            Text("When you connect to a Mac for the first time, compare the fingerprint shown here with Vamp Sync on your Mac and click Approve. Trusted Macs appear here so you can review or revoke them anytime.")
+                            Text("Connect via built-in macOS Screen Sharing (passwords stay in Apple Keychain on this device) or pair with Vamp Sync by comparing fingerprints once. Saved and trusted Macs appear here so you can edit or remove them anytime.")
                                 .font(.subheadline)
                                 .foregroundStyle(ControlDesign.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -494,7 +643,7 @@ struct ControlTrustedMacsView: View {
                             AppHaptics.selection()
                             showsPairingGuide = true
                         } label: {
-                            ControlCapsule(title: "How pairing works", symbol: "book")
+                            ControlCapsule(title: "Setup & pairing guide", symbol: "book")
                         }
                         .buttonStyle(ControlPressStyle())
                     }
@@ -511,6 +660,9 @@ struct ControlTrustedMacsView: View {
                         pairedRow(name: host.displayName,
                                   detail: ControlConnectionProgress.grouped(host.fingerprint),
                                   action: "Revoke") {
+                            forgetDialogTitle = "Revoke this Mac’s pairing?"
+                            forgetDialogMessage = "Vamp Sync will ask for approval again next time you connect."
+                            forgetConfirmLabel = "Revoke pairing"
                             forgetAction = { Task { await trusted.forget(host) } }
                             showsForget = true
                         }
@@ -519,13 +671,71 @@ struct ControlTrustedMacsView: View {
             }
             if !screenSharing.savedHosts.isEmpty {
                 ControlConfigSection(command: "ls saved --screensharing", label: "Mac Screen Sharing",
-                                     note: "Forgetting a Mac removes its address and any Keychain password stored on this device.") {
+                                     note: "Edit credentials/SSH settings anytime. Forgetting a Mac removes its address, SSH host pin, and Keychain password from this device.") {
                     ForEach(Array(screenSharing.savedHosts.enumerated()), id: \.element.id) { index, host in
                         if index > 0 { ControlRule() }
-                        pairedRow(name: host.displayName,
-                                  detail: "\(host.hostname):\(host.port)\(host.username.isEmpty ? "" : " · \(host.username)")",
-                                  action: "Forget") {
-                            forgetAction = { screenSharing.forgetHost(host.id) }
+                        let info = VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: host.displayName).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+                            Text(verbatim: "\(host.hostname):\(host.port)\(host.username.isEmpty ? "" : " · \(host.username)")\(host.usesSSHTunnel ? " · SSH" : "")")
+                                .font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        let rowActions = HStack(spacing: 6) {
+                            Button {
+                                AppHaptics.selection()
+                                editingScreenSharingHost = host
+                            } label: {
+                                ControlCapsule(title: "Edit")
+                            }
+                            .buttonStyle(ControlPressStyle())
+
+                            Button {
+                                forgetDialogTitle = "Forget \(host.displayName)?"
+                                forgetDialogMessage = "This removes the saved Mac, its SSH host-key pin, and any password stored in Apple Keychain."
+                                forgetConfirmLabel = "Forget Mac"
+                                forgetAction = {
+                                    screenSharing.forgetHost(host.id)
+                                    pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
+                                }
+                                showsForget = true
+                            } label: {
+                                ControlCapsule(title: "Forget", style: .end)
+                            }
+                            .buttonStyle(ControlPressStyle())
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: ControlDesign.gap) {
+                                info.frame(minWidth: 160, alignment: .leading)
+                                Spacer(minLength: ControlDesign.gap)
+                                rowActions
+                            }
+                            VStack(alignment: .leading, spacing: ControlDesign.gap) {
+                                info
+                                rowActions
+                            }
+                        }
+                        .padding(.vertical, ControlDesign.stack)
+                    }
+                }
+            }
+            if !pinnedSSHHosts.isEmpty {
+                ControlConfigSection(command: "ssh-keygen -l", label: "Pinned SSH Host Keys",
+                                     note: "Vamp Control remembers each SSH server’s host key on first connect. Reset a pin only if you reinstalled macOS or changed that Mac’s IP.") {
+                    ForEach(Array(pinnedSSHHosts.enumerated()), id: \.element.hostPort) { index, entry in
+                        if index > 0 { ControlRule() }
+                        pairedRow(name: entry.hostPort, detail: entry.fingerprint, action: "Reset") {
+                            forgetDialogTitle = "Reset SSH host key for \(entry.hostPort)?"
+                            forgetDialogMessage = "Vamp Control will trust the Mac’s new SSH host key the next time you connect. Only reset if you reinstalled macOS or reassigned this IP."
+                            forgetConfirmLabel = "Reset Host Key"
+                            forgetAction = {
+                                if let colon = entry.hostPort.lastIndex(of: ":"),
+                                   let port = UInt16(entry.hostPort[entry.hostPort.index(after: colon)...]) {
+                                    let host = String(entry.hostPort[..<colon])
+                                    SSHTunnelKeyStore.clearPinnedFingerprint(host: host, port: port)
+                                }
+                                pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
+                            }
                             showsForget = true
                         }
                     }
@@ -536,6 +746,9 @@ struct ControlTrustedMacsView: View {
                     ForEach(Array(companion.savedAssistants.enumerated()), id: \.element.id) { index, saved in
                         if index > 0 { ControlRule() }
                         pairedRow(name: saved.displayName, detail: saved.address, action: "Forget") {
+                            forgetDialogTitle = "Forget \(saved.displayName)?"
+                            forgetDialogMessage = "You’ll need its pairing code to connect again."
+                            forgetConfirmLabel = "Forget Mac"
                             forgetAction = { companion.forget(saved) }
                             showsForget = true
                         }
@@ -559,31 +772,60 @@ struct ControlTrustedMacsView: View {
             }
         }
         .navigationTitle("Paired Macs")
-        .task { await trusted.refresh() }
-        .confirmationDialog("Remove this Mac’s pairing?", isPresented: $showsForget, titleVisibility: .visible) {
-            Button("Remove pairing", role: .destructive) { forgetAction?(); forgetAction = nil }
+        .task {
+            pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
+            await trusted.refresh()
+        }
+        .confirmationDialog(forgetDialogTitle, isPresented: $showsForget, titleVisibility: .visible) {
+            Button(forgetConfirmLabel, role: .destructive) { forgetAction?(); forgetAction = nil }
             Button("Cancel", role: .cancel) { forgetAction = nil }
-        } message: { Text("You’ll need to pair again before reconnecting.") }
+        } message: { Text(forgetDialogMessage) }
         .sheet(isPresented: $showsPairingGuide) {
             ControlGuideView(initialTopic: .setup)
-                .presentationSizing(.page)
+                .controlPresentationSizing(.page)
+        }
+        .sheet(item: $editingScreenSharingHost) { host in
+            ScreenSharingCredentialsSheet(
+                host: host,
+                initialPassword: screenSharing.savedPassword(for: host.id) ?? "",
+                allowsEditingEndpoint: true,
+                onSaveOnly: { updatedHost, password in
+                    _ = screenSharing.saveHost(updatedHost, password: password)
+                    pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
+                    editingScreenSharingHost = nil
+                }
+            ) { updatedHost, password in
+                _ = screenSharing.saveHost(updatedHost, password: password)
+                pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
+                editingScreenSharingHost = nil
+            }
+            .controlPresentationSizing(.form)
         }
     }
 
     private func pairedRow(name: String, detail: String, action: LocalizedStringKey,
                            perform: @escaping () -> Void) -> some View {
-        HStack(alignment: .top, spacing: ControlDesign.stack) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: name).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
-                Text(verbatim: detail).font(.system(size: 12, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+        let info = VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: name).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+            Text(verbatim: detail).font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        let actionButton = Button(action: perform) {
+            ControlCapsule(title: action, style: .end)
+        }
+        .buttonStyle(ControlPressStyle())
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: ControlDesign.stack) {
+                info.frame(minWidth: 200, alignment: .leading)
+                Spacer(minLength: ControlDesign.gap)
+                actionButton
             }
-            Spacer(minLength: ControlDesign.gap)
-            Button(action: perform) {
-                ControlCapsule(title: action, style: .end)
+            VStack(alignment: .leading, spacing: ControlDesign.gap) {
+                info
+                actionButton
             }
-            .buttonStyle(ControlPressStyle())
         }
         .padding(.vertical, ControlDesign.stack)
     }

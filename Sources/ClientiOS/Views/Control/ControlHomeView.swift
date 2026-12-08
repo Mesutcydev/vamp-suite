@@ -28,9 +28,13 @@ struct ControlHomeView: View {
     @ObservedObject private var deepLinkRouter = ControlDeepLinkRouter.shared
     @State private var showsPaywall = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Set when leaving the app browser for the desktop, so the desktop view asks the host for its display back.
     @State private var restoresDesktop = false
     @State private var showsAddMac = false
+    /// Preferred tab when opening Add a Mac (e.g. from Screen Sharing checklist CTA).
+    @State private var preferredAddMacSource: ControlMacSource? = nil
     /// Add a Mac as the right page of an open Duo, beside the list, instead of a sheet across the crease.
     @State private var addsMacOnPage = false
     /// First-launch walkthrough and contextual guide sheets.
@@ -53,12 +57,13 @@ struct ControlHomeView: View {
     @State private var appeared = false
     /// Where an open foldable's crease crosses the content, in content points (iPhone Duo inner panel).
     @State private var fold: ControlFold?
-    /// Duo panels keep the status bar in a side column, so they have no top inset.
-    @State private var windowTopInset: CGFloat = 59
     /// The Mac shown on the stage page of a two-page layout. Rows pick it; nil means the first Mac.
     @State private var stagedHostID: UUID?
-    /// Unfolded iPhone Duo (951 pt), iPad, and wide landscape get two pages.
-    private var isWide: Bool { layoutSize.width >= ControlDesign.wideMinWidth }
+    /// Unfolded iPhone Duo (951 pt) and iPad regular-height layouts get two pages.
+    /// Requiring regular vertical size class prevents Plus/Max iPhones in landscape (compact height) from cramping two columns.
+    private var isWide: Bool {
+        layoutSize.width >= ControlDesign.wideMinWidth && verticalSizeClass == .regular
+    }
     /// Two pages side by side (book): the library on the left, the stage on the right.
     private var hasPages: Bool { fold.map(\.isVertical) ?? isWide }
     /// The Duo held like a laptop: the stage above the crease, the library below it.
@@ -77,6 +82,7 @@ struct ControlHomeView: View {
         let hostname: String
         let port: UInt16
         let initialPassword: String
+        var isEditingSaved: Bool = false
     }
 
     private enum SessionDestination: String, Identifiable {
@@ -109,13 +115,20 @@ struct ControlHomeView: View {
     private var isEmpty: Bool { macCount == 0 }
     private var availableCount: Int {
         syncHosts.filter(\.isAvailable).count
-            + savedScreenSharingHosts.filter { screenSharing.isReachableLocally($0) || $0.isTailscale || $0.isLoopbackTunnel }.count
+            + savedScreenSharingHosts.filter {
+                screenSharing.isReachableLocally($0) || $0.isTailscale || $0.isLoopbackTunnel || $0.usesSSHTunnel
+            }.count
             + nearbyScreenSharingHosts.count
             + companion.savedAssistants.filter { companion.availabilityByAddress[$0.address] == .reachable }.count
     }
     /// A desktop session kept running behind Home (the stream's Macs button minimizes it).
     private var isLive: Bool { coordinator.phase == .receiving && !coordinator.appStreamingOnlySession }
-    private var isBusy: Bool { connectingHost != nil || companion.isPairing }
+    /// A pending host confirmation always gets its card, whichever path started the
+    /// connection: a prompt nobody can see would stall pairing until it times out.
+    private var isShowingConnectionProgress: Bool {
+        connectingHost != nil || companion.isPairing || coordinator.pendingHostConfirmation != nil
+    }
+    private var isBusy: Bool { isShowingConnectionProgress }
     private var hasPairedMac: Bool {
         syncHosts.contains(where: \.isSaved)
             || !savedScreenSharingHosts.isEmpty
@@ -126,21 +139,47 @@ struct ControlHomeView: View {
         !checklistDismissed && !isLive && !hasPairedMac
     }
 
+    /// The wordmark in the nav bar. fixedSize stops it squeezing to "Va…"; hidden shared background drops its glass capsule.
+    @ToolbarContentBuilder
+    private var wordmarkToolbarItem: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) {
+                ControlSerifWordmark()
+                    .fixedSize()
+            }
+            .sharedBackgroundVisibility(.hidden)
+            .controlHorizontalOnly()
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                ControlSerifWordmark()
+                    .fixedSize()
+            }
+            .controlHorizontalOnly()
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 content
-                    .background { ControlHingeReader(fold: $fold) }
+                    .opacity(isShowingConnectionProgress && !hasPages ? 0.45 : 1)
                     .padding(.horizontal, ControlDesign.gutter)
                     .padding(.top, ControlDesign.gap)
                     .padding(.bottom, ControlDesign.section)
                     .frame(maxWidth: .infinity)
+            }
+            .background {
+                ControlHingeReader(fold: $fold)
+                ControlWindowScreenReader { screen in
+                    environment.activeWindowScreen = screen
+                }
             }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { layoutSize = $0 }
             .animation(.smooth, value: fold)
             .animation(.smooth, value: isWide)
             .animation(.smooth, value: notice)
             .animation(.smooth, value: isLive)
+            .animation(.smooth, value: isShowingConnectionProgress)
             .task(id: isLive) {
                 // Keeps each Mac's card close to its screen as the session ends. Desktop sessions
                 // only: an app-window session is not a picture of the Mac. Skip while backgrounded
@@ -154,6 +193,10 @@ struct ControlHomeView: View {
             }
             #if SCREENSHOTS
             .onReceive(hosts.$hosts) { thumbnails.seedSamples(for: $0.map(\.id)) }
+            .onReceive(screenSharing.$savedHosts) { thumbnails.seedSamples(for: $0.map(\.id)) }
+            .onAppear {
+                thumbnails.seedSamples(for: hosts.hosts.map(\.id) + screenSharing.savedHosts.map(\.id))
+            }
             .task {
                 // Screenshot builds only: `-VampSampleSession YES` opens the session view on the first
                 // fictional desktop, with no Mac connected.
@@ -169,27 +212,63 @@ struct ControlHomeView: View {
             #endif
             .background { ControlBackground() }
             .refreshable { await refresh() }
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) { topBar }
-            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { windowTopInset = $0 }
-            .onAppear { appeared = true }
-            .safeAreaInset(edge: .bottom) {
-                Group {
-                    // A pending host confirmation always gets its card, whichever path started the
-                    // connection: a prompt nobody can see would stall pairing until it times out.
-                    if connectingHost != nil || companion.isPairing || coordinator.pendingHostConfirmation != nil {
-                        ControlConnectionProgress(name: connectingHost?.title ?? coordinator.pendingHostConfirmation?.hostName,
-                                                  fingerprint: connectingHost == nil ? nil : environment.clientIdentity.publicKeyFingerprint,
-                                                  isApproved: coordinator.phase == .waitingForMedia,
-                                                  hostConfirmation: coordinator.pendingHostConfirmation,
-                                                  usesOlderSync: connectingHost != nil && coordinator.hostUsesLegacyHandshake,
-                                                  onConfirmHost: coordinator.confirmPendingHost,
-                                                  onCancel: cancelConnection)
+            .navigationBarTitleDisplayMode(.inline)
+            #if SCREENSHOTS
+            .modifier(DisableDuoVerticalBarModifier())
+            #endif
+            .toolbar {
+                wordmarkToolbarItem
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        AppHaptics.selection()
+                        guideTopic = !hasPairedMac ? .setup : .controls
+                    } label: {
+                        Label("Guide & help", systemImage: "questionmark")
                     }
+                    .accessibilityIdentifier("control.guideTop")
+
+                    Button {
+                        addMac()
+                    } label: {
+                        Label("Add a Mac", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("control.addMacTop")
+                    .disabled(isBusy)
                 }
-                .frame(width: stagePageWidth)
-                .frame(maxWidth: .infinity, alignment: hasPages ? .trailing : .center)
-                .padding(.horizontal, ControlDesign.gutter).padding(.bottom, ControlDesign.gap)
+            }
+            .onAppear { appeared = true }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isShowingConnectionProgress {
+                    let progressCard = ControlConnectionProgress(
+                        name: connectingHost?.title ?? coordinator.pendingHostConfirmation?.hostName,
+                        fingerprint: connectingHost == nil ? nil : environment.clientIdentity.publicKeyFingerprint,
+                        isApproved: coordinator.phase == .waitingForMedia,
+                        hostConfirmation: coordinator.pendingHostConfirmation,
+                        usesOlderSync: connectingHost != nil && coordinator.hostUsesLegacyHandshake,
+                        onConfirmHost: coordinator.confirmPendingHost,
+                        onCancel: cancelConnection
+                    )
+                    Group {
+                        if verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize {
+                            ScrollView {
+                                progressCard
+                            }
+                            .frame(maxHeight: max(layoutSize.height * 0.58, 220))
+                        } else {
+                            progressCard
+                        }
+                    }
+                    .frame(width: stagePageWidth)
+                    .frame(maxWidth: .infinity, alignment: hasPages ? .trailing : .center)
+                    .padding(.horizontal, ControlDesign.gutter)
+                    .padding(.top, ControlDesign.stack)
+                    .padding(.bottom, ControlDesign.gap)
+                    .background {
+                        if !hasPages { ControlEdgeFade(edge: .bottom) }
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -200,13 +279,18 @@ struct ControlHomeView: View {
                 }, onConnectScreenSharing: { host, password in
                     addsMacOnPage = false
                     connectScreenSharing(host, passwordOverride: password)
-                }, onClose: {
+                }, initialSource: preferredAddMacSource, onClose: {
                     addsMacOnPage = false
+                    preferredAddMacSource = nil
                     presentPairedCompanion()
                 })
-                // The right page, from just past the crease to the trailing edge.
-                .frame(width: max(layoutSize.width - fold.crease - ControlDesign.gutter - ControlFold.gutter, 320))
+                // The right page, from the hardware secondary edge to the trailing edge.
+                .frame(width: max(layoutSize.width - fold.secondaryStart, 320))
                 .frame(maxHeight: .infinity)
+                .clipped()
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(ControlDesign.line).frame(width: 0.6)
+                }
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
@@ -218,26 +302,34 @@ struct ControlHomeView: View {
                 showsAddMac = true
             }
         }
-        .sheet(isPresented: $showsAddMac, onDismiss: presentPairedCompanion) {
+        .sheet(isPresented: $showsAddMac, onDismiss: {
+            preferredAddMacSource = nil
+            presentPairedCompanion()
+        }) {
             ControlAddMacView(hosts: hosts, companion: companion, screenSharing: screenSharing, onConnectSync: { host in
                 showsAddMac = false
                 connect(host)
             }, onConnectScreenSharing: { host, password in
                 showsAddMac = false
                 connectScreenSharing(host, passwordOverride: password)
-            })
-            .presentationSizing(.form)
+            }, initialSource: preferredAddMacSource)
+            .controlPresentationSizing(.form)
         }
         .sheet(item: $pendingScreenSharingAuth) { pending in
             ScreenSharingCredentialsSheet(
                 host: pending.host,
-                initialPassword: pending.initialPassword
+                initialPassword: pending.initialPassword,
+                allowsEditingEndpoint: true,
+                onSaveOnly: pending.isEditingSaved ? { updatedHost, password in
+                    _ = screenSharing.saveHost(updatedHost, password: password)
+                    pendingScreenSharingAuth = nil
+                } : nil
             ) { updatedHost, password in
                 let saved = screenSharing.saveHost(updatedHost, password: password)
                 pendingScreenSharingAuth = nil
                 connectScreenSharing(saved, passwordOverride: password)
             }
-            .presentationSizing(.form)
+            .controlPresentationSizing(.form)
         }
         .sheet(isPresented: $showsPaywall) {
             StreamingPaywallView(unlockStore: unlock, usage: usage, onDismiss: { showsPaywall = false })
@@ -258,7 +350,7 @@ struct ControlHomeView: View {
                     }
                 }
             )
-            .presentationSizing(.page)
+            .controlPresentationSizing(.page)
         }
         .sheet(isPresented: $showsOnboarding, onDismiss: {
             onboardingCompleted = true
@@ -273,7 +365,7 @@ struct ControlHomeView: View {
                     }
                 }
             }
-            .presentationSizing(.page)
+            .controlPresentationSizing(.page)
         }
         .fullScreenCover(item: $destination) { destination in
             switch destination {
@@ -293,11 +385,19 @@ struct ControlHomeView: View {
                         connectHostname: active.hostname,
                         connectPort: active.port,
                         credentials: active.credentials,
+                        appLock: appLock,
                         onUpdateCredentials: { updatedHost, newPassword in
                             _ = screenSharing.saveHost(updatedHost, password: newPassword)
                         },
                         onConnected: { hostID in
                             screenSharing.markConnected(hostID)
+                        },
+                        onConnectionStateChanged: { connected in
+                            if connected {
+                                usage.startSession()
+                            } else if coordinator.phase != .receiving {
+                                usage.stopSession()
+                            }
                         },
                         onThumbnail: { image in
                             thumbnails.record(image, for: active.host.id)
@@ -371,9 +471,17 @@ struct ControlHomeView: View {
             configurePictureInPicture()
             renderer.startReceiving()
             stats.start(refreshInterval: 1)
+            #if SCREENSHOTS
+            if !UserDefaults.standard.bool(forKey: "VampScreenshotDisableLiveDiscovery") {
+                screenSharing.start()
+                await hosts.start()
+                await companion.refreshAvailability()
+            }
+            #else
             screenSharing.start()
             await hosts.start()
             await companion.refreshAvailability()
+            #endif
             #if !SCREENSHOTS
             if !onboardingCompleted {
                 let storedPeers = (try? await environment.trustedPeerStore.trustedPeers()) ?? []
@@ -517,17 +625,19 @@ struct ControlHomeView: View {
 
     @ViewBuilder private var content: some View {
         if isLaptop, let fold {
-            // Duo held like a laptop: the Mac's screen stands above the crease, the library lies below.
-            VStack(alignment: .leading, spacing: ControlFold.gutter * 2) {
-                hero(fitting: fold.crease - ControlFold.gutter)
-                    .frame(height: max(fold.crease - ControlFold.gutter, 0), alignment: .bottom)
+            // Duo held like a laptop: the Mac's screen stands above the hardware fold band, the library lies below.
+            let upperSpan = max(fold.primaryEnd - ControlDesign.gap, 160)
+            VStack(alignment: .leading, spacing: fold.bandThickness) {
+                hero(fitting: upperSpan)
+                    .frame(height: upperSpan, alignment: .bottom)
                 library
             }
             .frame(maxWidth: ControlDesign.maxWidth, alignment: .leading)
         } else if hasPages {
-            // Unfolded Duo held like a book: the pages split exactly at the crease, so nothing
-            // straddles the fold. The library is the left page; the chosen Mac's stage the right.
-            HStack(alignment: .top, spacing: fold == nil ? ControlDesign.section : ControlFold.gutter * 2) {
+            // Unfolded Duo held like a book: the pages split cleanly around the hardware fold band
+            // so neither column straddles the crease. The library is the left page; the chosen Mac's stage the right.
+            let pageSpacing = fold.map(\.bandThickness) ?? ControlDesign.section
+            HStack(alignment: .top, spacing: pageSpacing) {
                 library.frame(width: libraryPageWidth, alignment: .leading)
                 stage.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -542,7 +652,7 @@ struct ControlHomeView: View {
                 promo
                 footnote
             }
-            .frame(maxWidth: ControlDesign.maxWidth, alignment: .leading)
+            .frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
         }
     }
 
@@ -562,13 +672,14 @@ struct ControlHomeView: View {
     }
 
     private var libraryPageWidth: CGFloat {
-        fold.map { max($0.crease - ControlFold.gutter, 240) } ?? 340
+        // Subtract leading horizontal gutter so the left column stops cleanly at `fold.primaryEnd`.
+        fold.map { max($0.primaryEnd - ControlDesign.gutter, 240) } ?? 340
     }
 
     /// The right page's width in the scroll view, for overlays that must stay on it.
     private var stagePageWidth: CGFloat? {
         guard hasPages, layoutSize.width > 0 else { return nil }
-        let spacing = fold == nil ? ControlDesign.section : ControlFold.gutter * 2
+        let spacing = fold.map(\.bandThickness) ?? ControlDesign.section
         let content = min(layoutSize.width - ControlDesign.gutter * 2, ControlDesign.wideMaxWidth)
         return max(content - libraryPageWidth - spacing, 280)
     }
@@ -579,8 +690,46 @@ struct ControlHomeView: View {
         VStack(alignment: .leading, spacing: ControlDesign.section) {
             hero
             if !isEmpty && !isLive {
-                ControlSessionSetup(environment: environment)
+                if let saved = heroScreenSharing {
+                    ControlConfigSection(command: "config rfb", label: "Screen Sharing options",
+                                         note: "Built-in macOS Screen Sharing uses your Mac’s own sharing service. Adjust responsiveness, fit, and View Only anytime from the in-session ⋯ menu.") {
+                        Button {
+                            let target = screenSharing.resolvedConnectTarget(for: saved)
+                            pendingScreenSharingAuth = PendingScreenSharingAuth(
+                                host: saved,
+                                hostname: target.hostname,
+                                port: target.port,
+                                initialPassword: screenSharing.savedPassword(for: saved.id) ?? "",
+                                isEditingSaved: true
+                            )
+                        } label: {
+                            ControlValueRow(key: "Edit Connection & Credentials", value: "→")
+                        }
+                        .buttonStyle(ControlRowPressStyle())
+                        ControlRule()
+                        Button {
+                            guideTopic = .setup
+                        } label: {
+                            ControlValueRow(key: "Screen Sharing Guide & Tips", value: "→")
+                        }
+                        .buttonStyle(ControlRowPressStyle())
+                    }
                     .controlAppear(appeared, delay: 0.14)
+                } else if heroNearbyScreenSharing != nil {
+                    ControlConfigSection(command: "screensharing", label: "Ready without a Mac app",
+                                         note: "Tap Connect above to sign in with your Mac short username (run `whoami` in Terminal if unsure) and login password.") {
+                        Button {
+                            guideTopic = .setup
+                        } label: {
+                            ControlValueRow(key: "Screen Sharing Guide & Tips", value: "→")
+                        }
+                        .buttonStyle(ControlRowPressStyle())
+                    }
+                    .controlAppear(appeared, delay: 0.14)
+                } else {
+                    ControlSessionSetup(environment: environment)
+                        .controlAppear(appeared, delay: 0.14)
+                }
             }
         }
     }
@@ -592,7 +741,7 @@ struct ControlHomeView: View {
                 hasDiscoveredMac: !syncHosts.isEmpty || !nearbyScreenSharingHosts.isEmpty,
                 hasPairedMac: hasPairedMac,
                 isRefreshing: isRefreshing,
-                onAddMac: addMac,
+                onAddMac: { preferred in addMac(preferred) },
                 onRefresh: { Task { await refresh() } },
                 onOpenGuide: { guideTopic = $0 },
                 onDismiss: {
@@ -607,33 +756,6 @@ struct ControlHomeView: View {
     @ViewBuilder private var promo: some View {
         if !isLive && !showsChecklist {
             ControlPromoCard().controlAppear(appeared, delay: 0.16)
-        }
-    }
-
-    private var topBar: some View {
-        HStack(spacing: ControlDesign.gap) {
-            ControlSerifWordmark()
-            Spacer()
-            ControlGlassIconButton(symbol: "questionmark", label: "Guide & help") {
-                AppHaptics.selection()
-                guideTopic = isEmpty ? .setup : .controls
-            }
-            .accessibilityIdentifier("control.guideTop")
-            ControlGlassIconButton(symbol: "plus", label: "Add a Mac") { addMac() }
-                .accessibilityIdentifier("control.addMacTop")
-                .disabled(isBusy)
-        }
-        .padding(.horizontal, ControlDesign.gutter)
-        .padding(.top, windowTopInset < 20 ? ControlDesign.inset : ControlDesign.gap / 2)
-        .padding(.bottom, ControlDesign.stack)
-        .frame(maxWidth: isWide ? ControlDesign.wideMaxWidth + 40 : .infinity)
-        .frame(maxWidth: .infinity)
-        .background {
-            LinearGradient(stops: [.init(color: ControlDesign.canvas, location: 0),
-                                   .init(color: ControlDesign.canvas.opacity(0.88), location: 0.6),
-                                   .init(color: ControlDesign.canvas.opacity(0), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea(edges: .top)
         }
     }
 
@@ -656,7 +778,7 @@ struct ControlHomeView: View {
                     Text("\(Text("\(availableCount) of \(macCount) ready")) · \(Text(networkLabel))")
                 }
             }
-            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .font(.system(.caption2, design: .monospaced).weight(.semibold))
             .textCase(.uppercase).tracking(1.1)
             .foregroundStyle(ControlDesign.secondary)
             .lineLimit(1).minimumScaleFactor(0.8)
@@ -671,6 +793,7 @@ struct ControlHomeView: View {
             return isTailscale(host) ? "tailscale · no relay" : "local · no relay"
         }
         if let saved = savedScreenSharingHosts.first {
+            if saved.usesSSHTunnel { return "ssh tunnel · no relay" }
             return saved.isTailscale ? "tailscale · no relay" : (saved.isLoopbackTunnel ? "tunnel · no relay" : "local · no relay")
         }
         if !nearbyScreenSharingHosts.isEmpty {
@@ -739,7 +862,7 @@ struct ControlHomeView: View {
         if isEmpty && !isLive {
             VStack(alignment: .leading, spacing: ControlDesign.gap) {
                 ControlPrompt(command: "ls macs", label: "Your Macs")
-                ControlFirstMac(isSearching: isRefreshing, onAdd: addMac,
+                ControlFirstMac(isSearching: isRefreshing, onAdd: { addMac() },
                                 onRefresh: { Task { await refresh() } })
             }
             .controlAppear(appeared, delay: 0.08)
@@ -830,7 +953,7 @@ struct ControlHomeView: View {
                     .controlGlass()
                     .disabled(isBusy)
                 }
-                ControlAddRow(action: addMac)
+                ControlAddRow { addMac() }
                     .disabled(isBusy)
             }
             .controlAppear(appeared, delay: 0.12)
@@ -888,7 +1011,7 @@ struct ControlHomeView: View {
                 }
                 .controlGlass()
                 .disabled(isBusy || isLive)
-                ControlAddRow(action: addMac)
+                ControlAddRow { addMac() }
                     .disabled(isBusy)
             }
             .controlAppear(appeared, delay: 0.12)
@@ -946,7 +1069,7 @@ struct ControlHomeView: View {
 
     private func nearbyScreenSharingRow(_ nearby: DiscoveredRFBHost) -> some View {
         ControlMacRow(name: nearby.displayName, source: "screen sharing",
-                      route: "local", status: .online) {
+                      route: "nearby", status: .online) {
             connectNearbyScreenSharing(nearby)
         }
     }
@@ -966,13 +1089,14 @@ struct ControlHomeView: View {
     }
 
     @ViewBuilder private func screenSharingMenu(_ saved: SavedScreenSharingHost) -> some View {
-        Button("Edit Credentials", systemImage: "key") {
+        Button("Edit Connection & Credentials", systemImage: "slider.horizontal.3") {
             let target = screenSharing.resolvedConnectTarget(for: saved)
             pendingScreenSharingAuth = PendingScreenSharingAuth(
                 host: saved,
                 hostname: target.hostname,
                 port: target.port,
-                initialPassword: screenSharing.savedPassword(for: saved.id) ?? ""
+                initialPassword: screenSharing.savedPassword(for: saved.id) ?? "",
+                isEditingSaved: true
             )
         }
         Button("Forget Mac", systemImage: "trash", role: .destructive) {
@@ -988,14 +1112,18 @@ struct ControlHomeView: View {
         let target = screenSharing.resolvedConnectTarget(for: saved)
         let password = passwordOverride ?? screenSharing.savedPassword(for: saved.id) ?? ""
 
+        let missingSSHPassword = saved.usesSSHTunnel
+            && saved.sshTunnel?.usePublicKeyAuth == false
+            && (SSHTunnelKeyStore.loadSSHPassword(for: saved.id) ?? "").isEmpty
+
         let needsPrompt: Bool
         switch saved.authMode {
         case .macAccount:
-            needsPrompt = saved.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty
+            needsPrompt = saved.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || missingSSHPassword
         case .vncPassword:
-            needsPrompt = password.isEmpty
+            needsPrompt = password.isEmpty || missingSSHPassword
         case .none:
-            needsPrompt = false
+            needsPrompt = missingSSHPassword
         }
 
         if needsPrompt {
@@ -1003,7 +1131,8 @@ struct ControlHomeView: View {
                 host: saved,
                 hostname: target.hostname,
                 port: target.port,
-                initialPassword: password
+                initialPassword: password,
+                isEditingSaved: true
             )
             return
         }
@@ -1020,7 +1149,6 @@ struct ControlHomeView: View {
             credentials: creds
         )
         Task { await coordinator.endSession() }
-        usage.startSession()
         destination = .screenSharing
     }
 
@@ -1045,6 +1173,13 @@ struct ControlHomeView: View {
     private func handlePendingDeepLinkIfUnlocked() {
         guard !appLock.isLocked, let request = deepLinkRouter.consume() else { return }
         switch request {
+        case .openActiveSession:
+            if isLive {
+                openSession()
+            } else if coordinator.appStreamingOnlySession && coordinator.activeSessionID != nil {
+                destination = .apps
+            }
+
         case .connectByID(let id):
             if let syncHost = syncHosts.first(where: { $0.id == id }) {
                 connect(syncHost)
@@ -1154,7 +1289,8 @@ struct ControlHomeView: View {
     }
 
     /// Add a Mac: beside the list on an open Duo held like a book, a sheet everywhere else.
-    private func addMac() {
+    private func addMac(_ preferred: ControlMacSource? = nil) {
+        preferredAddMacSource = preferred
         if fold?.isVertical == true { addsMacOnPage = true } else { showsAddMac = true }
     }
 
@@ -1376,48 +1512,61 @@ private struct ControlMacRow: View {
     /// Where the name starts inside the list; dividers start here too.
     static let textLeading = ControlDesign.inset + 8 + ControlDesign.gap
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private var verb: LocalizedStringKey { status == .offline ? "Retry" : "Connect" }
 
     var body: some View {
+        let rowLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: ControlDesign.gap))
+            : AnyLayout(HStackLayout(spacing: ControlDesign.stack))
         Button(action: action) {
-            HStack(spacing: ControlDesign.stack) {
-                ControlPulseDot(color: status.tint, isLive: false)
-                    .frame(width: 8)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: name).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
-                    Text("\(Text(source)) · \(status == .online ? Text(route) : Text(status.title))")
-                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+            rowLayout {
+                HStack(spacing: ControlDesign.stack) {
+                    ControlPulseDot(color: status.tint, isLive: false)
+                        .frame(width: 8)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: name).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+                        Text("\(Text(source)) · \(status == .online ? Text(route) : Text(status.title))")
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+                    }
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .opacity(status == .offline ? 0.8 : 1)
                 }
-                .lineLimit(1)
-                .opacity(status == .offline ? 0.8 : 1)
-                Spacer(minLength: ControlDesign.gap)
-                if let thumbnail {
-                    let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    Color.black
-                        .overlay { Image(uiImage: thumbnail).resizable().aspectRatio(contentMode: .fill) }
-                        .frame(width: 52, height: 33)
-                        .clipShape(shape)
-                        .overlay { shape.strokeBorder(Color.white.opacity(0.12)) }
-                        .saturation(status == .offline ? 0.35 : 1)
-                        .accessibilityHidden(true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer(minLength: ControlDesign.gap)
                 }
-                if let isStaged {
-                    Image(systemName: isLive ? "dot.radiowaves.left.and.right" : "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(isStaged ? ControlDesign.ink : ControlDesign.secondary.opacity(0.6))
-                        .frame(width: 20)
-                } else {
-                    ControlCapsule(title: verb)
+                HStack(spacing: ControlDesign.gap) {
+                    if let thumbnail, !dynamicTypeSize.isAccessibilitySize {
+                        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        Color.black
+                            .overlay { Image(uiImage: thumbnail).resizable().aspectRatio(contentMode: .fill) }
+                            .frame(width: 52, height: 33)
+                            .clipShape(shape)
+                            .overlay { shape.strokeBorder(Color.white.opacity(0.12)) }
+                            .saturation(status == .offline ? 0.35 : 1)
+                            .accessibilityHidden(true)
+                    }
+                    if let isStaged {
+                        Image(systemName: isLive ? "dot.radiowaves.left.and.right" : "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(isStaged ? ControlDesign.ink : ControlDesign.secondary.opacity(0.6))
+                            .frame(width: 20)
+                    } else {
+                        ControlCapsule(title: verb)
+                    }
                 }
+                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 20 : 0)
             }
             .padding(.horizontal, ControlDesign.inset)
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? ControlDesign.stack : 0)
             .frame(minHeight: ControlDesign.rowHeight)
             .background { if isStaged == true { ControlDesign.ink.opacity(0.07) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(ControlRowPressStyle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityLabel(Text("\(name), \(Text(source)), \(Text(route))"))
         .accessibilityValue(isLive ? Text("live") : Text(status.title))
         .accessibilityHint(isStaged == nil ? (status == .offline ? "Tries to connect again" : "Connects to this Mac")
                                            : "Shows this Mac beside the list")
@@ -1469,19 +1618,18 @@ private struct ControlScreenCard: View {
             .buttonStyle(ControlPressStyle())
             .accessibilityLabel(isLive ? Text("Open \(name)") : Text("Connect to \(name)"))
 
-            HStack(spacing: ControlDesign.gap) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: name).font(.title3.weight(.semibold)).foregroundStyle(ControlDesign.ink)
-                    HStack(spacing: ControlDesign.gap) {
-                        ControlPulseDot(color: isLive ? ControlDesign.available : status.tint, isLive: isLive)
-                            .frame(width: 8)
-                        // The dot carries readiness; the words say where, or what's wrong.
-                        Text("\(Text(source)) · \(isLive ? Text("live") : status == .online ? Text(route) : Text(status.title))")
-                    }
-                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+            let titleBlock = VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: name).font(.title3.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+                HStack(spacing: ControlDesign.gap) {
+                    ControlPulseDot(color: isLive ? ControlDesign.available : status.tint, isLive: isLive)
+                        .frame(width: 8)
+                    // The dot carries readiness; the words say where, or what's wrong.
+                    Text("\(Text(source)) · \(isLive ? Text("live") : status == .online ? Text(route) : Text(status.title))")
                 }
-                .lineLimit(1)
-                Spacer(minLength: 0)
+                .font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+            }
+
+            let actionButtons = HStack(spacing: ControlDesign.gap) {
                 if isLive {
                     Button(action: onEnd) {
                         ControlCapsule(title: "End", style: .end, height: ControlDesign.buttonHeight)
@@ -1491,6 +1639,21 @@ private struct ControlScreenCard: View {
                 }
                 ControlPrimaryButton(title: isLive ? "Open" : status == .offline ? "Retry" : "Connect",
                                      symbol: isLive ? "arrow.up.right" : "arrow.right", action: onPrimary)
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: ControlDesign.gap) {
+                    titleBlock.lineLimit(1)
+                    Spacer(minLength: ControlDesign.gap)
+                    actionButtons
+                }
+                VStack(alignment: .leading, spacing: ControlDesign.stack) {
+                    titleBlock.fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer(minLength: 0)
+                        actionButtons
+                    }
+                }
             }
             // 8 pt card padding + 8 here puts the name on the shared 16 pt text column.
             .padding(.horizontal, ControlDesign.gap)
@@ -1557,7 +1720,7 @@ private struct ControlScreenCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(comment).foregroundStyle(status == .online ? green : Color.white.opacity(0.5))
                 HStack(spacing: 0) {
-                    Text("\(Text(verbatim: "$").foregroundStyle(green)) vamp connect \(slug) ")
+                    Text("\(Text(verbatim: "$").foregroundStyle(green)) \(isScreenSharing ? "open vnc://\(slug).local" : "vamp connect \(slug)") ")
                         .foregroundStyle(Color.white.opacity(0.9))
                     ControlCursor()
                 }
@@ -1597,11 +1760,11 @@ private struct ControlFirstMac: View {
                     .font(.subheadline).foregroundStyle(ControlDesign.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: ControlDesign.gap) {
+            ControlFlowLayout(spacing: ControlDesign.gap, rowSpacing: ControlDesign.gap) {
                 ControlPrimaryButton(title: "Add your Mac", symbol: "plus", fillsWidth: false, action: onAdd)
                     .accessibilityIdentifier("control.firstMac")
                 Button(action: onRefresh) {
-                    ControlCapsule(title: isSearching ? "Looking…" : "Look nearby", height: ControlDesign.buttonHeight)
+                    ControlCapsule(title: isSearching ? "Looking…" : "Look nearby", height: ControlDesign.minTouchTarget)
                 }
                 .buttonStyle(ControlPressStyle())
                 .disabled(isSearching)
@@ -1635,7 +1798,7 @@ private struct ControlAddRow: View {
         }
         .buttonStyle(ControlPressStyle())
         .accessibilityLabel("Add a Mac")
-        .accessibilityHint("Add a Mac running Vamp Sync")
+        .accessibilityHint("Add a Mac via built-in Screen Sharing or Vamp Sync")
         .accessibilityIdentifier("control.addMac")
     }
 }
@@ -1663,7 +1826,8 @@ struct ControlNotice: View {
             if let onDismiss {
                 Button("Dismiss", systemImage: "xmark", action: onDismiss).labelStyle(.iconOnly)
                     .font(.footnote.weight(.semibold)).foregroundStyle(ControlDesign.secondary)
-                    .frame(width: ControlDesign.smallButtonHeight, height: ControlDesign.smallButtonHeight).contentShape(Rectangle())
+                    .frame(minWidth: ControlDesign.minTouchTarget, minHeight: ControlDesign.minTouchTarget)
+                    .contentShape(Rectangle())
             }
         }
         .padding(.leading, ControlDesign.inset).padding(.trailing, ControlDesign.gap).padding(.vertical, ControlDesign.stack)
@@ -1723,7 +1887,10 @@ struct ControlConnectionProgress: View {
                 Button("Cancel", action: onCancel)
                     .font(.subheadline.weight(.semibold)).foregroundStyle(ControlDesign.ink)
                     .padding(.horizontal, ControlDesign.stack).frame(minHeight: ControlDesign.smallButtonHeight)
-                    .controlGlass(radius: ControlDesign.smallButtonHeight / 2, interactive: true, emphasis: .control)
+                    .background(ControlDesign.ink.opacity(0.07), in: Capsule())
+                    .overlay { Capsule().strokeBorder(ControlDesign.line, lineWidth: 0.6) }
+                    .fixedSize()
+                    .contentShape(Rectangle().inset(by: -6))
             }
             if let hostConfirmation {
                 if let hostFingerprint = hostConfirmation.fingerprint {
@@ -1744,7 +1911,7 @@ struct ControlConnectionProgress: View {
             }
         }
         .foregroundStyle(ControlDesign.ink).padding(ControlDesign.inset)
-        .frame(maxWidth: ControlDesign.maxWidth).controlGlass(emphasis: .control)
+        .frame(maxWidth: ControlDesign.maxWidth).controlGlass(emphasis: .elevated)
         .animation(.smooth, value: isApproved)
         .animation(.smooth, value: hostConfirmation)
     }
@@ -1752,24 +1919,32 @@ struct ControlConnectionProgress: View {
     private func fingerprintBox(label: LocalizedStringKey, value: String, accessibilityLabel: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: ControlDesign.gap) {
             ControlMono(text: label, size: 9)
-            Text(Self.grouped(value))
-                .font(.system(size: 13, weight: .medium, design: .monospaced)).lineSpacing(3)
-                .foregroundStyle(ControlDesign.ink).textSelection(.enabled)
-                .accessibilityLabel(accessibilityLabel)
-                .accessibilityValue(value)
+            ViewThatFits(in: .horizontal) {
+                Text(Self.grouped(value, blocksPerLine: 4))
+                    .font(.system(.footnote, design: .monospaced).weight(.medium)).lineSpacing(3)
+                    .foregroundStyle(ControlDesign.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: true)
+                Text(Self.grouped(value, blocksPerLine: 2))
+                    .font(.system(.footnote, design: .monospaced).weight(.medium)).lineSpacing(3)
+                    .foregroundStyle(ControlDesign.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(value)
         }
         .padding(ControlDesign.stack).frame(maxWidth: .infinity, alignment: .leading)
         .background(ControlDesign.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous))
     }
 
-    /// Same grouping as Vamp Sync's panel: blocks of 8, four per line.
-    static func grouped(_ fingerprint: String) -> String {
+    /// Same grouping as Vamp Sync's panel: blocks of 8, four per line (or two per line on narrow viewports).
+    static func grouped(_ fingerprint: String, blocksPerLine: Int = 4) -> String {
         let characters = Array(fingerprint)
         let blocks = stride(from: 0, to: characters.count, by: 8).map {
             String(characters[$0..<min($0 + 8, characters.count)])
         }
-        return stride(from: 0, to: blocks.count, by: 4).map {
-            blocks[$0..<min($0 + 4, blocks.count)].joined(separator: " ")
+        let step = max(blocksPerLine, 1)
+        return stride(from: 0, to: blocks.count, by: step).map {
+            blocks[$0..<min($0 + step, blocks.count)].joined(separator: " ")
         }.joined(separator: "\n")
     }
 }

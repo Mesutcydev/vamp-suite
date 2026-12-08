@@ -152,19 +152,24 @@ struct ScreenSharingSessionView: View {
     let connectHostname: String
     let connectPort: UInt16
     let initialCredentials: RFBCredentials
+    @ObservedObject var appLock: AppLockService
     let onUpdateCredentials: (SavedScreenSharingHost, String) -> Void
     let onConnected: (UUID) -> Void
+    var onConnectionStateChanged: ((Bool) -> Void)? = nil
     let onThumbnail: (CGImage) -> Void
     let onClose: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
     @AppStorage("client.clipboard.enabled") private var clipboardEnabled = true
     @AppStorage("client.screensharing.inputMode") private var storedInputMode = InputMode.direct.rawValue
+    @AppStorage("client.screensharing.qualityMode") private var storedQualityMode = RFBQualityMode.balanced.rawValue
     @AppStorage("control.duo.deckLearned") private var deckLearned = false
     @AppStorage("client.security.appLockEnabled") private var appLockEnabled = false
     @AppStorage(PictureInPicturePreferences.autoStartKey) private var autoStartPiP = true
     @AppStorage(ControlGuidanceKeys.screenSharingTipSeen) private var screenSharingTipSeen = false
+    @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
 
     @StateObject private var session = RFBClientSession()
     @StateObject private var bluetoothInput = BluetoothInputController()
@@ -173,14 +178,23 @@ struct ScreenSharingSessionView: View {
     @State private var isPiPPaused = false
     @State private var showsControlsHelp = false
     @State private var showsFullGuide = false
+    @State private var guideInitialTopic: ControlGuideTopic = .controls
 
     @State private var activeCredentials: RFBCredentials
     @State private var currentHost: SavedScreenSharingHost
+    @State private var effectiveHostname: String
+    @State private var effectivePort: UInt16
     @State private var bluetoothSink: ScreenSharingBluetoothSink?
     @State private var sshTunnelForwarder: SSHTunnelForwarder?
     @State private var sshTunnelStatus: String?
     @State private var sshTunnelError: String?
-    @State private var showsKeyboard = false
+    @State private var sshHostKeyMismatch: (expected: String, actual: String, host: String, port: UInt16)?
+    @State private var showsTrustHostKeyConfirm = false
+    @State private var hasAttemptedConnection = false
+    @State private var activeDeckMode: ControlDeckSurfaceMode? = nil
+    @State private var deckDragOffset: CGFloat = 0
+    @State private var duoDeckMode: ControlDeckSurfaceMode = .trackpad
+    @State private var isSystemKeyboardVisible = false
     @State private var showsShortcuts = false
     @State private var adjustsViewport = false
     @State private var controlsHidden = false
@@ -193,6 +207,7 @@ struct ScreenSharingSessionView: View {
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
     @State private var fold: ControlFold?
+    @State private var windowSafeAreaInsets = EdgeInsets()
     @State private var lastHoverPoint: CGPoint?
     @State private var didMarkConnected = false
 
@@ -210,8 +225,10 @@ struct ScreenSharingSessionView: View {
         connectHostname: String,
         connectPort: UInt16,
         credentials: RFBCredentials,
+        appLock: AppLockService,
         onUpdateCredentials: @escaping (SavedScreenSharingHost, String) -> Void,
         onConnected: @escaping (UUID) -> Void,
+        onConnectionStateChanged: ((Bool) -> Void)? = nil,
         onThumbnail: @escaping (CGImage) -> Void,
         onClose: @escaping () -> Void
     ) {
@@ -219,12 +236,16 @@ struct ScreenSharingSessionView: View {
         self.connectHostname = connectHostname
         self.connectPort = connectPort
         self.initialCredentials = credentials
+        self._appLock = ObservedObject(wrappedValue: appLock)
         self.onUpdateCredentials = onUpdateCredentials
         self.onConnected = onConnected
+        self.onConnectionStateChanged = onConnectionStateChanged
         self.onThumbnail = onThumbnail
         self.onClose = onClose
         _activeCredentials = State(initialValue: credentials)
         _currentHost = State(initialValue: host)
+        _effectiveHostname = State(initialValue: connectHostname)
+        _effectivePort = State(initialValue: connectPort)
     }
 
     private var isConnected: Bool {
@@ -239,22 +260,110 @@ struct ScreenSharingSessionView: View {
         return "local"
     }
 
+    private var activeEndpointDisplay: String {
+        if let tunnel = currentHost.sshTunnel, tunnel.enabled {
+            return "\(tunnel.sshHost):\(tunnel.sshPort) → \(tunnel.remoteTargetHost):\(tunnel.remoteTargetPort)"
+        }
+        return "\(effectiveHostname):\(effectivePort)"
+    }
+
     var body: some View {
         GeometryReader { proxy in
+            #if SCREENSHOTS
+            let safeInsets: EdgeInsets = UserDefaults.standard.bool(forKey: "VampScreenshotStandardSafeInsets")
+                ? EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+                : EdgeInsets(
+                    top: max(proxy.safeAreaInsets.top, windowSafeAreaInsets.top),
+                    leading: max(proxy.safeAreaInsets.leading, windowSafeAreaInsets.leading),
+                    bottom: max(proxy.safeAreaInsets.bottom, windowSafeAreaInsets.bottom),
+                    trailing: max(proxy.safeAreaInsets.trailing, windowSafeAreaInsets.trailing)
+                )
+            #else
+            let safeInsets = EdgeInsets(
+                top: max(proxy.safeAreaInsets.top, windowSafeAreaInsets.top),
+                leading: max(proxy.safeAreaInsets.leading, windowSafeAreaInsets.leading),
+                bottom: max(proxy.safeAreaInsets.bottom, windowSafeAreaInsets.bottom),
+                trailing: max(proxy.safeAreaInsets.trailing, windowSafeAreaInsets.trailing)
+            )
+            #endif
+            #if SCREENSHOTS
+            let resolvedFold: ControlFold? = {
+                if let simPose = UserDefaults.standard.string(forKey: "VampScreenshotSimulateDuoPose"), !simPose.isEmpty {
+                    let isVertical = (simPose == "book")
+                    let mid = ((isVertical ? proxy.size.width : proxy.size.height) / 2).rounded()
+                    let band: CGRect = isVertical
+                        ? CGRect(x: mid - 20, y: 0, width: 40, height: proxy.size.height)
+                        : CGRect(x: 0, y: mid - 20, width: proxy.size.width, height: 40)
+                    return ControlFold(isVertical: isVertical, crease: mid, divisionFrame: band, isHalfOpen: true)
+                }
+                return ControlFold.resolved(hingeFold: fold, in: proxy)
+            }()
+            #else
+            let resolvedFold = ControlFold.resolved(hingeFold: fold, in: proxy)
+            #endif
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if let fold, fold.isHalfOpen, isConnected {
-                    duoDeckContent(viewSize: proxy.size, fold: fold)
+                if let resolvedFold, resolvedFold.isHalfOpen, isConnected {
+                    duoDeckContent(viewSize: proxy.size, safeAreaInsets: safeInsets, fold: resolvedFold)
                 } else {
-                    standardContent(viewSize: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
+                    standardContent(viewSize: proxy.size, safeAreaInsets: safeInsets, fold: resolvedFold)
                 }
             }
             .background { ControlHingeReader(fold: $fold) }
-            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: fold?.isHalfOpen)
+            .background { ControlSafeAreaInsetsReader(insets: $windowSafeAreaInsets) }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: resolvedFold?.isHalfOpen)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: resolvedFold?.isVertical)
+            .onChange(of: resolvedFold?.isHalfOpen) { _, halfOpen in
+                if halfOpen == true {
+                    deckLearned = true
+                    duoDeckMode = .trackpad
+                }
+            }
         }
+        .ignoresSafeArea(.container)
+        .defersSystemGestures(on: .bottom)
         .statusBarHidden(controlsHidden)
         .task {
+            #if SCREENSHOTS
+            if UserDefaults.standard.bool(forKey: "VampScreenshotShowsShortcuts") {
+                showsShortcuts = true
+            }
+            if UserDefaults.standard.bool(forKey: "VampScreenshotAdjustsViewport") {
+                adjustsViewport = true
+            }
+            let sampleZoom = UserDefaults.standard.double(forKey: "VampScreenshotViewportZoom")
+            if sampleZoom > 1.0 {
+                viewportZoom = CGFloat(sampleZoom)
+            }
+            if UserDefaults.standard.bool(forKey: "VampScreenshotFillScreen") {
+                fillScreen = true
+            }
+            if UserDefaults.standard.bool(forKey: "VampScreenshotShowsStats") {
+                showsStats = true
+            }
+            if let sampleToast = UserDefaults.standard.string(forKey: "VampScreenshotToast"), !sampleToast.isEmpty {
+                toastMessage = sampleToast
+            }
+            if let sampleDeck = UserDefaults.standard.string(forKey: "VampScreenshotDeckMode"), !sampleDeck.isEmpty {
+                switch sampleDeck {
+                case "keyboard":
+                    activeDeckMode = .keyboard
+                    duoDeckMode = .keyboard
+                case "trackpad":
+                    activeDeckMode = .trackpad
+                    duoDeckMode = .trackpad
+                case "systemKeyboard":
+                    activeDeckMode = .systemKeyboard
+                    duoDeckMode = .systemKeyboard
+                default:
+                    break
+                }
+            }
+            #endif
+            if let restoredQuality = RFBQualityMode(rawValue: storedQualityMode) {
+                session.qualityMode = restoredQuality
+            }
             let sink = ScreenSharingBluetoothSink(session: session)
             bluetoothSink = sink
             bluetoothInput.sink = sink
@@ -263,13 +372,15 @@ struct ScreenSharingSessionView: View {
             session.onRemoteClipboard = { [self] text in
                 guard clipboardEnabled else { return }
                 UIPasteboard.general.string = text
-                showToast("Copied from Mac")
+                showToast(String(localized: "Copied from Mac"))
             }
             session.onBell = {
                 AppHaptics.impact(.light)
             }
-            dictation.onText = { [weak session] text in
-                session?.sendText(text)
+            dictation.onText = { [weak weakSession = session, self] text in
+                guard let session = weakSession, !session.isViewOnly else { return }
+                session.sendText(text)
+                showToast(String(localized: "Typed dictated text"))
             }
             pictureInPicture.onPauseStateChanged = { paused in
                 isPiPPaused = paused
@@ -277,9 +388,10 @@ struct ScreenSharingSessionView: View {
                     session.requestFullRefresh()
                 }
             }
-            pictureInPicture.onDidStop = {
+            pictureInPicture.onDidStop = { [self] in
                 if UIApplication.shared.applicationState == .background {
                     session.disconnect()
+                    onClose()
                 }
             }
 
@@ -288,19 +400,29 @@ struct ScreenSharingSessionView: View {
         .task(id: isConnected) {
             guard isConnected else { return }
             while !Task.isCancelled && isConnected {
-                if let frame = session.latestFrame {
+                if scenePhase == .active, let frame = session.latestFrame {
                     onThumbnail(frame)
                 }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
         .onChange(of: session.state) { _, newState in
-            if case .connected = newState, !didMarkConnected {
-                didMarkConnected = true
-                onConnected(currentHost.id)
-                AppHaptics.selection()
+            let connectedNow: Bool
+            if case .connected = newState {
+                connectedNow = true
+                if !didMarkConnected {
+                    didMarkConnected = true
+                    onConnected(currentHost.id)
+                    AppHaptics.selection()
+                }
+            } else {
+                connectedNow = false
             }
+            onConnectionStateChanged?(connectedNow)
             syncPiPEligibility()
+        }
+        .onChange(of: session.qualityMode) { _, mode in
+            storedQualityMode = mode.rawValue
         }
         .onChange(of: session.latestFrame != nil) { _, _ in
             syncPiPEligibility()
@@ -309,19 +431,28 @@ struct ScreenSharingSessionView: View {
         .onChange(of: autoStartPiP) { _, _ in
             syncPiPEligibility()
         }
-        .onChange(of: appLockEnabled) { _, _ in
+        .onChange(of: appLockEnabled) { _, enabled in
+            if enabled && pictureInPicture.isActive { pictureInPicture.stop() }
             syncPiPEligibility()
+        }
+        .onChange(of: appLock.isLocked) { _, locked in
+            if locked && pictureInPicture.isActive { pictureInPicture.stop() }
+            syncPiPEligibility()
+        }
+        .onChange(of: dictation.errorMessage) { _, message in
+            guard let message, !message.isEmpty else { return }
+            showToast(message)
         }
         .onChange(of: pictureInPicture.lastErrorMessage) { _, message in
             guard let message, !message.isEmpty else { return }
             showToast(message)
             pictureInPicture.lastErrorMessage = nil
         }
-        .onChange(of: showsKeyboard || pictureInPicture.isActive || showsControlsHelp || showsFullGuide) { _, paused in
+        .onChange(of: activeDeckMode == .systemKeyboard || duoDeckMode == .systemKeyboard || pictureInPicture.isActive || showsControlsHelp || showsFullGuide || showsBluetoothStatus || showsCredentialsEditor) { _, paused in
             bluetoothInput.sink = paused ? nil : bluetoothSink
         }
-        .onChange(of: fold?.isHalfOpen) { _, halfOpen in
-            if halfOpen == true { deckLearned = true }
+        .onChange(of: session.isViewOnly) { _, viewOnly in
+            if viewOnly { activeDeckMode = nil }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && isConnected {
@@ -329,9 +460,10 @@ struct ScreenSharingSessionView: View {
             }
         }
         .onDisappear {
+            onConnectionStateChanged?(false)
             pictureInPicture.detach()
             toastTask?.cancel()
-            if dictation.isRecording { dictation.stop() }
+            if dictation.isRecording { dictation.cancel() }
             bluetoothInput.stopObserving()
             if let frame = session.latestFrame {
                 onThumbnail(frame)
@@ -350,22 +482,29 @@ struct ScreenSharingSessionView: View {
                 onOpenFullGuide: {
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(250))
+                        guideInitialTopic = .controls
                         showsFullGuide = true
                     }
                 }
             )
         }
         .sheet(isPresented: $showsFullGuide) {
-            ControlGuideView(initialTopic: .controls)
+            ControlGuideView(initialTopic: guideInitialTopic)
                 .preferredColorScheme(.dark)
-                .presentationSizing(.page)
+                .controlPresentationSizing(.page)
         }
         .sheet(isPresented: $showsCredentialsEditor) {
             ScreenSharingCredentialsSheet(
                 host: currentHost,
-                initialPassword: activeCredentials.password
+                initialPassword: activeCredentials.password,
+                allowsEditingEndpoint: true
             ) { updatedHost, newPassword in
+                let endpointChanged = updatedHost.hostname != currentHost.hostname || updatedHost.port != currentHost.port
                 currentHost = updatedHost
+                if endpointChanged {
+                    effectiveHostname = updatedHost.hostname
+                    effectivePort = updatedHost.port
+                }
                 activeCredentials = RFBCredentials(
                     authMode: updatedHost.authMode,
                     username: updatedHost.username,
@@ -375,68 +514,225 @@ struct ScreenSharingSessionView: View {
                 showsCredentialsEditor = false
                 Task { await startConnection() }
             }
-            .presentationSizing(.form)
+            .controlPresentationSizing(.form)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.22)) {
+                isSystemKeyboardVisible = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.22)) {
+                isSystemKeyboardVisible = false
+            }
+        }
+        .alert("Trust New SSH Host Key?", isPresented: $showsTrustHostKeyConfirm) {
+            Button("Trust & Reconnect", role: .destructive) {
+                if let mismatch = sshHostKeyMismatch {
+                    SSHTunnelKeyStore.clearPinnedFingerprint(host: mismatch.host, port: mismatch.port)
+                    sshHostKeyMismatch = nil
+                    Task { await startConnection() }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let mismatch = sshHostKeyMismatch {
+                Text("Only continue if you reinstalled macOS or reassigned this Mac’s IP.\n\nPrevious: \(mismatch.expected)\nNew: \(mismatch.actual)")
+            }
         }
     }
 
     // MARK: - Standard Fullscreen Layout
 
+    private func portraitDeckGeometry(
+        viewSize: CGSize,
+        safeAreaInsets: EdgeInsets
+    ) -> (trackpadWellHeight: CGFloat?, desktopOffsetY: CGFloat, desktopScale: CGFloat) {
+        let isPortrait = (viewSize.height + (isSystemKeyboardVisible ? 300 : 0)) >= viewSize.width
+        guard isConnected,
+              isPortrait,
+              let mode = activeDeckMode,
+              !session.isViewOnly,
+              !pictureInPicture.isActive
+        else {
+            return (nil, 0, 1.0)
+        }
+
+        let aspect: CGFloat = {
+            if session.desktopSize.width > 0 && session.desktopSize.height > 0 {
+                return min(max(session.desktopSize.height / session.desktopSize.width, 0.35), 2.5)
+            }
+            return 10.0 / 16.0
+        }()
+        let fittedH = min(viewSize.height, viewSize.width * aspect)
+        let bottomPad: CGFloat = (mode == .systemKeyboard && isSystemKeyboardVisible)
+            ? 4
+            : max(safeAreaInsets.bottom, 8)
+        let topClearance = max(safeAreaInsets.top, 16) + 52
+
+        let availableBelowDesktop = viewSize.height - bottomPad - (topClearance + fittedH + 14)
+        let adaptiveTrackpadWell = min(max(240, availableBelowDesktop - 86), 390)
+        if fillScreen {
+            // Fill Screen intentionally crops edge-to-edge; keep full-bleed scale & framing.
+            return (mode == .systemKeyboard ? nil : adaptiveTrackpadWell, 0, 1.0)
+        }
+        let deckTotalH = ControlInputDeckView<EmptyView>.estimatedSheetHeight(
+            mode: mode,
+            isCompactHeight: viewSize.height < 520,
+            preferredTrackpadHeight: adaptiveTrackpadWell
+        )
+
+        let deckTopY = viewSize.height - bottomPad - deckTotalH
+        let availableAboveDeck = max(deckTopY - 10 - topClearance, 140)
+        // If the Mac display (e.g. tall / portrait Mac) is taller than the open band above the deck,
+        // gently scale it to fit between topClearance and deckTopY so the macOS Menu Bar never collides
+        // with the status bar / Dynamic Island and windows never hide behind the keyboard or trackpad.
+        let openScale = min(1.0, availableAboveDeck / max(fittedH, 1))
+        let scaledH = fittedH * openScale
+
+        let desiredCenterY = (deckTopY - 10) - scaledH / 2
+        let minCenterY = topClearance + scaledH / 2
+        let targetCenterY = openScale < 0.999
+            ? (topClearance + availableAboveDeck / 2)
+            : max(minCenterY, desiredCenterY)
+        let openOffsetY = targetCenterY - (viewSize.height / 2)
+
+        let dragProgress = min(max(deckDragOffset / max(deckTotalH, 120), 0), 1)
+        let liveOffsetY = openOffsetY * (1 - dragProgress)
+        let liveScale = openScale + (1.0 - openScale) * dragProgress
+        return (mode == .systemKeyboard ? nil : adaptiveTrackpadWell, liveOffsetY, liveScale)
+    }
+
     @ViewBuilder
-    private func standardContent(viewSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
+    private func standardContent(viewSize: CGSize, safeAreaInsets: EdgeInsets, fold: ControlFold?) -> some View {
+        let isFlatBook = fold?.isVertical == true && fold?.isHalfOpen != true
+        let deckMetrics = portraitDeckGeometry(viewSize: viewSize, safeAreaInsets: safeAreaInsets)
+        let isDeckVisible = isConnected && activeDeckMode != nil && !session.isViewOnly && !pictureInPicture.isActive
+
+        // Single permanently mounted ZStack: desktopSurface NEVER changes structural identity when
+        // opening, switching, dragging, or dismissing the input deck — zero video layer flutter.
         ZStack {
             if isConnected {
                 desktopSurface(in: viewSize)
+                    .scaleEffect(deckMetrics.desktopScale, anchor: .center)
+                    .offset(y: deckMetrics.desktopOffsetY)
+                    .animation(
+                        (reduceMotion || deckDragOffset > 0.5) ? nil : .spring(response: 0.34, dampingFraction: 0.90),
+                        value: deckMetrics.desktopOffsetY
+                    )
+                    .animation(
+                        (reduceMotion || deckDragOffset > 0.5) ? nil : .spring(response: 0.34, dampingFraction: 0.90),
+                        value: deckMetrics.desktopScale
+                    )
             } else {
-                connectionOverlay
+                connectionOverlay(safeAreaInsets: safeAreaInsets)
             }
         }
         .overlay(alignment: .top) {
-            topOverlays(safeAreaTop: safeAreaInsets.top)
+            topOverlays(safeAreaInsets: safeAreaInsets, showsDeckWayfinding: isDeckVisible && !controlsHidden)
         }
         .overlay(alignment: .bottom) {
             if isConnected {
-                bottomOverlay(safeAreaBottom: safeAreaInsets.bottom)
+                bottomOverlay(
+                    viewSize: viewSize,
+                    safeAreaInsets: safeAreaInsets,
+                    pinToTrailingHalf: isFlatBook,
+                    fold: fold,
+                    preferredTrackpadHeight: deckMetrics.trackpadWellHeight
+                )
             }
         }
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90),
+            value: isDeckVisible
+        )
     }
 
-    // MARK: - iPhone Duo Half-Folded Laptop Deck
+    // MARK: - iPhone Duo Half-Folded Deck (Laptop & Book Poses)
 
-    private func duoDeckContent(viewSize: CGSize, fold: ControlFold) -> some View {
-        let topHeight = max(fold.crease - ControlFold.gutter, 140)
-        let bottomTop = fold.crease + ControlFold.gutter
-        let bottomHeight = max(viewSize.height - bottomTop, 160)
+    private func duoDeckContent(viewSize: CGSize, safeAreaInsets: EdgeInsets, fold: ControlFold) -> some View {
+        let isVertical = fold.isVertical
+        let primarySpan = max(fold.primaryEnd, 160)
+        let secondaryStart = fold.secondaryStart
+        let secondarySpan = max((isVertical ? viewSize.width : viewSize.height) - secondaryStart, 180)
+        let layout = isVertical
+            ? AnyLayout(HStackLayout(spacing: 0))
+            : AnyLayout(VStackLayout(spacing: 0))
 
-        return VStack(spacing: 0) {
-            // Upper display: the Mac's screen above the crease
-            desktopSurface(in: CGSize(width: viewSize.width, height: topHeight))
-                .frame(width: viewSize.width, height: topHeight)
+        return layout {
+            // Primary half (top when turned to laptop pose, leading in book pose):
+            // clean, unobstructed Mac desktop + top status pills.
+            let screenSize = isVertical
+                ? CGSize(width: primarySpan, height: viewSize.height)
+                : CGSize(width: viewSize.width, height: primarySpan)
+            desktopSurface(in: screenSize)
+                .frame(width: screenSize.width, height: screenSize.height)
                 .clipped()
+                .overlay(alignment: .top) {
+                    topOverlays(safeAreaInsets: EdgeInsets(
+                        top: safeAreaInsets.top,
+                        leading: safeAreaInsets.leading,
+                        bottom: 0,
+                        trailing: isVertical ? 8 : safeAreaInsets.trailing
+                    ))
+                }
 
-            Spacer().frame(height: ControlFold.gutter * 2)
+            Spacer()
+                .frame(
+                    width: isVertical ? fold.bandThickness : nil,
+                    height: isVertical ? nil : fold.bandThickness
+                )
 
-            // Lower deck: interactive trackpad + Mac shortcut chips + dock
-            VStack(spacing: 10) {
-                shortcutStrip
-                trackpadDeckSurface
+            // Secondary half (lower half in laptop pose, trailing half in book pose):
+            // defaults to a full laptop Trackpad, with 1-tap swap to the 5-row Mac keyboard.
+            VStack(spacing: 8) {
+                if adjustsViewport {
+                    viewportAdjustmentPill
+                }
+                if session.isViewOnly {
+                    VStack(spacing: 10) {
+                        Image(systemName: "eye")
+                            .font(.title2.weight(.light))
+                            .foregroundStyle(.white.opacity(0.65))
+                        Text("View Only mode")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text("Tap VIEW ONLY above to enable the trackpad and Mac keyboard.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.68))
+                            .multilineTextAlignment(.center)
+                        controlDock(isDeckMode: true)
+                            .padding(.top, 4)
+                    }
+                    .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if showsKeyboard {
-                    keyboardOverlay
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 } else {
-                    controlDock
+                    screenSharingInputDeck(
+                        style: .duoPane,
+                        mode: $duoDeckMode,
+                        isCompactHeight: false
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
-            .frame(width: viewSize.width, height: bottomHeight)
-            .background(Color(white: 0.08))
+            .padding(.top, isVertical ? max(safeAreaInsets.top, 10) : 6)
+            .padding(.leading, isVertical ? 8 : max(safeAreaInsets.leading, 10))
+            .padding(.trailing, max(safeAreaInsets.trailing, 10))
+            .padding(.bottom, max(safeAreaInsets.bottom, 10))
+            .frame(
+                width: isVertical ? secondarySpan : viewSize.width,
+                height: isVertical ? viewSize.height : secondarySpan
+            )
+            .background(Color(white: 0.06))
         }
     }
 
     private func syncPiPEligibility() {
+        let lockBlocking = appLockEnabled || appLock.isEnabled || appLock.isLocked
         pictureInPicture.updateAutoStartEligibility(
             userPreferenceEnabled: autoStartPiP && isConnected,
-            appLockEnabled: appLockEnabled,
+            appLockEnabled: lockBlocking,
             hostLocked: !isConnected,
             hasDecodedFrame: session.latestFrame != nil && isConnected
         )
@@ -447,6 +743,20 @@ struct ScreenSharingSessionView: View {
     private func desktopSurface(in containerSize: CGSize) -> some View {
         let pictureRect = fittedPictureRect(in: containerSize)
         return ZStack {
+            #if SCREENSHOTS
+            if let frameImage = session.latestFrame {
+                Image(decorative: frameImage, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: fillScreen ? .fill : .fit)
+                    .scaleEffect(viewportZoom, anchor: .center)
+                    .offset(viewportOffset)
+                    .frame(width: containerSize.width, height: containerSize.height)
+                    .clipped()
+            } else {
+                Color.black
+                    .frame(width: containerSize.width, height: containerSize.height)
+            }
+            #else
             ScreenSharingCanvasView(
                 frameImage: session.latestFrame,
                 fillScreen: fillScreen,
@@ -456,6 +766,7 @@ struct ScreenSharingSessionView: View {
                 .scaleEffect(viewportZoom, anchor: .center)
                 .offset(viewportOffset)
                 .frame(width: containerSize.width, height: containerSize.height)
+            #endif
 
             if let cursorImage = session.cursorImage, !pictureInPicture.isActive {
                 remoteCursorView(cursorImage: cursorImage, pictureRect: pictureRect, containerSize: containerSize)
@@ -559,9 +870,10 @@ struct ScreenSharingSessionView: View {
             } else {
                 // Relative trackpad overlay directly over the display
                 ScreenSharingTrackpadOverlay(
-                    sensitivity: bluetoothInput.mouseSensitivity,
+                    sensitivity: bluetoothInput.mouseSensitivity * trackpadSpeed.multiplier,
                     onMoveDelta: { dx, dy in
-                        session.sendPointerDelta(dx: dx, dy: dy)
+                        let scale = rfbTrackpadDisplayScale
+                        session.sendPointerDelta(dx: dx * scale, dy: dy * scale)
                     },
                     onLeftClick: {
                         session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
@@ -574,7 +886,7 @@ struct ScreenSharingSessionView: View {
                         session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.right)
                     },
                     onScroll: { dx, dy in
-                        session.sendScroll(deltaX: dx * 0.25, deltaY: dy * 0.25)
+                        session.sendScroll(deltaX: dx * 0.32, deltaY: dy * 0.32)
                     },
                     onDragStart: {
                         AppHaptics.impact(.medium)
@@ -588,85 +900,145 @@ struct ScreenSharingSessionView: View {
         }
     }
 
-    private var trackpadDeckSurface: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.white.opacity(0.06))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                }
+    // MARK: - Top Overlays (Display Switcher, Stats, Zoom Badge, Dictation, Toast)
 
-            VStack(spacing: 4) {
-                Image(systemName: "hand.draw")
-                    .font(.title3.weight(.light))
-                    .foregroundStyle(.white.opacity(0.32))
-                Text("Trackpad · 1-finger move · 2-finger scroll & right-click")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.38))
-            }
-            .allowsHitTesting(false)
-
-            ScreenSharingTrackpadOverlay(
-                sensitivity: bluetoothInput.mouseSensitivity,
-                onMoveDelta: { dx, dy in session.sendPointerDelta(dx: dx, dy: dy) },
-                onLeftClick: { session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left) },
-                onDoubleClick: {
-                    session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
-                    session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
-                },
-                onRightClick: { session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.right) },
-                onScroll: { dx, dy in session.sendScroll(deltaX: dx * 0.25, deltaY: dy * 0.25) },
-                onDragStart: {
-                    AppHaptics.impact(.medium)
-                    session.setPointerButton(RFBMouseButtonMask.left, down: true)
-                },
-                onDragEnd: { session.setPointerButton(RFBMouseButtonMask.left, down: false) }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-    }
-
-    // MARK: - Top Overlays (Display Switcher, Stats, Toast)
-
-    private func topOverlays(safeAreaTop: CGFloat) -> some View {
+    private func topOverlays(safeAreaInsets: EdgeInsets, showsDeckWayfinding: Bool = false) -> some View {
         VStack(spacing: 8) {
-            if isConnected && !controlsHidden {
+            if showsDeckWayfinding {
                 HStack(spacing: 8) {
-                    if session.screens.count > 1 {
-                        displaySwitcherBar
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                                .font(.caption.weight(.bold))
+                            Text("End")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(ControlDesign.endInk)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(ControlDesign.endFill, in: Capsule())
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
                     }
-                    if showsStats {
-                        statsPill
+                    .buttonStyle(ControlPressStyle())
+                    .accessibilityLabel("End Screen Sharing session")
+
+                    Spacer(minLength: 8)
+
+                    moreOptionsMenu(isDeckMode: false) {
+                        Image(systemName: "ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Color.black.opacity(0.52), in: Circle())
+                            .controlGlass(radius: 17, interactive: true, emphasis: .control)
                     }
-                    if session.isViewOnly {
-                        Text("VIEW ONLY")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: Capsule())
-                    }
+                    .accessibilityLabel("More options")
                 }
+            }
+
+            if isConnected && (!controlsHidden || session.isViewOnly || viewportZoom > 1.01) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if !controlsHidden && session.screens.count > 1 {
+                            displaySwitcherBar
+                        }
+                        if session.isViewOnly {
+                            Button {
+                                AppHaptics.selection()
+                                session.isViewOnly = false
+                                showToast(String(localized: "Control enabled"))
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "eye")
+                                        .font(.caption2.weight(.bold))
+                                    Text("VIEW ONLY")
+                                        .font(.caption2.weight(.semibold).monospaced())
+                                }
+                                .foregroundStyle(.white.opacity(0.95))
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 34)
+                                .background(Color.black.opacity(0.72), in: Capsule())
+                                .overlay { Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7) }
+                            }
+                            .buttonStyle(ControlPressStyle())
+                            .accessibilityLabel("View Only active")
+                            .accessibilityHint("Double-tap to enable remote mouse and keyboard control")
+                        }
+                        if viewportZoom > 1.01 && !adjustsViewport {
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(reduceMotion ? nil : .snappy) {
+                                    viewportZoom = 1.0
+                                    viewportOffset = .zero
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(verbatim: String(format: "%.1f×", viewportZoom))
+                                        .font(.caption2.weight(.bold).monospaced())
+                                    Image(systemName: "xmark")
+                                        .font(.caption2.weight(.bold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 34)
+                                .background(Color.black.opacity(0.72), in: Capsule())
+                                .overlay { Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7) }
+                            }
+                            .buttonStyle(ControlPressStyle())
+                            .accessibilityLabel(Text("Reset zoom from \(String(format: "%.1f", viewportZoom))x"))
+                        }
+                        if !controlsHidden && showsStats {
+                            statsPill
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }
 
             if dictation.isRecording {
                 HStack(spacing: 8) {
                     Circle().fill(ControlDesign.primary).frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
                     Text(dictation.transcript.isEmpty ? "Listening…" : dictation.transcript)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                    Button("Send") { dictation.stop() }
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(ControlDesign.primary, in: Capsule())
+                    Button {
+                        AppHaptics.selection()
+                        dictation.cancel()
+                        showToast(String(localized: "Dictation cancelled"))
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 34, height: 34)
+                            .background(Color.white.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(ControlPressStyle())
+                    .accessibilityLabel("Cancel dictation")
+
+                    Button {
+                        AppHaptics.selection()
+                        dictation.stop()
+                    } label: {
+                        Text("Send")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 34)
+                            .background(ControlDesign.primary, in: Capsule())
+                    }
+                    .buttonStyle(ControlPressStyle())
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.vertical, 6)
+                .controlGlass(radius: 24, emphasis: .elevated)
             }
 
             if let toastMessage {
@@ -674,44 +1046,53 @@ struct ScreenSharingSessionView: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.black.opacity(0.75), in: Capsule())
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.82), in: Capsule())
+                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
         }
-        .padding(.top, max(safeAreaTop, 12) + 6)
-        .padding(.horizontal, 16)
+        .padding(.top, max(safeAreaInsets.top, 12) + 6)
+        .padding(.leading, max(safeAreaInsets.leading, 14))
+        .padding(.trailing, max(safeAreaInsets.trailing, 14))
+        .environment(\.colorScheme, .dark)
     }
 
     private var displaySwitcherBar: some View {
         HStack(spacing: 4) {
             displayChip(title: "All", isSelected: session.selectedScreenID == nil) {
                 session.selectScreen(nil)
+                viewportZoom = 1.0
+                viewportOffset = .zero
             }
             ForEach(Array(session.screens.enumerated()), id: \.element.id) { index, screen in
                 displayChip(title: "Display \(index + 1)", isSelected: session.selectedScreenID == screen.id) {
                     session.selectScreen(screen.id)
+                    viewportZoom = 1.0
+                    viewportOffset = .zero
                 }
             }
         }
         .padding(4)
-        .background(.ultraThinMaterial, in: Capsule())
+        .controlGlass(radius: 22, emphasis: .control)
     }
 
-    private func displayChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func displayChip(title: LocalizedStringKey, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button {
             AppHaptics.selection()
             action()
         } label: {
             Text(title)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .font(.caption2.weight(.semibold).monospaced())
                 .foregroundStyle(isSelected ? .black : .white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 11)
+                .frame(minHeight: 32)
                 .background(isSelected ? Color.white : Color.clear, in: Capsule())
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ControlPressStyle())
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
     private var statsPill: some View {
@@ -721,76 +1102,117 @@ struct ScreenSharingSessionView: View {
             ? String(format: "%.1f Mbps", session.stats.kbps / 1000)
             : String(format: "%.0f kbps", session.stats.kbps)
         return Text("VNC · \(routeLabel.uppercased()) · \(res) · \(fps) · \(rate)")
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .font(.caption2.weight(.semibold).monospaced())
             .foregroundStyle(.white.opacity(0.92))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.black.opacity(0.68), in: Capsule())
+            .padding(.horizontal, 11)
+            .frame(minHeight: 34)
+            .background(Color.black.opacity(0.72), in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6) }
     }
 
     // MARK: - Bottom Dock & Keyboard
 
+    private var viewportAdjustmentPill: some View {
+        HStack(spacing: 10) {
+            Text(verbatim: String(format: "Zoom %.1f× · Clicks paused", viewportZoom))
+                .font(.caption2.weight(.semibold).monospaced())
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            if viewportZoom > 1.01 || viewportOffset != .zero {
+                Button("Reset") {
+                    AppHaptics.selection()
+                    withAnimation(reduceMotion ? nil : .snappy) {
+                        viewportZoom = 1.0
+                        viewportOffset = .zero
+                    }
+                }
+                .font(.caption2.weight(.bold).monospaced())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .frame(minHeight: 32)
+                .background(Color.white.opacity(0.18), in: Capsule())
+                .buttonStyle(ControlPressStyle())
+            }
+            Button("Done") {
+                AppHaptics.selection()
+                adjustsViewport = false
+            }
+            .font(.caption2.weight(.bold).monospaced())
+            .foregroundStyle(.black)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 32)
+            .background(Color.white, in: Capsule())
+            .buttonStyle(ControlPressStyle())
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .controlGlass(radius: 24, emphasis: .elevated)
+    }
+
     @ViewBuilder
-    private func bottomOverlay(safeAreaBottom: CGFloat) -> some View {
+    private func bottomOverlay(
+        viewSize: CGSize,
+        safeAreaInsets: EdgeInsets,
+        pinToTrailingHalf: Bool = false,
+        fold: ControlFold? = nil,
+        preferredTrackpadHeight: CGFloat? = nil
+    ) -> some View {
+        let secondaryStart = fold?.secondaryStart
         VStack(spacing: 8) {
-            if showsKeyboard {
-                keyboardOverlay
+            if let deckBinding = activeDeckBinding, !session.isViewOnly {
+                let deckMaxWidth: CGFloat = (pinToTrailingHalf && secondaryStart != nil)
+                    ? min(560, max(viewSize.width - secondaryStart! - safeAreaInsets.trailing - 16, 300))
+                    : 560
+                let maxLandscapeHeight: CGFloat? = viewSize.height < 520 ? viewSize.height * 0.64 : nil
+                screenSharingInputDeck(
+                    style: .sheet,
+                    mode: deckBinding,
+                    isCompactHeight: viewSize.height < 520,
+                    maxSheetHeight: maxLandscapeHeight,
+                    preferredTrackpadHeight: preferredTrackpadHeight
+                )
+                .frame(maxWidth: deckMaxWidth)
+                .frame(maxWidth: .infinity, alignment: pinToTrailingHalf ? .trailing : .center)
+                .padding(.leading, pinToTrailingHalf ? 8 : max(safeAreaInsets.leading, 8))
+                .padding(.trailing, max(safeAreaInsets.trailing, 8))
+                .padding(.bottom, (activeDeckMode == .systemKeyboard && isSystemKeyboardVisible) ? 4 : max(safeAreaInsets.bottom, 8))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if controlsHidden {
                 HStack {
                     Spacer()
                     Button {
-                        withAnimation(.snappy(duration: 0.2)) { controlsHidden = false }
+                        AppHaptics.selection()
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { controlsHidden = false }
                     } label: {
-                        Image(systemName: "slider.horizontal.3")
+                        Image(systemName: "eye")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .controlGlass(radius: 22, interactive: true, emphasis: .control)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Show controls")
+                    .buttonStyle(ControlPressStyle())
+                    .accessibilityLabel("Show session controls")
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, max(safeAreaBottom, 12))
+                .padding(.leading, max(safeAreaInsets.leading, 16))
+                .padding(.trailing, max(safeAreaInsets.trailing, 16))
+                .padding(.bottom, max(safeAreaInsets.bottom, 12))
             } else {
                 if showsShortcuts {
                     shortcutStrip
                         .padding(.horizontal, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
                 if adjustsViewport {
-                    HStack(spacing: 12) {
-                        Text("Pinch to zoom · Drag to pan")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.85))
-                        if viewportZoom > 1.01 || viewportOffset != .zero {
-                            Button("Reset") {
-                                withAnimation(.snappy) {
-                                    viewportZoom = 1.0
-                                    viewportOffset = .zero
-                                }
-                            }
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Color.white.opacity(0.18), in: Capsule())
-                        }
-                        Button("Done") { adjustsViewport = false }
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Color.white, in: Capsule())
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    viewportAdjustmentPill
+                        .padding(.horizontal, 12)
                 }
                 #if !SCREENSHOTS
                 if !screenSharingTipSeen && !pictureInPicture.isActive && !adjustsViewport && !showsShortcuts {
                     ScreenSharingQuickTipBanner(
                         isTrackpadMode: inputMode == .trackpad,
+                        isViewOnly: session.isViewOnly,
                         onOpenControls: {
                             withAnimation(reduceMotion ? nil : .snappy) { screenSharingTipSeen = true }
                             showsControlsHelp = true
@@ -802,178 +1224,313 @@ struct ScreenSharingSessionView: View {
                     .padding(.horizontal, 12)
                 }
                 #endif
-                controlDock
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, max(safeAreaBottom, 10))
+                controlDock(isDeckMode: false)
+                    .padding(.leading, pinToTrailingHalf && secondaryStart != nil ? secondaryStart! : max(safeAreaInsets.leading, 12))
+                    .padding(.trailing, max(safeAreaInsets.trailing, 12))
+                    .padding(.bottom, max(safeAreaInsets.bottom, 10))
+                    .frame(maxWidth: .infinity, alignment: pinToTrailingHalf ? .trailing : .center)
             }
         }
     }
 
-    private var controlDock: some View {
-        HStack(spacing: 4) {
-            dockButton(symbol: "chevron.left", title: "Macs", tint: ControlDesign.endInk) {
-                onClose()
+    @ViewBuilder
+    private func controlDockMiddleButtons(isDeckMode: Bool) -> some View {
+        if !session.isViewOnly {
+            if !isDeckMode {
+                ControlSessionButton(
+                    title: "Trackpad",
+                    symbol: "rectangle.and.hand.point.up.left",
+                    isActive: activeDeckMode == .trackpad
+                ) {
+                    AppHaptics.selection()
+                    showsShortcuts = false
+                    adjustsViewport = false
+                    deckDragOffset = 0
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
+                        activeDeckMode = (activeDeckMode == .trackpad) ? nil : .trackpad
+                    }
+                }
             }
 
-            Divider().frame(height: 20).overlay(Color.white.opacity(0.16))
-
-            dockIconButton(
-                symbol: inputMode == .direct ? "hand.tap" : "rectangle.and.hand.point.up.left",
-                label: inputMode == .direct ? "Direct Touch" : "Trackpad",
-                isActive: inputMode == .trackpad
+            ControlSessionButton(
+                title: "Keyboard",
+                symbol: (activeDeckMode == .keyboard || activeDeckMode == .systemKeyboard)
+                    ? "keyboard.chevron.compact.down"
+                    : "keyboard",
+                isActive: activeDeckMode == .keyboard || activeDeckMode == .systemKeyboard
             ) {
-                AppHaptics.selection()
-                storedInputMode = (inputMode == .direct ? InputMode.trackpad : InputMode.direct).rawValue
-                showToast(inputMode == .direct ? "Direct Touch mode" : "Trackpad mode")
-            }
-
-            dockIconButton(symbol: "keyboard", label: "Keyboard", isActive: showsKeyboard) {
                 AppHaptics.selection()
                 showsShortcuts = false
-                showsKeyboard.toggle()
+                adjustsViewport = false
+                deckDragOffset = 0
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
+                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .systemKeyboard) ? nil : .keyboard
+                }
+            }
+        }
+
+        if session.screens.count > 1 {
+            Menu {
+                Button {
+                    session.selectScreen(nil)
+                    viewportZoom = 1.0
+                    viewportOffset = .zero
+                } label: {
+                    if session.selectedScreenID == nil {
+                        Label("All displays", systemImage: "checkmark")
+                    } else {
+                        Text("All displays")
+                    }
+                }
+                ForEach(Array(session.screens.enumerated()), id: \.element.id) { index, screen in
+                    Button {
+                        session.selectScreen(screen.id)
+                        viewportZoom = 1.0
+                        viewportOffset = .zero
+                    } label: {
+                        if session.selectedScreenID == screen.id {
+                            Label("Display \(index + 1)", systemImage: "checkmark")
+                        } else {
+                            Text("Display \(index + 1)")
+                        }
+                    }
+                }
+            } label: {
+                ControlSessionLabel(title: "Displays", symbol: "display.2")
+            }
+        }
+    }
+
+    /// Unified bottom session bar matching Vamp Sync's modern `chromePill` layout:
+    /// labeled `ControlSessionButton` controls inside a dark translucent glass capsule.
+    private func controlDock(isDeckMode: Bool) -> some View {
+        let endButton = ControlSessionButton(title: "End", symbol: "chevron.left") {
+            AppHaptics.selection()
+            onClose()
+        }
+        .accessibilityLabel("End Screen Sharing session")
+        .accessibilityHint("Disconnects from your Mac and returns to the Macs list")
+
+        let moreButton = moreOptionsMenu(isDeckMode: isDeckMode) {
+            ControlSessionLabel(title: "More", symbol: "ellipsis")
+        }
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                endButton.frame(minWidth: 52)
+                controlDockMiddleButtons(isDeckMode: isDeckMode).frame(minWidth: 56)
+                moreButton.frame(minWidth: 52)
             }
 
-            dockIconButton(symbol: "command", label: "Mac Shortcuts", isActive: showsShortcuts) {
-                AppHaptics.selection()
-                withAnimation(.snappy(duration: 0.2)) { showsShortcuts.toggle() }
+            HStack(spacing: 6) {
+                endButton.frame(width: 54)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        controlDockMiddleButtons(isDeckMode: isDeckMode).frame(width: 60)
+                    }
+                }
+                moreButton.frame(width: 54)
             }
+        }
+        .padding(8)
+        .frame(maxWidth: 460)
+        .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .controlGlass(radius: 30)
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
+    }
 
-            dockIconButton(
-                symbol: dictation.isRecording ? "mic.fill" : "mic",
-                label: "Voice Dictation",
-                isActive: dictation.isRecording
-            ) {
-                AppHaptics.selection()
-                dictation.toggle()
-            }
-
-            dockIconButton(
-                symbol: "arrow.up.left.and.arrow.down.right",
-                label: "Zoom & Pan",
-                isActive: adjustsViewport
-            ) {
-                AppHaptics.selection()
-                adjustsViewport.toggle()
+    /// Grouped compact More menu matching Vamp Sync's `mirrorMoreMenu` hierarchy so it never overflows or clips.
+    private func moreOptionsMenu<LabelContent: View>(
+        isDeckMode: Bool,
+        @ViewBuilder label: () -> LabelContent
+    ) -> some View {
+        Menu {
+            Menu {
+                Button {
+                    fillScreen = false
+                } label: {
+                    Label("Fit Display", systemImage: !fillScreen ? "checkmark" : "rectangle.arrowtriangle.2.inward")
+                }
+                Button {
+                    fillScreen = true
+                } label: {
+                    Label("Fill Screen", systemImage: fillScreen ? "checkmark" : "rectangle.arrowtriangle.2.outward")
+                }
+                Button {
+                    AppHaptics.selection()
+                    showsShortcuts = false
+                    adjustsViewport.toggle()
+                    if adjustsViewport {
+                        showToast(String(localized: "Zoom & Pan · remote clicks paused until Done"))
+                    }
+                } label: {
+                    Label(adjustsViewport ? "Exit Zoom & Pan" : "Zoom & Pan", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+                if viewportZoom > 1.01 {
+                    Button("Reset Zoom", systemImage: "1.magnifyingglass") {
+                        AppHaptics.selection()
+                        withAnimation(reduceMotion ? nil : .snappy) {
+                            viewportZoom = 1.0
+                            viewportOffset = .zero
+                        }
+                    }
+                }
+                Button {
+                    session.requestFullRefresh()
+                    showToast(String(localized: "Refreshing screen"))
+                } label: {
+                    Label("Refresh Screen", systemImage: "arrow.clockwise")
+                }
+            } label: {
+                Label("Picture", systemImage: "photo.on.rectangle")
             }
 
             Menu {
-                Section("Screen Sharing · \(currentHost.displayName)") {
+                Picker("Quality", selection: $session.qualityMode) {
+                    Text("Fastest (Uncapped)").tag(RFBQualityMode.sharp)
+                    Text("Balanced").tag(RFBQualityMode.balanced)
+                    Text("Data Saver (~15 fps)").tag(RFBQualityMode.lowBandwidth)
+                }
+            } label: {
+                Label("Quality", systemImage: "speedometer")
+            }
+
+            if RemotePictureInPictureController.isSupported {
+                let lockBlockingPiP = appLockEnabled || appLock.isEnabled || appLock.isLocked
+                Button {
+                    if lockBlockingPiP {
+                        showToast(String(localized: "Picture in Picture is paused while App Lock is enabled"))
+                        return
+                    }
+                    AppHaptics.selection()
+                    pictureInPicture.toggle()
+                } label: {
+                    Label(
+                        pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
+                        systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
+                    )
+                }
+                .disabled(!lockBlockingPiP && !pictureInPicture.isPossible && !pictureInPicture.isActive)
+            }
+
+            if !session.isViewOnly {
+                Menu {
+                    Button {
+                        AppHaptics.selection()
+                        dictation.toggle()
+                    } label: {
+                        Label(
+                            dictation.isRecording ? "Stop Voice Dictation" : "Voice Dictation",
+                            systemImage: dictation.isRecording ? "mic.fill" : "mic"
+                        )
+                    }
+                    if !isDeckMode {
+                        Button {
+                            AppHaptics.selection()
+                            adjustsViewport = false
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { showsShortcuts.toggle() }
+                        } label: {
+                            Label(showsShortcuts ? "Hide Mac Shortcuts" : "Mac Shortcuts", systemImage: "command")
+                        }
+                    }
                     Button {
                         if let text = UIPasteboard.general.string, !text.isEmpty {
                             session.sendClipboard(text)
-                            showToast("Sent clipboard to Mac")
+                            showToast(String(localized: "Copied to Mac clipboard · tap ⌘V to paste"))
                         } else {
-                            showToast("Clipboard is empty")
+                            showToast(String(localized: "Clipboard is empty"))
                         }
                     } label: {
                         Label("Send Clipboard to Mac", systemImage: "doc.on.clipboard")
                     }
-
-                    Button {
-                        session.requestFullRefresh()
-                        showToast("Refreshing screen")
-                    } label: {
-                        Label("Refresh Screen", systemImage: "arrow.clockwise")
-                    }
+                } label: {
+                    Label("Tools", systemImage: "wrench.and.screwdriver")
                 }
+            }
 
-                Section("Display & Quality") {
-                    Picker("Quality", selection: $session.qualityMode) {
-                        Text("Sharp (Uncapped)").tag(RFBQualityMode.sharp)
-                        Text("Balanced").tag(RFBQualityMode.balanced)
-                        Text("Low Bandwidth").tag(RFBQualityMode.lowBandwidth)
-                    }
-
+            if session.screens.count > 1 {
+                Menu {
                     Button {
-                        fillScreen.toggle()
+                        session.selectScreen(nil)
+                        viewportZoom = 1.0
+                        viewportOffset = .zero
                     } label: {
-                        Label(fillScreen ? "Fit Entire Screen" : "Fill Screen", systemImage: fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    }
-
-                    if RemotePictureInPictureController.isSupported {
-                        Button {
-                            AppHaptics.selection()
-                            pictureInPicture.toggle()
-                        } label: {
-                            Label(
-                                pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
-                                systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
-                            )
+                        if session.selectedScreenID == nil {
+                            Label("All displays", systemImage: "checkmark")
+                        } else {
+                            Text("All displays")
                         }
-                        .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
                     }
-
-                    Button {
-                        session.isViewOnly.toggle()
-                    } label: {
-                        Label(session.isViewOnly ? "Enable Control" : "View Only", systemImage: session.isViewOnly ? "hand.tap" : "eye")
+                    ForEach(Array(session.screens.enumerated()), id: \.element.id) { index, screen in
+                        Button {
+                            session.selectScreen(screen.id)
+                            viewportZoom = 1.0
+                            viewportOffset = .zero
+                        } label: {
+                            if session.selectedScreenID == screen.id {
+                                Label("Display \(index + 1)", systemImage: "checkmark")
+                            } else {
+                                Text("Display \(index + 1)")
+                            }
+                        }
                     }
-
-                    Button {
-                        showsStats.toggle()
-                    } label: {
-                        Label(showsStats ? "Hide Stats" : "Show Stats", systemImage: "chart.bar")
-                    }
+                } label: {
+                    Label("Displays", systemImage: "display.2")
                 }
+            }
 
-                Section("Hardware & Controls") {
-                    Button {
-                        showsBluetoothStatus = true
-                    } label: {
-                        Label("Keyboard & Mouse", systemImage: "keyboard.badge.ellipsis")
-                    }
-
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { controlsHidden = true }
-                    } label: {
-                        Label("Hide Toolbar", systemImage: "eye.slash")
-                    }
-
-                    Button {
-                        AppHaptics.selection()
-                        screenSharingTipSeen = true
-                        showsControlsHelp = true
-                    } label: {
-                        Label("Controls & Help", systemImage: "questionmark.circle")
-                    }
-                }
+            Button {
+                showsBluetoothStatus = true
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+                Label("Mouse & Keyboard", systemImage: "magicmouse")
             }
-            .accessibilityLabel("More options")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7) }
-    }
 
-    private func dockButton(symbol: String, title: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol).font(.caption.weight(.bold))
-                Text(title).font(.system(size: 12, weight: .semibold, design: .monospaced))
+            Button {
+                session.isViewOnly.toggle()
+                showToast(session.isViewOnly ? String(localized: "View Only enabled") : String(localized: "Control enabled"))
+            } label: {
+                Label(session.isViewOnly ? "Enable Control" : "View Only", systemImage: session.isViewOnly ? "hand.tap" : "eye")
             }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-        }
-        .buttonStyle(.plain)
-    }
 
-    private func dockIconButton(symbol: String, label: String, isActive: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isActive ? .black : .white)
-                .frame(width: 36, height: 36)
-                .background(isActive ? Color.white : Color.clear, in: Circle())
+            Button {
+                showsStats.toggle()
+            } label: {
+                Label(showsStats ? "Hide Stats" : "Show Stats", systemImage: "gauge.with.dots.needle.67percent")
+            }
+
+            if !isDeckMode {
+                Button {
+                    adjustsViewport = false
+                    showsShortcuts = false
+                    activeDeckMode = nil
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { controlsHidden = true }
+                    showToast(String(localized: "Controls hidden · tap the bottom-right eye icon to show"))
+                } label: {
+                    Label("Hide Controls", systemImage: "eye.slash")
+                }
+            }
+
+            Button {
+                AppHaptics.selection()
+                screenSharingTipSeen = true
+                showsControlsHelp = true
+            } label: {
+                Label("Controls & Help", systemImage: "questionmark.circle")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                AppHaptics.selection()
+                onClose()
+            } label: {
+                Label("End Session", systemImage: "xmark.circle")
+            }
+        } label: {
+            label()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .accessibilityLabel("More options")
     }
 
     private var shortcutStrip: some View {
@@ -997,164 +1554,540 @@ struct ScreenSharingSessionView: View {
                 macShortcutChip("Undo", icon: "arrow.uturn.backward") {
                     session.sendKeyCombo(keySym: 0x7A, modifiers: [RFBKeySymMapper.commandLeft])
                 }
-                macShortcutChip("Esc", icon: "escape") {
+                macShortcutChip("Esc", accessibilityName: "Escape", icon: "escape") {
                     session.sendKeyCombo(keySym: RFBKeySymMapper.escape)
                 }
-                macShortcutChip("Lock Mac", icon: "lock") {
+                macShortcutChip("Lock Mac", icon: "lock", isCaution: true) {
                     session.sendKeyCombo(
                         keySym: 0x71,
                         modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft]
                     )
+                    showToast(String(localized: "Sent Lock Screen shortcut"))
                 }
             }
             .padding(.horizontal, 4)
         }
     }
 
-    private func macShortcutChip(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func macShortcutChip(
+        _ title: LocalizedStringKey,
+        accessibilityName: LocalizedStringKey? = nil,
+        icon: String,
+        isCaution: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button {
+            guard !session.isViewOnly else {
+                showToast(String(localized: "View Only is on — tap VIEW ONLY at the top to enable control"))
+                return
+            }
             AppHaptics.selection()
             action()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.caption2.weight(.semibold))
-                Text(title).font(.system(size: 11, weight: .semibold, design: .monospaced))
+                Text(title).font(.caption2.weight(.semibold).monospaced())
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+            .foregroundStyle(isCaution ? ControlDesign.caution : .white)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 38)
+            .controlGlass(radius: 19, interactive: true, emphasis: .control)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ControlPressStyle())
+        .accessibilityLabel(Text(accessibilityName ?? title))
     }
 
-    private var keyboardOverlay: some View {
-        AppStreamKeyboardOverlayView(
-            mode: .standard,
+    private var activeDeckBinding: Binding<ControlDeckSurfaceMode>? {
+        guard let current = activeDeckMode else { return nil }
+        return Binding(
+            get: { activeDeckMode ?? current },
+            set: { activeDeckMode = $0 }
+        )
+    }
+
+    /// Normalizes RFB pixel deltas against a 1512pt MacBook Pro width so 1x, 2x Retina,
+    /// and 5K Studio Displays track at the same physical speed across the screen.
+    private var rfbTrackpadDisplayScale: Double {
+        let width = Double(session.visibleDesktopRect.width)
+        guard width > 0 else { return 1.0 }
+        return min(max(width / 1512.0, 0.85), 2.5)
+    }
+
+    private func screenSharingInputDeck(
+        style: ControlDeckLayoutStyle,
+        mode: Binding<ControlDeckSurfaceMode>,
+        isCompactHeight: Bool,
+        maxSheetHeight: CGFloat? = nil,
+        preferredTrackpadHeight: CGFloat? = nil
+    ) -> some View {
+        let initialLatched: KeyboardModifierFlags = {
+            #if SCREENSHOTS
+            if UserDefaults.standard.bool(forKey: "VampScreenshotLatchedCommand") {
+                return [.command]
+            }
+            #endif
+            return []
+        }()
+        return ControlInputDeckView(
+            mode: mode,
+            style: style,
             isInputEnabled: isConnected && !session.isViewOnly,
-            onText: { text in
-                session.sendText(text)
-            },
-            onKey: { keyCode, modifiers in
+            isCompactHeight: isCompactHeight,
+            maxSheetHeight: maxSheetHeight,
+            isDictating: dictation.isRecording,
+            trackpadSensitivity: bluetoothInput.mouseSensitivity,
+            appliesFullTrackpadAcceleration: true,
+            preferredTrackpadHeight: preferredTrackpadHeight,
+            initialLatchedModifiers: initialLatched,
+            onSendKey: { keyCode, modifiers in
                 session.sendMacKeyTap(keyCode: keyCode, modifiers: modifiers)
             },
-            onDismiss: {
-                showsKeyboard = false
+            onSendText: { text in
+                session.sendText(text)
+            },
+            onPasteClipboard: {
+                if let text = UIPasteboard.general.string, !text.isEmpty {
+                    session.sendText(text)
+                } else {
+                    showToast(String(localized: "Clipboard is empty"))
+                }
+            },
+            onToggleDictation: {
+                guard !session.isViewOnly else {
+                    showToast(String(localized: "View Only is on — tap VIEW ONLY at the top to enable control"))
+                    return
+                }
+                dictation.toggle()
+            },
+            onTrackpadMove: { dx, dy in
+                let scale = rfbTrackpadDisplayScale
+                session.sendPointerDelta(dx: dx * scale, dy: dy * scale)
+            },
+            onTrackpadLeftClick: {
+                session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
+            },
+            onTrackpadDoubleClick: {
+                session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
+                session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
+            },
+            onTrackpadRightClick: {
+                session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.right)
+            },
+            onTrackpadMiddleClick: {
+                session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.middle)
+            },
+            onTrackpadScroll: { dx, dy in
+                session.sendScroll(deltaX: dx * 0.35, deltaY: dy * 0.35)
+            },
+            onTrackpadDragStart: {
+                session.setPointerButton(RFBMouseButtonMask.left, down: true)
+            },
+            onTrackpadDragEnd: {
+                session.setPointerButton(RFBMouseButtonMask.left, down: false)
+            },
+            onDragOffsetChanged: style == .sheet ? { offset in
+                deckDragOffset = max(0, offset)
+            } : nil,
+            onDismiss: style == .sheet ? {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
+                    activeDeckMode = nil
+                    deckDragOffset = 0
+                }
+            } : nil
+        ) {
+            if style == .duoPane {
+                HStack(spacing: 4) {
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(ControlDesign.endInk)
+                            .frame(width: 32, height: 34)
+                            .background(ControlDesign.endFill, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(ControlPressStyle())
+                    .accessibilityLabel("End Screen Sharing session")
+
+                    moreOptionsMenu(isDeckMode: true) {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .frame(width: 32, height: 34)
+                            .contentShape(Circle())
+                    }
+                }
             }
-        )
+        }
     }
 
     // MARK: - Connecting / Error State
 
-    private var connectionOverlay: some View {
-        VStack(spacing: 18) {
-            if let sshTunnelError {
-                Image(systemName: "lock.trianglebadge.exclamationmark")
-                    .font(.system(size: 38, weight: .light))
-                    .foregroundStyle(ControlDesign.caution)
-                Text("SSH Tunnel Failed")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Text(sshTunnelError)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.76))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
-                HStack(spacing: 12) {
-                    Button("Try Again") {
-                        Task { await startConnection() }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(ControlDesign.primary, in: Capsule())
+    private struct ErrorRecoveryPlan {
+        let icon: String
+        let title: LocalizedStringKey
+        let detail: String
+        let tip: LocalizedStringKey
+        let editIsPrimary: Bool
+        let offersOpenSettings: Bool
+        let offersCopySSHKey: Bool
+        let isMidSessionDrop: Bool
+    }
 
-                    Button("Back to Macs", action: onClose)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.14), in: Capsule())
-                }
-            } else {
-                switch session.state {
-                case .connecting, .authenticating, .disconnected:
-                    ProgressView()
-                        .scaleEffect(1.2)
-                        .tint(.white)
-                    Text(sshTunnelStatus ?? (session.state == .authenticating ? "Signing in to \(currentHost.displayName)…" : "Connecting to \(currentHost.displayName)…"))
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Text("\(connectHostname):\(connectPort) · \(currentHost.usesSSHTunnel ? "SSH Tunnel → RFB" : "Screen Sharing (RFB)")")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.62))
-                    Button("Cancel") { onClose() }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.14), in: Capsule())
+    private func classifyRFBError(_ message: String) -> ErrorRecoveryPlan {
+        let lower = message.lowercased()
+        if didMarkConnected && (lower.contains("closed") || lower.contains("reset")) {
+            return ErrorRecoveryPlan(
+                icon: "wifi.slash",
+                title: "Disconnected from \(currentHost.displayName)",
+                detail: message,
+                tip: currentHost.usesSSHTunnel
+                    ? "Your SSH tunnel or network dropped. Make sure your Mac is awake and tap Reconnect."
+                    : "Your Mac may have gone to sleep or your network changed. Tap Reconnect to resume.",
+                editIsPrimary: false,
+                offersOpenSettings: false,
+                offersCopySSHKey: false,
+                isMidSessionDrop: true
+            )
+        }
+        if lower.contains("vnc password") || lower.contains("does not have vnc password") {
+            return ErrorRecoveryPlan(
+                icon: "key.slash",
+                title: "VNC Password isn’t enabled on this Mac",
+                detail: message,
+                tip: "Tap Edit Credentials and switch to Mac Account (recommended), or enable legacy VNC password under macOS Screen Sharing → ⓘ.",
+                editIsPrimary: true,
+                offersOpenSettings: false,
+                offersCopySSHKey: false,
+                isMidSessionDrop: false
+            )
+        }
+        if lower.contains("sign-in") || lower.contains("username") || lower.contains("password") || lower.contains("authentication") {
+            return ErrorRecoveryPlan(
+                icon: "person.badge.key",
+                title: "Mac sign-in rejected",
+                detail: message,
+                tip: currentHost.authMode == .macAccount
+                    ? "Use your Mac’s short account name (Finder → Go → Home ⇧⌘H, or `whoami` in Terminal) — not your Apple Account email — and confirm your user is allowed in Screen Sharing → ⓘ."
+                    : "Verify your VNC password in macOS Screen Sharing → ⓘ → Computer Settings, or switch to Mac Account sign-in.",
+                editIsPrimary: true,
+                offersOpenSettings: false,
+                offersCopySSHKey: false,
+                isMidSessionDrop: false
+            )
+        }
+        if lower.contains("public") || lower.contains("blocked") {
+            return ErrorRecoveryPlan(
+                icon: "lock.shield",
+                title: "Direct public connection blocked",
+                detail: message,
+                tip: "Use a local LAN IP, your private Tailscale 100.x IP, or tap Edit Connection to enable an encrypted SSH tunnel.",
+                editIsPrimary: true,
+                offersOpenSettings: false,
+                offersCopySSHKey: false,
+                isMidSessionDrop: false
+            )
+        }
+        if lower.contains("refused") || lower.contains("5900") {
+            return ErrorRecoveryPlan(
+                icon: "display.trianglebadge.exclamationmark",
+                title: "Screen Sharing appears off on \(currentHost.displayName)",
+                detail: message,
+                tip: "On your Mac, open System Settings → General → Sharing and turn on Screen Sharing (if Remote Management is on, turn it off first).",
+                editIsPrimary: false,
+                offersOpenSettings: false,
+                offersCopySSHKey: false,
+                isMidSessionDrop: false
+            )
+        }
+        if lower.contains("timed out") || lower.contains("no route") || lower.contains("resolve") || lower.contains("reach") {
+            let tip: LocalizedStringKey = currentHost.isTailscale
+                ? "Confirm Tailscale is connected on both this device and your Mac, and your Mac is awake."
+                : "Make sure your Mac is awake on the same Wi-Fi, and Local Network is allowed in iOS Settings → Vamp Control."
+            return ErrorRecoveryPlan(
+                icon: "wifi.exclamationmark",
+                title: "Couldn’t reach \(currentHost.displayName)",
+                detail: message,
+                tip: tip,
+                editIsPrimary: false,
+                offersOpenSettings: !currentHost.isTailscale,
+                offersCopySSHKey: false,
+                isMidSessionDrop: false
+            )
+        }
+        return ErrorRecoveryPlan(
+            icon: "exclamationmark.triangle",
+            title: "Couldn’t connect to \(currentHost.displayName)",
+            detail: message,
+            tip: "Check that Screen Sharing is enabled on your Mac and both devices share Wi-Fi or Tailscale, or open the Setup & Fixes guide.",
+            editIsPrimary: false,
+            offersOpenSettings: false,
+            offersCopySSHKey: false,
+            isMidSessionDrop: false
+        )
+    }
+
+    private func classifySSHError(_ message: String) -> ErrorRecoveryPlan {
+        let lower = message.lowercased()
+        let usesKey = currentHost.sshTunnel?.usePublicKeyAuth ?? true
+        if lower.contains("sign-in") || lower.contains("authentication") {
+            return ErrorRecoveryPlan(
+                icon: "key.fill",
+                title: "SSH sign-in failed",
+                detail: message,
+                tip: usesKey
+                    ? "Confirm Remote Login is enabled in macOS Sharing settings, your SSH username is your Mac short name (`whoami`), and Vamp Control’s public key is in ~/.ssh/authorized_keys."
+                    : "Verify your SSH username and password under Edit Connection, or switch to Ed25519 Key auth.",
+                editIsPrimary: !usesKey,
+                offersOpenSettings: false,
+                offersCopySSHKey: usesKey,
+                isMidSessionDrop: false
+            )
+        }
+        if lower.contains("port forward") || lower.contains("refused") && lower.contains("5900") {
+            return ErrorRecoveryPlan(
+                icon: "display.trianglebadge.exclamationmark",
+                title: "SSH connected, but Screen Sharing refused",
+                detail: message,
+                tip: "SSH reached your Mac, but port 5900 refused forwarding. Turn on Screen Sharing in System Settings → General → Sharing.",
+                editIsPrimary: false,
+                offersOpenSettings: false,
+                offersCopySSHKey: false,
+                isMidSessionDrop: false
+            )
+        }
+        if lower.contains("refused") {
+            return ErrorRecoveryPlan(
+                icon: "terminal",
+                title: "Remote Login (SSH) appears off",
+                detail: message,
+                tip: "On your Mac, open System Settings → General → Sharing and turn on Remote Login (click ⓘ to confirm your user is allowed).",
+                editIsPrimary: false,
+                offersOpenSettings: false,
+                offersCopySSHKey: false,
+                isMidSessionDrop: false
+            )
+        }
+        return ErrorRecoveryPlan(
+            icon: "lock.trianglebadge.exclamationmark",
+            title: "SSH Tunnel Failed",
+            detail: message,
+            tip: "Check your SSH host, port, and credentials under Edit Connection — or skip SSH if you’re on home Wi-Fi or Tailscale.",
+            editIsPrimary: false,
+            offersOpenSettings: false,
+            offersCopySSHKey: false,
+            isMidSessionDrop: false
+        )
+    }
+
+    private func connectionOverlay(safeAreaInsets: EdgeInsets) -> some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                if let sshTunnelError {
+                    let plan = classifySSHError(sshTunnelError)
+                    errorCard(plan: plan, isHostKeyMismatch: sshHostKeyMismatch != nil)
+                } else {
+                    switch session.state {
+                    case .connecting, .authenticating:
+                        ProgressView()
+                            .scaleEffect(1.2)
+                            .tint(.white)
+                        Text(sshTunnelStatus ?? (session.state == .authenticating ? "Signing in to \(currentHost.displayName)…" : "Connecting to \(currentHost.displayName)…"))
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("\(activeEndpointDisplay) · \(currentHost.usesSSHTunnel ? "SSH Tunnel → RFB" : "Screen Sharing (RFB)")")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.white.opacity(0.68))
+                            .multilineTextAlignment(.center)
+                        Button {
+                            onClose()
+                        } label: {
+                            ControlCapsule(title: "Cancel", height: ControlDesign.buttonHeight)
+                        }
+                        .buttonStyle(ControlPressStyle())
                         .padding(.top, 6)
 
-                case .failed(let message):
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 38, weight: .light))
-                        .foregroundStyle(ControlDesign.caution)
-                    Text("Couldn’t connect to \(currentHost.displayName)")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                    Text(message)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.76))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 380)
-                    HStack(spacing: 12) {
-                        Button("Edit Credentials") {
-                            showsCredentialsEditor = true
+                    case .disconnected:
+                        if hasAttemptedConnection {
+                            let plan = ErrorRecoveryPlan(
+                                icon: "wifi.slash",
+                                title: "Disconnected from \(currentHost.displayName)",
+                                detail: String(localized: "The Screen Sharing session ended."),
+                                tip: "Tap Reconnect to resume, or return to your Macs list.",
+                                editIsPrimary: false,
+                                offersOpenSettings: false,
+                                offersCopySSHKey: false,
+                                isMidSessionDrop: true
+                            )
+                            errorCard(plan: plan, isHostKeyMismatch: false)
+                        } else {
+                            ProgressView().scaleEffect(1.2).tint(.white)
+                            Text("Connecting to \(currentHost.displayName)…")
+                                .font(.headline)
+                                .foregroundStyle(.white)
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.14), in: Capsule())
 
-                        Button("Try Again") {
-                            Task { await startConnection() }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(ControlDesign.primary, in: Capsule())
+                    case .failed(let message):
+                        errorCard(plan: classifyRFBError(message), isHostKeyMismatch: false)
+
+                    case .connected:
+                        EmptyView()
                     }
-                    .padding(.top, 4)
-
-                    Button("Back to Macs", action: onClose)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.65))
-                        .padding(.top, 4)
-
-                case .connected:
-                    EmptyView()
                 }
             }
+            .frame(maxWidth: 440)
+            .padding(.horizontal, 24)
+            .padding(.top, max(safeAreaInsets.top, 24) + 32)
+            .padding(.bottom, max(safeAreaInsets.bottom, 24) + 16)
+            .frame(maxWidth: .infinity, minHeight: 420)
         }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ControlDesign.canvas.ignoresSafeArea())
     }
 
+    @ViewBuilder
+    private func errorCard(plan: ErrorRecoveryPlan, isHostKeyMismatch: Bool) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: plan.icon)
+                .font(.system(size: 38, weight: .light))
+                .foregroundStyle(ControlDesign.caution)
+                .accessibilityHidden(true)
+
+            Text(plan.title)
+                .font(.headline)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+
+            Text(plan.detail)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.78))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lightbulb.fill")
+                    .font(.footnote)
+                    .foregroundStyle(ControlDesign.caution)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+                Text(plan.tip)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(14)
+            .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+            .accessibilityElement(children: .combine)
+
+            if isHostKeyMismatch {
+                ControlPrimaryButton(title: "Review & Trust New Host Key", symbol: "checkmark.shield", fillsWidth: true) {
+                    showsTrustHostKeyConfirm = true
+                }
+            } else if plan.editIsPrimary {
+                ControlPrimaryButton(title: "Edit Connection", symbol: "slider.horizontal.3", fillsWidth: true) {
+                    showsCredentialsEditor = true
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await startConnection() }
+                    } label: {
+                        ControlCapsule(title: "Try Again", symbol: "arrow.clockwise", height: ControlDesign.buttonHeight)
+                    }
+                    .buttonStyle(ControlPressStyle())
+
+                    Button {
+                        guideInitialTopic = .troubleshooting
+                        showsFullGuide = true
+                    } label: {
+                        ControlCapsule(title: "Setup & Fixes", symbol: "book", height: ControlDesign.buttonHeight)
+                    }
+                    .buttonStyle(ControlPressStyle())
+                }
+            } else {
+                ControlPrimaryButton(
+                    title: plan.isMidSessionDrop ? "Reconnect" : "Try Again",
+                    symbol: "arrow.clockwise",
+                    fillsWidth: true
+                ) {
+                    Task { await startConnection() }
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        showsCredentialsEditor = true
+                    } label: {
+                        ControlCapsule(title: "Edit Connection", symbol: "slider.horizontal.3", height: ControlDesign.buttonHeight)
+                    }
+                    .buttonStyle(ControlPressStyle())
+
+                    if plan.offersCopySSHKey {
+                        Button {
+                            UIPasteboard.general.string = SSHTunnelKeyStore.authorizedKeysLine()
+                            AppHaptics.selection()
+                            showToast(String(localized: "Public key copied"))
+                        } label: {
+                            ControlCapsule(title: "Copy SSH Key", symbol: "key.fill", height: ControlDesign.buttonHeight)
+                        }
+                        .buttonStyle(ControlPressStyle())
+                    } else if plan.offersOpenSettings {
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        } label: {
+                            ControlCapsule(title: "iOS Settings", symbol: "gear", height: ControlDesign.buttonHeight)
+                        }
+                        .buttonStyle(ControlPressStyle())
+                    } else {
+                        Button {
+                            guideInitialTopic = .troubleshooting
+                            showsFullGuide = true
+                        } label: {
+                            ControlCapsule(title: "Setup & Fixes", symbol: "book", height: ControlDesign.buttonHeight)
+                        }
+                        .buttonStyle(ControlPressStyle())
+                    }
+                }
+            }
+
+            if plan.offersCopySSHKey || plan.offersOpenSettings {
+                Button {
+                    guideInitialTopic = .troubleshooting
+                    showsFullGuide = true
+                } label: {
+                    Label("Open Setup & Fixes Guide", systemImage: "book")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(minHeight: 40)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                onClose()
+            } label: {
+                Text("Back to Macs")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 16)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     private func startConnection() async {
+        hasAttemptedConnection = true
         sshTunnelError = nil
         sshTunnelStatus = nil
+        sshHostKeyMismatch = nil
         sshTunnelForwarder?.stop()
         sshTunnelForwarder = nil
 
         if let tunnel = currentHost.sshTunnel, tunnel.enabled {
-            sshTunnelStatus = "Opening SSH tunnel to \(tunnel.sshHost)…"
+            sshTunnelStatus = String(localized: "Opening SSH tunnel to \(tunnel.sshHost)…")
             let sshPassword = SSHTunnelKeyStore.loadSSHPassword(for: currentHost.id)
             let forwarder = SSHTunnelForwarder(config: tunnel, sshPassword: sshPassword)
             sshTunnelForwarder = forwarder
@@ -1169,14 +2102,17 @@ struct ScreenSharingSessionView: View {
                 )
             } catch {
                 sshTunnelStatus = nil
+                if case SSHTunnelError.hostKeyMismatch(let expected, let actual) = error {
+                    sshHostKeyMismatch = (expected, actual, tunnel.sshHost, tunnel.sshPort)
+                }
                 sshTunnelError = error.localizedDescription
                 forwarder.stop()
                 sshTunnelForwarder = nil
             }
         } else {
             session.connect(
-                host: connectHostname,
-                port: connectPort,
+                host: effectiveHostname,
+                port: effectivePort,
                 credentials: activeCredentials,
                 viewOnly: currentHost.viewOnly
             )
@@ -1249,11 +2185,12 @@ struct ScreenSharingSessionView: View {
 
     private func showToast(_ text: String) {
         toastTask?.cancel()
-        withAnimation(.snappy(duration: 0.2)) { toastMessage = text }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { toastMessage = text }
+        UIAccessibility.post(notification: .announcement, argument: text)
         toastTask = Task {
-            try? await Task.sleep(for: .seconds(1.8))
+            try? await Task.sleep(for: .seconds(2.2))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { toastMessage = nil }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { toastMessage = nil }
         }
     }
 }
@@ -1286,6 +2223,7 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: ScreenSharingTrackpadOverlay
         private var lastPan: CGPoint = .zero
+        private var lastLongPressTime: TimeInterval = 0
         private var lastScroll: CGPoint = .zero
         private var lastHover: CGPoint?
         private var isDragging = false
@@ -1337,12 +2275,18 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
                 lastPan = .zero
             case .changed:
                 let t = gr.translation(in: view)
-                let dx = Double(t.x - lastPan.x) * parent.sensitivity * 1.8
-                let dy = Double(t.y - lastPan.y) * parent.sensitivity * 1.8
+                let rawDx = Double(t.x - lastPan.x)
+                let rawDy = Double(t.y - lastPan.y)
                 lastPan = t
-                if dx != 0 || dy != 0 {
-                    parent.onMoveDelta(dx, dy)
-                }
+                guard rawDx != 0 || rawDy != 0 else { return }
+                let vel = gr.velocity(in: view)
+                let speed = hypot(Double(vel.x), Double(vel.y))
+                let gain = ControlTrackpadDynamics.gain(
+                    velocityPointsPerSecond: speed,
+                    userSensitivity: parent.sensitivity,
+                    appliesFullAcceleration: true
+                )
+                parent.onMoveDelta(rawDx * gain, rawDy * gain)
             default:
                 lastPan = .zero
             }
@@ -1355,8 +2299,9 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
                 lastScroll = .zero
             case .changed:
                 let t = gr.translation(in: view)
-                let dx = Double(-(t.x - lastScroll.x))
-                let dy = Double(t.y - lastScroll.y)
+                let scrollGain = max(0.75, min(sqrt(max(parent.sensitivity, 0.25)), 1.6))
+                let dx = Double(-(t.x - lastScroll.x)) * scrollGain
+                let dy = Double(t.y - lastScroll.y) * scrollGain
                 lastScroll = t
                 if dx != 0 || dy != 0 {
                     parent.onScroll(dx, dy)
@@ -1372,16 +2317,25 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
             case .began:
                 isDragging = true
                 lastPan = gr.location(in: view)
+                lastLongPressTime = ProcessInfo.processInfo.systemUptime
                 parent.onDragStart()
             case .changed:
                 guard isDragging else { return }
                 let loc = gr.location(in: view)
-                let dx = Double(loc.x - lastPan.x) * parent.sensitivity * 1.8
-                let dy = Double(loc.y - lastPan.y) * parent.sensitivity * 1.8
+                let now = ProcessInfo.processInfo.systemUptime
+                let dt = max(now - lastLongPressTime, 1.0 / 120.0)
+                let rawDx = Double(loc.x - lastPan.x)
+                let rawDy = Double(loc.y - lastPan.y)
                 lastPan = loc
-                if dx != 0 || dy != 0 {
-                    parent.onMoveDelta(dx, dy)
-                }
+                lastLongPressTime = now
+                guard rawDx != 0 || rawDy != 0 else { return }
+                let speed = hypot(rawDx, rawDy) / dt
+                let gain = ControlTrackpadDynamics.gain(
+                    velocityPointsPerSecond: speed,
+                    userSensitivity: parent.sensitivity,
+                    appliesFullAcceleration: true
+                )
+                parent.onMoveDelta(rawDx * gain, rawDy * gain)
             case .ended, .cancelled, .failed:
                 if isDragging {
                     isDragging = false
@@ -1419,48 +2373,128 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
     }
 }
 
-/// Sheet for entering or editing macOS Screen Sharing credentials (Mac account or VNC password).
+/// Sheet for entering or editing macOS Screen Sharing credentials, endpoint, and SSH tunnel settings.
 struct ScreenSharingCredentialsSheet: View {
     let host: SavedScreenSharingHost
     let initialPassword: String
+    var allowsEditingEndpoint: Bool = true
+    var onSaveOnly: ((SavedScreenSharingHost, String) -> Void)? = nil
     let onConnect: (SavedScreenSharingHost, String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var displayName: String
+    @State private var address: String
     @State private var authMode: RFBAuthMode
     @State private var username: String
     @State private var password: String
+    @State private var showPassword = false
     @State private var remembersPassword: Bool
     @State private var viewOnly: Bool
+    @State private var showsConnectionOptions: Bool
+    @State private var useSSHTunnel: Bool
+    @State private var sshHost: String
+    @State private var sshPort: String
+    @State private var sshUsername: String
+    @State private var sshUseKeyAuth: Bool
+    @State private var sshPassword: String
+    @State private var showSSHPassword = false
+    @State private var copiedSSHKey = false
+    @State private var copiedSSHKeyTask: Task<Void, Never>?
     @FocusState private var focusedField: Field?
 
-    private enum Field { case username, password }
+    private enum Field { case displayName, address, username, password, sshHost, sshUsername, sshPort, sshPassword }
 
     init(
         host: SavedScreenSharingHost,
         initialPassword: String = "",
+        allowsEditingEndpoint: Bool = true,
+        onSaveOnly: ((SavedScreenSharingHost, String) -> Void)? = nil,
         onConnect: @escaping (SavedScreenSharingHost, String) -> Void
     ) {
         self.host = host
         self.initialPassword = initialPassword
+        self.allowsEditingEndpoint = allowsEditingEndpoint
+        self.onSaveOnly = onSaveOnly
         self.onConnect = onConnect
+        let formattedAddress = host.port == 5900 ? host.hostname : "\(host.hostname):\(host.port)"
+        let existingTunnel = host.sshTunnel
         _displayName = State(initialValue: host.displayName)
+        _address = State(initialValue: formattedAddress)
         _authMode = State(initialValue: host.authMode)
         _username = State(initialValue: host.username)
         _password = State(initialValue: initialPassword)
         _remembersPassword = State(initialValue: host.remembersPassword)
         _viewOnly = State(initialValue: host.viewOnly)
+        _showsConnectionOptions = State(initialValue: existingTunnel?.enabled == true)
+        _useSSHTunnel = State(initialValue: existingTunnel?.enabled == true)
+        _sshHost = State(initialValue: existingTunnel?.sshHost ?? "")
+        _sshPort = State(initialValue: String(existingTunnel?.sshPort ?? 22))
+        _sshUsername = State(initialValue: existingTunnel?.sshUsername ?? "")
+        _sshUseKeyAuth = State(initialValue: existingTunnel?.usePublicKeyAuth ?? true)
+        _sshPassword = State(initialValue: SSHTunnelKeyStore.loadSSHPassword(for: host.id) ?? "")
+    }
+
+    private var parsedSSHPort: UInt16? {
+        let trimmed = sshPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return 22 }
+        guard let port = UInt16(trimmed), port > 0 else { return nil }
+        return port
+    }
+
+    private var effectiveSSHUsername: String {
+        let explicit = sshUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty { return explicit }
+        return authMode == .macAccount ? username.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
     private var canSubmit: Bool {
+        guard SavedScreenSharingHost.parseAddress(address) != nil else { return false }
         switch authMode {
         case .macAccount:
-            return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+            guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty else { return false }
         case .vncPassword:
-            return !password.isEmpty
+            guard !password.isEmpty else { return false }
         case .none:
-            return true
+            break
         }
+        if useSSHTunnel {
+            let rawSSH = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawSSH.isEmpty && SavedScreenSharingHost.parseAddress(rawSSH) == nil { return false }
+            guard parsedSSHPort != nil, !effectiveSSHUsername.isEmpty else { return false }
+            if !sshUseKeyAuth && sshPassword.isEmpty { return false }
+        }
+        return true
+    }
+
+    private var authHint: LocalizedStringKey {
+        switch authMode {
+        case .macAccount:
+            "Use your Mac’s short account username (Finder → Go → Home ⇧⌘H, or `whoami` in Terminal) — not your Apple Account email."
+        case .vncPassword:
+            "Only if you enabled “VNC viewers may control screen with password” in macOS Screen Sharing → ⓘ (up to 8 characters)."
+        case .none:
+            "Only for passwordless third-party VNC servers on a trusted private network."
+        }
+    }
+
+    private var missingPrompt: LocalizedStringKey {
+        if SavedScreenSharingHost.parseAddress(address) == nil {
+            return "Enter a valid Mac IP, .local hostname, or Tailscale address."
+        }
+        if authMode == .macAccount && username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Enter your Mac’s short username to connect."
+        }
+        if authMode != .none && password.isEmpty {
+            return authMode == .macAccount ? "Enter your Mac login password to connect." : "Enter your VNC password to connect."
+        }
+        if useSSHTunnel {
+            if parsedSSHPort == nil { return "Enter a valid SSH port (1–65535)." }
+            if effectiveSSHUsername.isEmpty { return "Enter your SSH username under Connection & SSH." }
+            if !sshUseKeyAuth && sshPassword.isEmpty { return "Enter your SSH password or switch to Ed25519 Key." }
+        }
+        return "Ready to connect."
     }
 
     var body: some View {
@@ -1468,46 +2502,94 @@ struct ScreenSharingCredentialsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: ControlDesign.section) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(host.displayName)
+                        Text(displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? host.displayName : displayName)
                             .font(.title2.weight(.bold))
                             .foregroundStyle(ControlDesign.ink)
-                        ControlMono(text: "\(host.hostname):\(host.port) · macOS Screen Sharing", size: 9.5)
+                            .accessibilityAddTraits(.isHeader)
+                        ControlMono(text: "\(address) · macOS Screen Sharing", size: 9.5)
                     }
 
                     VStack(alignment: .leading, spacing: ControlDesign.stack) {
-                        ControlMono(text: "Sign-in method")
-                        Picker("Authentication", selection: $authMode) {
-                            Text("Mac Account").tag(RFBAuthMode.macAccount)
-                            Text("VNC Password").tag(RFBAuthMode.vncPassword)
-                            Text("None").tag(RFBAuthMode.none)
-                        }
-                        .pickerStyle(.segmented)
+                        ControlChoiceRow(
+                            key: "Sign-in method",
+                            selection: $authMode,
+                            options: [(.macAccount, "Mac Account"), (.vncPassword, "VNC Pass"), (.none, "None")]
+                        )
+
+                        Text(authHint)
+                            .font(.caption)
+                            .foregroundStyle(ControlDesign.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         if authMode == .macAccount {
-                            TextField("Mac username (e.g. alex)", text: $username)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .textContentType(.username)
-                                .focused($focusedField, equals: .username)
-                                .submitLabel(.next)
-                                .onSubmit { focusedField = .password }
-                                .padding(.horizontal, ControlDesign.inset)
-                                .frame(minHeight: ControlDesign.lineHeight)
-                                .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Mac short username")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(ControlDesign.secondary)
+                                TextField("Mac short username", text: $username, prompt: Text(verbatim: "alex"))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .textContentType(.username)
+                                    .focused($focusedField, equals: .username)
+                                    .submitLabel(.next)
+                                    .onSubmit { focusedField = .password }
+                                    .padding(.horizontal, ControlDesign.inset)
+                                    .frame(minHeight: ControlDesign.lineHeight)
+                                    .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
+                                            .strokeBorder(ControlDesign.ink.opacity(focusedField == .username ? 0.5 : 0), lineWidth: 1)
+                                    }
+                            }
                         }
 
                         if authMode != .none {
-                            SecureField(
-                                authMode == .macAccount ? "Mac account password" : "VNC password",
-                                text: $password
-                            )
-                            .textContentType(.password)
-                            .focused($focusedField, equals: .password)
-                            .submitLabel(.go)
-                            .onSubmit(submit)
-                            .padding(.horizontal, ControlDesign.inset)
-                            .frame(minHeight: ControlDesign.lineHeight)
-                            .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(authMode == .macAccount ? "Mac login password" : "VNC password")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(ControlDesign.secondary)
+                                HStack(spacing: ControlDesign.gap) {
+                                    Group {
+                                        if showPassword {
+                                            TextField(
+                                                authMode == .macAccount ? "Mac login password" : "VNC password",
+                                                text: $password
+                                            )
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                        } else {
+                                            SecureField(
+                                                authMode == .macAccount ? "Mac login password" : "VNC password",
+                                                text: $password
+                                            )
+                                        }
+                                    }
+                                    .textContentType(.password)
+                                    .focused($focusedField, equals: .password)
+                                    .submitLabel(.go)
+                                    .onSubmit(submit)
+
+                                    Button {
+                                        AppHaptics.selection()
+                                        showPassword.toggle()
+                                    } label: {
+                                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(ControlDesign.secondary)
+                                            .frame(width: ControlDesign.minTouchTarget, height: ControlDesign.minTouchTarget)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(showPassword ? "Hide password" : "Show password")
+                                }
+                                .padding(.horizontal, ControlDesign.inset)
+                                .frame(minHeight: ControlDesign.lineHeight)
+                                .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
+                                        .strokeBorder(ControlDesign.ink.opacity(focusedField == .password ? 0.5 : 0), lineWidth: 1)
+                                }
+                            }
 
                             Toggle("Save password in Keychain", isOn: $remembersPassword)
                                 .toggleStyle(ControlSwitchStyle())
@@ -1517,7 +2599,187 @@ struct ScreenSharingCredentialsSheet: View {
                         Toggle("View only", isOn: $viewOnly)
                             .toggleStyle(ControlSwitchStyle())
 
-                        Text("Credentials stay on this device in Apple Keychain and are sent directly to your Mac over your private network.")
+                        if allowsEditingEndpoint {
+                            ControlRule()
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                                    showsConnectionOptions.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: ControlDesign.gap) {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(ControlDesign.secondary)
+                                    Text(useSSHTunnel ? "Name, Address & SSH Tunnel (active)" : "Name, Address & SSH Tunnel")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(ControlDesign.ink)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(ControlDesign.secondary)
+                                        .rotationEffect(.degrees(showsConnectionOptions ? 90 : 0))
+                                }
+                                .frame(minHeight: 40)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if showsConnectionOptions {
+                                VStack(alignment: .leading, spacing: ControlDesign.stack) {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text("Display name")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(ControlDesign.secondary)
+                                        TextField("Display name", text: $displayName, prompt: Text("Studio Mac"))
+                                            .focused($focusedField, equals: .displayName)
+                                            .submitLabel(.next)
+                                            .onSubmit { focusedField = .address }
+                                            .padding(.horizontal, ControlDesign.inset)
+                                            .frame(minHeight: ControlDesign.lineHeight)
+                                            .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text("Mac address (IP, .local, vnc://, or Tailscale)")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(ControlDesign.secondary)
+                                        TextField("Mac address", text: $address, prompt: Text(verbatim: "my-mac.local or 100.x.y.z"))
+                                            .font(.system(.body, design: .monospaced))
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                            .keyboardType(.URL)
+                                            .focused($focusedField, equals: .address)
+                                            .submitLabel(.done)
+                                            .onSubmit { focusedField = nil }
+                                            .padding(.horizontal, ControlDesign.inset)
+                                            .frame(minHeight: ControlDesign.lineHeight)
+                                            .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                    }
+
+                                    Toggle("Connect over SSH tunnel", isOn: $useSSHTunnel)
+                                        .toggleStyle(ControlSwitchStyle())
+
+                                    if useSSHTunnel {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text("SSH server host (blank = Mac address)")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(ControlDesign.secondary)
+                                            TextField("SSH server host", text: $sshHost, prompt: Text(verbatim: "mac.example.ts.net"))
+                                                .font(.system(.body, design: .monospaced))
+                                                .textInputAutocapitalization(.never)
+                                                .autocorrectionDisabled()
+                                                .keyboardType(.URL)
+                                                .focused($focusedField, equals: .sshHost)
+                                                .submitLabel(.next)
+                                                .onSubmit { focusedField = .sshUsername }
+                                                .padding(.horizontal, ControlDesign.inset)
+                                                .frame(minHeight: ControlDesign.lineHeight)
+                                                .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                        }
+
+                                        let sshRowLayout = dynamicTypeSize.isAccessibilitySize
+                                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: ControlDesign.stack))
+                                            : AnyLayout(HStackLayout(alignment: .top, spacing: ControlDesign.gap))
+                                        sshRowLayout {
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text("SSH username")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(ControlDesign.secondary)
+                                                TextField("SSH username", text: $sshUsername, prompt: Text(verbatim: username.isEmpty ? "alex" : username))
+                                                    .textInputAutocapitalization(.never)
+                                                    .autocorrectionDisabled()
+                                                    .focused($focusedField, equals: .sshUsername)
+                                                    .submitLabel(.next)
+                                                    .onSubmit { focusedField = .sshPort }
+                                                    .padding(.horizontal, ControlDesign.inset)
+                                                    .frame(minHeight: ControlDesign.lineHeight)
+                                                    .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                            }
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text("Port")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(ControlDesign.secondary)
+                                                TextField("Port", text: $sshPort, prompt: Text(verbatim: "22"))
+                                                    .font(.system(.body, design: .monospaced))
+                                                    .keyboardType(.numberPad)
+                                                    .focused($focusedField, equals: .sshPort)
+                                                    .padding(.horizontal, ControlDesign.stack)
+                                                    .frame(minHeight: ControlDesign.lineHeight)
+                                                    .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                            }
+                                            .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : 88)
+                                        }
+
+                                        ControlChoiceRow(
+                                            key: "SSH authentication",
+                                            selection: $sshUseKeyAuth,
+                                            options: [(true, "Ed25519 Key"), (false, "SSH Password")]
+                                        )
+
+                                        if sshUseKeyAuth {
+                                            Button {
+                                                UIPasteboard.general.string = SSHTunnelKeyStore.authorizedKeysLine()
+                                                AppHaptics.selection()
+                                                copiedSSHKey = true
+                                                copiedSSHKeyTask?.cancel()
+                                                copiedSSHKeyTask = Task { @MainActor in
+                                                    try? await Task.sleep(for: .seconds(2.5))
+                                                    guard !Task.isCancelled else { return }
+                                                    copiedSSHKey = false
+                                                }
+                                            } label: {
+                                                HStack(spacing: ControlDesign.gap) {
+                                                    Image(systemName: copiedSSHKey ? "checkmark.circle.fill" : "key.fill")
+                                                        .foregroundStyle(copiedSSHKey ? ControlDesign.available : ControlDesign.ink)
+                                                    Text(copiedSSHKey ? "Public Key Copied" : "Copy Vamp Control Public Key")
+                                                        .font(.subheadline.weight(.semibold))
+                                                    Spacer()
+                                                }
+                                                .foregroundStyle(ControlDesign.ink)
+                                                .padding(.horizontal, ControlDesign.inset)
+                                                .frame(minHeight: ControlDesign.lineHeight)
+                                                .controlGlass(radius: ControlDesign.innerRadius, interactive: true, emphasis: .control)
+                                            }
+                                            .buttonStyle(ControlPressStyle())
+                                        } else {
+                                            HStack(spacing: ControlDesign.gap) {
+                                                Group {
+                                                    if showSSHPassword {
+                                                        TextField("SSH password", text: $sshPassword)
+                                                            .textInputAutocapitalization(.never)
+                                                            .autocorrectionDisabled()
+                                                    } else {
+                                                        SecureField("SSH password", text: $sshPassword)
+                                                    }
+                                                }
+                                                .textContentType(.password)
+                                                .focused($focusedField, equals: .sshPassword)
+                                                .submitLabel(.go)
+                                                .onSubmit(submit)
+
+                                                Button {
+                                                    showSSHPassword.toggle()
+                                                } label: {
+                                                    Image(systemName: showSSHPassword ? "eye.slash" : "eye")
+                                                        .font(.subheadline)
+                                                        .foregroundStyle(ControlDesign.secondary)
+                                                        .frame(width: ControlDesign.minTouchTarget, height: ControlDesign.minTouchTarget)
+                                                        .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .padding(.horizontal, ControlDesign.inset)
+                                            .frame(minHeight: ControlDesign.lineHeight)
+                                            .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                                        }
+                                    }
+                                }
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+
+                        Text("Passwords stay strictly on this device in Apple Keychain and are sent directly to your Mac over your private network.")
                             .font(.footnote)
                             .foregroundStyle(ControlDesign.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1525,47 +2787,124 @@ struct ScreenSharingCredentialsSheet: View {
                     .padding(ControlDesign.inset)
                     .controlGlass()
                 }
+                .frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
                 .padding(.horizontal, ControlDesign.gutter)
                 .padding(.top, ControlDesign.gap)
                 .padding(.bottom, ControlDesign.section)
-            }
-            .background { ControlBackground() }
-            .safeAreaInset(edge: .bottom) {
-                ControlPrimaryButton(
-                    title: "Connect",
-                    symbol: "arrow.right",
-                    fillsWidth: false,
-                    action: submit
-                )
-                .disabled(!canSubmit)
-                .opacity(canSubmit ? 1 : 0.45)
-                .padding(.vertical, ControlDesign.stack)
                 .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background { ControlBackground() }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if focusedField == nil {
+                    VStack(spacing: ControlDesign.gap) {
+                        ControlPrimaryButton(
+                            title: onSaveOnly != nil ? "Save & Connect" : "Connect",
+                            symbol: "arrow.right",
+                            isDisabled: !canSubmit,
+                            fillsWidth: false,
+                            action: submit
+                        )
+                        if !canSubmit {
+                            Text(missingPrompt)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(ControlDesign.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, ControlDesign.gutter)
+                        }
+                    }
+                    .padding(.vertical, ControlDesign.stack)
+                    .frame(maxWidth: .infinity)
+                    .background { ControlEdgeFade(edge: .bottom) }
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: focusedField == nil)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel", systemImage: "xmark") { dismiss() }
+                }
+                if let onSaveOnly {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save", systemImage: "checkmark") {
+                            guard let built = buildUpdatedHost() else { return }
+                            saveSSHSecretIfNeeded(for: built.id)
+                            onSaveOnly(built, authMode == .none ? "" : password)
+                            dismiss()
+                        }
+                        .disabled(!canSubmit)
+                    }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    if canSubmit {
+                        Button("Connect", action: submit).fontWeight(.semibold)
+                    } else {
+                        Button("Done") { focusedField = nil }
+                    }
                 }
             }
         }
         .tint(ControlDesign.accent)
         .onAppear {
-            focusedField = (authMode == .macAccount && username.isEmpty) ? .username : .password
+            focusedField = (authMode == .macAccount && username.isEmpty) ? .username : (authMode == .none ? nil : .password)
+        }
+        .onDisappear { copiedSSHKeyTask?.cancel() }
+    }
+
+    private func buildUpdatedHost() -> SavedScreenSharingHost? {
+        guard let parsed = SavedScreenSharingHost.parseAddress(address) else { return nil }
+        var updated = host
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.displayName = trimmedName.isEmpty ? parsed.hostname : trimmedName
+        if parsed.hostname != host.hostname || parsed.port != host.port {
+            updated.hostname = parsed.hostname
+            updated.port = parsed.port
+            updated.bonjourServiceName = nil
+        }
+        updated.authMode = authMode
+        updated.username = authMode == .macAccount ? username.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        updated.remembersPassword = authMode == .none ? false : remembersPassword
+        updated.viewOnly = viewOnly
+        if useSSHTunnel {
+            let rawSSH = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedSSHHost: String
+            if rawSSH.isEmpty {
+                resolvedSSHHost = parsed.hostname
+            } else if let parsedSSH = SavedScreenSharingHost.parseAddress(rawSSH) {
+                resolvedSSHHost = parsedSSH.hostname
+            } else {
+                return nil
+            }
+            let effectivePort = parsedSSHPort ?? 22
+            updated.sshTunnel = SSHTunnelConfiguration(
+                enabled: true,
+                sshHost: resolvedSSHHost,
+                sshPort: effectivePort,
+                sshUsername: effectiveSSHUsername,
+                usePublicKeyAuth: sshUseKeyAuth,
+                remoteTargetHost: "127.0.0.1",
+                remoteTargetPort: parsed.port
+            )
+        } else {
+            updated.sshTunnel = nil
+        }
+        return updated
+    }
+
+    private func saveSSHSecretIfNeeded(for hostID: UUID) {
+        if useSSHTunnel && !sshUseKeyAuth && !sshPassword.isEmpty {
+            SSHTunnelKeyStore.saveSSHPassword(sshPassword, for: hostID)
+        } else if !useSSHTunnel || sshUseKeyAuth {
+            SSHTunnelKeyStore.deleteSSHPassword(for: hostID)
         }
     }
 
     private func submit() {
-        guard canSubmit else { return }
-        var updated = host
-        updated.displayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? host.displayName
-            : displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        updated.authMode = authMode
-        updated.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        updated.remembersPassword = remembersPassword
-        updated.viewOnly = viewOnly
-        onConnect(updated, password)
+        guard canSubmit, let updated = buildUpdatedHost() else { return }
+        saveSSHSecretIfNeeded(for: updated.id)
+        onConnect(updated, authMode == .none ? "" : password)
     }
 }
 #endif

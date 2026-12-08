@@ -73,6 +73,7 @@
 		206C2688E79240797E147698 /* VampMiniHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8D020D47A191D4A01F7C03 /* VampMiniHostApp.swift */; };
 		208CB878F09211D0F709EFD3 /* ControlSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77260EE4EB09153711B2546 /* ControlSettingsView.swift */; };
 		2171A59E1847C6761A6117F2 /* SecondaryButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E82B83DDB6B96D3C982AB0AA /* SecondaryButton.swift */; };
+		22800C432C3D1196A6655824 /* ControlStoreMediaRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E71F33ACF0170700E6F11C /* ControlStoreMediaRenderer.swift */; };
 		22FD4A3194B7374DA1E6DB2C /* PrimaryButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED29FEACFC721F94F7603185 /* PrimaryButton.swift */; };
 		24E7CFEF137B59FB90AB6785 /* HostOutgoingFileTransferController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5DE33FFE1BE98D07A8BF6B /* HostOutgoingFileTransferController.swift */; };
 		2514514A09FCB6F4071B273D /* AppTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5787382BE4299B35F2C736 /* AppTypography.swift */; };
@@ -131,6 +132,7 @@
 		4A67A48FB91B16E95CB8F8CF /* HostFileTransferManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 575430ACBFB019A5FD8F14E1 /* HostFileTransferManager.swift */; };
 		4B0539ED5D311BC807100CC5 /* AppStreamGestureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54EC09B44CB04FE65CB00AAE /* AppStreamGestureView.swift */; };
 		4B2D990BF623306E54B20077 /* Discovery in Frameworks */ = {isa = PBXBuildFile; productRef = 55BE0387261F9B5EC2B88A3A /* Discovery */; };
+		4B44264F0A40830A707B3A98 /* ControlInputDeckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1630B3E8782378DFB337B61F /* ControlInputDeckView.swift */; };
 		4C7D348E81661651E41D3B82 /* HostAgentSemanticService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1924B6EF58C97423F036479D /* HostAgentSemanticService.swift */; };
 		4CBA798C8D426D475A325F89 /* VampTerminalGlassDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = 166AA694511193B7998C820B /* VampTerminalGlassDesign.swift */; };
 		4CDFC8EADFA576D9ECEA5D9A /* ControlHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57A3FA32BF1A37DEC959223E /* ControlHomeView.swift */; };
@@ -491,6 +493,7 @@
 		12BCE9D8C3706DAA4BCCDF9E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		1335A4C35C65703D5570416D /* VampTerminalHostShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampTerminalHostShellView.swift; sourceTree = "<group>"; };
 		15B015E86C5186DE69D02B8F /* LockStateMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockStateMonitor.swift; sourceTree = "<group>"; };
+		1630B3E8782378DFB337B61F /* ControlInputDeckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlInputDeckView.swift; sourceTree = "<group>"; };
 		166AA694511193B7998C820B /* VampTerminalGlassDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampTerminalGlassDesign.swift; sourceTree = "<group>"; };
 		178C884EFB23D22459562B8E /* HostShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostShellView.swift; sourceTree = "<group>"; };
 		17D96922F612C093DABFE76F /* VampTerminalHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampTerminalHomeView.swift; sourceTree = "<group>"; };
@@ -634,6 +637,7 @@
 		CEA2F120F22DFF25EEA03D22 /* ControlAppLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlAppLibrary.swift; sourceTree = "<group>"; };
 		D17F53E0DA55162CDAB386DF /* AppLockService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockService.swift; sourceTree = "<group>"; };
 		D2C83AAF5E0F3A4103976FE4 /* StreamingUnlockStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingUnlockStore.swift; sourceTree = "<group>"; };
+		D2E71F33ACF0170700E6F11C /* ControlStoreMediaRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlStoreMediaRenderer.swift; sourceTree = "<group>"; };
 		D2EFD19E84A93805739D3B99 /* VampTerminalGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampTerminalGuideView.swift; sourceTree = "<group>"; };
 		D929975866FA1FD894CD3734 /* HostWatchdog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostWatchdog.swift; sourceTree = "<group>"; };
 		DAF7B95E22912BBDF556A2B5 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -1093,12 +1097,14 @@
 				FF5FA2EFEF52549745CC8AD2 /* ControlDesign.swift */,
 				CD27E2206FEFF76BDBFB6335 /* ControlGuidance.swift */,
 				57A3FA32BF1A37DEC959223E /* ControlHomeView.swift */,
+				1630B3E8782378DFB337B61F /* ControlInputDeckView.swift */,
 				35FB754ED8BB171185AEE5E4 /* ControlLaunchView.swift */,
 				FC85A16D12ED9EA1BFC2D971 /* ControlLockView.swift */,
 				74B026D3C5B460762E41EB77 /* ControlMarkGeometry.swift */,
 				A416C2EBEFF3FD2C25CB5E42 /* ControlOnboardingView.swift */,
 				A809F6BCBD0CF2FAE7127C71 /* ControlSessionButton.swift */,
 				B77260EE4EB09153711B2546 /* ControlSettingsView.swift */,
+				D2E71F33ACF0170700E6F11C /* ControlStoreMediaRenderer.swift */,
 				9AD4F4AF3BF1A86E20D12BD0 /* DailyStreamingUsage.swift */,
 				928E866AEA5192AEF21C712A /* ScreenSharingSessionView.swift */,
 				D2C83AAF5E0F3A4103976FE4 /* StreamingUnlockStore.swift */,
@@ -1545,12 +1551,14 @@
 				093C4FBFA6966970464DAA38 /* ControlDesign.swift in Sources */,
 				D795A48BCF65C03732691521 /* ControlGuidance.swift in Sources */,
 				4CDFC8EADFA576D9ECEA5D9A /* ControlHomeView.swift in Sources */,
+				4B44264F0A40830A707B3A98 /* ControlInputDeckView.swift in Sources */,
 				B9235BCC85889CE89C025579 /* ControlLaunchView.swift in Sources */,
 				A64CA41FD422BC3D8084616E /* ControlLockView.swift in Sources */,
 				872D6B385E07594AE4EC5A6C /* ControlMarkGeometry.swift in Sources */,
 				F4B5572C244F04CD678E2A4F /* ControlOnboardingView.swift in Sources */,
 				32D8CB01FF9F7BBA24782AC2 /* ControlSessionButton.swift in Sources */,
 				208CB878F09211D0F709EFD3 /* ControlSettingsView.swift in Sources */,
+				22800C432C3D1196A6655824 /* ControlStoreMediaRenderer.swift in Sources */,
 				62ABCA7C7103DCD11D837788 /* CrashSafeStartupDiagnostics.swift in Sources */,
 				F6EE8BDF58B9B9063B3BC0DD /* DailyStreamingUsage.swift in Sources */,
 				7BB1B20995C4C834EA02AA26 /* DeviceCard.swift in Sources */,
@@ -2133,16 +2141,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				SDKROOT = iphoneos;
@@ -2203,16 +2211,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE)";
@@ -2254,16 +2262,16 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LAUNCH_SCREEN_IN_BUNDLE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				SDKROOT = iphoneos;
@@ -2412,16 +2420,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE)";
@@ -2574,16 +2582,16 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LAUNCH_SCREEN_IN_BUNDLE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)";
@@ -2629,16 +2637,16 @@
 				CODE_SIGN_ENTITLEMENTS = "Configuration/ClientiOS-AppStore.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LAUNCH_SCREEN_IN_BUNDLE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				PROVISIONING_PROFILE_SPECIFIER = "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)";
@@ -2657,16 +2665,16 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/ClientiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOS-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LAUNCH_SCREEN_IN_BUNDLE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios;
 				PRODUCT_NAME = "Vamp Control iOS";
 				SDKROOT = iphoneos;
@@ -2681,16 +2689,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 69;
+				CURRENT_PROJECT_VERSION = 76;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/ClientiOSLiveActivity-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.0.3;
+				MARKETING_VERSION = 4.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mesutcy.remotedesktop.ios.liveactivity;
 				PRODUCT_NAME = iOSRemoteLiveActivity;
 				SDKROOT = iphoneos;

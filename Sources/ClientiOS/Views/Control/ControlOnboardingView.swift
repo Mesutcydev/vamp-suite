@@ -32,10 +32,14 @@ struct ControlOnboardingView: View {
                         .fixedSize()
                         .padding(.horizontal, 4)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Skip") {
+                .controlHorizontalOnly()
+
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
                         AppHaptics.selection()
                         onFinish(false)
+                    } label: {
+                        Label("Skip", systemImage: "xmark")
                     }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ControlDesign.secondary)
@@ -53,7 +57,7 @@ struct ControlOnboardingView: View {
         onboardingPage(
             eyebrow: "PRIVATE REMOTE DESKTOP",
             title: "Your Mac, privately within reach.",
-            subtitle: "Stream your Mac’s full desktop, individual app windows, and Terminal directly over Wi-Fi or Tailscale — with no cloud relay and no account."
+            subtitle: "Connect straight to built-in macOS Screen Sharing with nothing to install — or add Vamp Sync for H.264/HEVC, audio, single-app windows, and Terminal."
         ) {
             VStack(spacing: ControlDesign.inset) {
                 HStack(spacing: ControlDesign.stack) {
@@ -67,17 +71,18 @@ struct ControlOnboardingView: View {
                     .frame(width: 64)
                     diagramDevice(symbol: "desktopcomputer", label: "Your Mac")
                 }
-                HStack(spacing: ControlDesign.gap) {
-                    pillTag("Peer-approved")
+                ControlFlowLayout(spacing: ControlDesign.gap, rowSpacing: ControlDesign.gap) {
+                    pillTag("No Mac app needed")
                     pillTag("No relay")
                     pillTag("LAN + Tailscale")
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(ControlDesign.inset)
             .frame(maxWidth: .infinity)
             .controlGlass()
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Direct, encrypted peer-to-peer connection between this device and your Mac over local Wi-Fi or Tailscale.")
+            .accessibilityLabel("Direct, private connection between this device and your Mac via built-in Screen Sharing or Vamp Sync, over local Wi-Fi or Tailscale.")
         }
     }
 
@@ -103,14 +108,14 @@ struct ControlOnboardingView: View {
                     Spacer(minLength: 0)
                 }
 
-                Text("Enable Screen Sharing in System Settings → General → Sharing, then sign in with your Mac username and password.")
+                Text("1. Open System Settings → General → Sharing on your Mac.\n2. Turn on Screen Sharing and click ⓘ to confirm your user is allowed.\n3. Sign in here with your Mac short username (not your Apple Account email) and login password.")
                     .font(.footnote)
                     .foregroundStyle(ControlDesign.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 ControlRule()
 
-                HStack(spacing: ControlDesign.stack) {
+                let syncBadgeHeader = HStack(spacing: ControlDesign.stack) {
                     ControlGlassLogo(size: 42)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Vamp Sync (Enhanced)")
@@ -118,11 +123,22 @@ struct ControlOnboardingView: View {
                             .foregroundStyle(ControlDesign.ink)
                         ControlMono(text: "H.264/HEVC · Audio · Apps · Terminal", size: 9)
                     }
-                    Spacer(minLength: 0)
-                    Link(destination: VampProductLinks.syncDownload) {
-                        ControlCapsule(title: "Get Sync", symbol: "arrow.up.right")
+                }
+                let getSyncLink = Link(destination: VampProductLinks.syncDownload) {
+                    ControlCapsule(title: "Get Sync", symbol: "arrow.up.right")
+                }
+                .buttonStyle(ControlPressStyle())
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: ControlDesign.stack) {
+                        syncBadgeHeader
+                        Spacer(minLength: ControlDesign.gap)
+                        getSyncLink
                     }
-                    .buttonStyle(ControlPressStyle())
+                    VStack(alignment: .leading, spacing: ControlDesign.gap) {
+                        syncBadgeHeader
+                        getSyncLink
+                    }
                 }
 
                 ControlRule()
@@ -155,27 +171,27 @@ struct ControlOnboardingView: View {
 
     private var pairingPage: some View {
         onboardingPage(
-            eyebrow: "STEP 2 · PAIR ONCE",
-            title: "Scan, compare fingerprints, and approve.",
-            subtitle: "On the same Wi-Fi, your Mac shows up automatically. Anywhere else, connect Tailscale on both devices and scan Vamp Sync’s QR code."
+            eyebrow: "STEP 2 · CONNECT",
+            title: "Sign in directly, or pair once with a QR code.",
+            subtitle: "On shared Wi-Fi, your Mac appears automatically for both built-in Screen Sharing and Vamp Sync. Away from home, connect over your private Tailscale network."
         ) {
             VStack(alignment: .leading, spacing: ControlDesign.stack) {
                 pairingMethodRow(
+                    symbol: "display",
+                    title: "Built-in Screen Sharing (no Mac app)",
+                    detail: "Tap your nearby Mac (or enter its vnc:// / .local / Tailscale IP) and sign in with your Mac short username and login password. Passwords stay in Apple Keychain on this device."
+                )
+                ControlRule()
+                pairingMethodRow(
                     symbol: "qrcode.viewfinder",
-                    title: "Scan QR code",
-                    detail: "Fastest way — open Vamp Sync’s menu bar panel on your Mac and scan."
+                    title: "Vamp Sync QR code & fingerprint",
+                    detail: "Using Vamp Sync? Scan the QR code in its menu bar, match fingerprints on both screens, and click Approve once. No Mac password needed afterward."
                 )
                 ControlRule()
                 pairingMethodRow(
-                    symbol: "dot.radiowaves.left.and.right",
-                    title: "Tap a nearby Mac",
-                    detail: "Macs on the same Wi-Fi appear automatically once Local Network is allowed."
-                )
-                ControlRule()
-                pairingMethodRow(
-                    symbol: "checkmark.shield",
-                    title: "Verify before approving",
-                    detail: "Match the fingerprint shown here with Vamp Sync’s approval prompt on your Mac. Once trusted, reconnecting is one tap."
+                    symbol: "network",
+                    title: "Wi-Fi, Tailscale, or SSH tunnel",
+                    detail: "Local Wi-Fi finds Macs automatically once Local Network is allowed. Tailscale reaches your Mac from anywhere with no port forwarding; SSH tunneling works when port 5900 is blocked."
                 )
             }
             .padding(ControlDesign.inset)
@@ -234,7 +250,7 @@ struct ControlOnboardingView: View {
                 VStack(alignment: .leading, spacing: ControlDesign.gap) {
                     ControlMono(text: eyebrow, size: 10)
                     Text(title)
-                        .font(.system(size: 30, weight: .regular, design: .serif))
+                        .font(.system(.title, design: .serif))
                         .foregroundStyle(ControlDesign.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
@@ -247,7 +263,7 @@ struct ControlOnboardingView: View {
 
                 visual()
             }
-            .frame(maxWidth: ControlDesign.maxWidth, alignment: .leading)
+            .frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
             .padding(.horizontal, ControlDesign.gutter)
             .padding(.top, ControlDesign.inset)
             .padding(.bottom, ControlDesign.section)
@@ -267,43 +283,60 @@ struct ControlOnboardingView: View {
             }
             .accessibilityHidden(true)
 
-            HStack(spacing: ControlDesign.stack) {
-                if step > 0 {
-                    Button {
-                        AppHaptics.selection()
-                        step -= 1
-                    } label: {
-                        ControlCapsule(title: "Back", height: ControlDesign.buttonHeight)
-                    }
-                    .buttonStyle(ControlPressStyle())
-                }
+            let backButton = Button {
+                AppHaptics.selection()
+                step -= 1
+            } label: {
+                ControlCapsule(title: "Back", height: ControlDesign.minTouchTarget)
+            }
+            .buttonStyle(ControlPressStyle())
 
-                Spacer(minLength: 0)
-
+            Group {
                 if step < totalSteps - 1 {
-                    ControlPrimaryButton(title: "Continue", symbol: "arrow.right") {
-                        AppHaptics.selection()
-                        step += 1
+                    HStack(spacing: ControlDesign.stack) {
+                        if step > 0 { backButton }
+                        Spacer(minLength: 0)
+                        ControlPrimaryButton(title: "Continue", symbol: "arrow.right") {
+                            AppHaptics.selection()
+                            step += 1
+                        }
+                        .accessibilityIdentifier("control.onboarding.next")
                     }
-                    .accessibilityIdentifier("control.onboarding.next")
                 } else {
-                    Button("Explore first") {
+                    let exploreButton = Button("Explore first") {
                         AppHaptics.selection()
                         onFinish(false)
                     }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ControlDesign.secondary)
-                    .frame(minHeight: ControlDesign.buttonHeight)
+                    .frame(minHeight: ControlDesign.minTouchTarget)
                     .padding(.horizontal, ControlDesign.gap)
 
-                    ControlPrimaryButton(title: "Add your Mac", symbol: "plus") {
+                    let addMacButton = ControlPrimaryButton(title: "Add your Mac", symbol: "plus") {
                         AppHaptics.selection()
                         onFinish(true)
                     }
                     .accessibilityIdentifier("control.onboarding.addMac")
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: ControlDesign.stack) {
+                            backButton
+                            Spacer(minLength: ControlDesign.gap)
+                            exploreButton
+                            addMacButton
+                        }
+                        VStack(spacing: ControlDesign.gap) {
+                            addMacButton
+                            HStack(spacing: ControlDesign.stack) {
+                                backButton
+                                Spacer(minLength: 0)
+                                exploreButton
+                            }
+                        }
+                    }
                 }
             }
-            .frame(maxWidth: ControlDesign.maxWidth)
+            .frame(maxWidth: ControlDesign.readableWidth)
         }
         .padding(.horizontal, ControlDesign.gutter)
         .padding(.top, ControlDesign.stack)
@@ -388,32 +421,47 @@ struct ControlOnboardingView: View {
 }
 
 /// Step-by-step setup checklist shown on Home before the user has paired their first Mac
-/// (or until dismissed). Automatically reflects real progress.
+/// (or until dismissed). Automatically reflects real progress and adapts to Screen Sharing vs. Vamp Sync.
 struct ControlSetupChecklist: View {
     let hasDiscoveredMac: Bool
     let hasPairedMac: Bool
     let isRefreshing: Bool
-    let onAddMac: () -> Void
+    let onAddMac: (_ preferredSource: ControlMacSource?) -> Void
     let onRefresh: () -> Void
     let onOpenGuide: (ControlGuideTopic) -> Void
     let onDismiss: () -> Void
 
+    private enum ChecklistMode: String, Hashable {
+        case screenSharing
+        case sync
+    }
+
     @AppStorage(ControlGuidanceKeys.syncInstalled) private var syncInstalled = false
-    @State private var expandedStep: Int? = nil
+    @AppStorage("control.guidance.screenSharingEnabled") private var screenSharingEnabledOnMac = false
+    @State private var mode: ChecklistMode = .screenSharing
+    @State private var expandedStep: Int? = 1
 
-    private var step1Done: Bool { syncInstalled || hasDiscoveredMac || hasPairedMac }
-    private var step2Done: Bool { hasPairedMac }
-    private var step3Done: Bool { hasDiscoveredMac || hasPairedMac }
-    private var step4Done: Bool { hasPairedMac }
+    private var screenSharingStep1Done: Bool { screenSharingEnabledOnMac || hasDiscoveredMac || hasPairedMac }
+    private var screenSharingStep2Done: Bool { hasDiscoveredMac || hasPairedMac }
+    private var screenSharingStep3Done: Bool { hasPairedMac }
 
+    private var syncStep1Done: Bool { syncInstalled || hasDiscoveredMac || hasPairedMac }
+    private var syncStep2Done: Bool { hasPairedMac }
+    private var syncStep3Done: Bool { hasDiscoveredMac || hasPairedMac }
+    private var syncStep4Done: Bool { hasPairedMac }
+
+    private var totalSteps: Int { mode == .screenSharing ? 3 : 4 }
     private var completedCount: Int {
-        [step1Done, step2Done, step3Done, step4Done].filter { $0 }.count
+        if mode == .screenSharing {
+            return [screenSharingStep1Done, screenSharingStep2Done, screenSharingStep3Done].filter { $0 }.count
+        }
+        return [syncStep1Done, syncStep2Done, syncStep3Done, syncStep4Done].filter { $0 }.count
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: ControlDesign.gap) {
             HStack {
-                ControlPrompt(command: "checklist", label: "Getting started · \(completedCount)/4")
+                ControlPrompt(command: "checklist", label: "Getting started · \(completedCount)/\(totalSteps)")
                 Spacer()
                 Button("Guide") { onOpenGuide(.setup) }
                     .font(.footnote.weight(.semibold))
@@ -422,94 +470,194 @@ struct ControlSetupChecklist: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(ControlDesign.secondary)
-                        .frame(width: 26, height: 26)
-                        .controlGlass(radius: 13, emphasis: .control)
-                        .contentShape(Rectangle().inset(by: -6))
+                        .frame(width: 28, height: 28)
+                        .controlGlass(radius: 14, emphasis: .control)
+                        .contentShape(Rectangle().inset(by: -8))
                 }
                 .buttonStyle(ControlPressStyle())
                 .accessibilityLabel("Dismiss setup checklist")
             }
 
             VStack(spacing: 0) {
-                checklistRow(
-                    index: 1,
-                    isDone: step1Done,
-                    title: "Enable Screen Sharing or install Vamp Sync",
-                    summary: "Use built-in Mac Screen Sharing, or install Vamp Sync for H.264, audio & Terminal."
-                ) {
-                    HStack(spacing: ControlDesign.gap) {
-                        Link(destination: VampProductLinks.syncDownload) {
-                            ControlCapsule(title: "Get Vamp Sync", symbol: "arrow.up.right")
-                        }
-                        .buttonStyle(ControlPressStyle())
-                        if !step1Done {
-                            Button {
-                                AppHaptics.selection()
-                                withAnimation(.snappy) { syncInstalled = true }
-                            } label: {
-                                ControlCapsule(title: "Already installed", symbol: "checkmark")
-                            }
-                            .buttonStyle(ControlPressStyle())
-                        }
-                    }
-                }
+                ControlChoiceRow(
+                    key: "Connection mode",
+                    selection: $mode,
+                    options: [(.screenSharing, "Screen Sharing"), (.sync, "Vamp Sync")]
+                )
+                .padding(.vertical, ControlDesign.stack)
 
-                ControlRule().padding(.leading, 44)
+                ControlRule()
 
-                checklistRow(
-                    index: 2,
-                    isDone: step2Done,
-                    title: "Allow Mac permissions (Vamp Sync only)",
-                    summary: "Using built-in Screen Sharing? Skip this. For Vamp Sync, turn on Screen Recording (and Accessibility on website Sync) in macOS System Settings."
-                ) {
-                    Button {
-                        onOpenGuide(.setup)
-                    } label: {
-                        ControlCapsule(title: "Permission guide", symbol: "book")
-                    }
-                    .buttonStyle(ControlPressStyle())
-                }
-
-                ControlRule().padding(.leading, 44)
-
-                checklistRow(
-                    index: 3,
-                    isDone: step3Done,
-                    title: "Same Wi-Fi or Tailscale",
-                    summary: "Nearby Macs appear on shared Wi-Fi. Use Tailscale to connect remotely."
-                ) {
-                    HStack(spacing: ControlDesign.gap) {
-                        Button(action: onRefresh) {
-                            ControlCapsule(title: isRefreshing ? "Looking…" : "Look nearby", symbol: "arrow.clockwise")
-                        }
-                        .buttonStyle(ControlPressStyle())
-                        .disabled(isRefreshing)
-
-                        Button {
-                            onOpenGuide(.troubleshooting)
-                        } label: {
-                            ControlCapsule(title: "Not showing up?", symbol: "questionmark")
-                        }
-                        .buttonStyle(ControlPressStyle())
-                    }
-                }
-
-                ControlRule().padding(.leading, 44)
-
-                checklistRow(
-                    index: 4,
-                    isDone: step4Done,
-                    title: "Pair & approve this device",
-                    summary: "Scan Vamp Sync’s QR code or tap your Mac, then verify the fingerprint on your Mac."
-                ) {
-                    Button(action: onAddMac) {
-                        ControlCapsule(title: "Add your Mac", symbol: "plus")
-                    }
-                    .buttonStyle(ControlPressStyle())
+                if mode == .screenSharing {
+                    screenSharingChecklistRows
+                } else {
+                    syncChecklistRows
                 }
             }
             .padding(.horizontal, ControlDesign.inset)
             .controlGlass()
+        }
+    }
+
+    @ViewBuilder
+    private var screenSharingChecklistRows: some View {
+        checklistRow(
+            index: 1,
+            isDone: screenSharingStep1Done,
+            title: "Turn on macOS Screen Sharing",
+            summary: "Nothing to install. Open System Settings → General → Sharing → Screen Sharing and click ⓘ to verify your user is allowed."
+        ) {
+            VStack(alignment: .leading, spacing: ControlDesign.gap) {
+                Text("Tip: If Remote Management is enabled, turn it off first (macOS doesn’t allow both at once).")
+                    .font(.caption)
+                    .foregroundStyle(ControlDesign.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ControlFlowLayout(spacing: ControlDesign.gap, rowSpacing: ControlDesign.gap) {
+                    if !screenSharingStep1Done {
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.snappy) {
+                                screenSharingEnabledOnMac = true
+                                expandedStep = 2
+                            }
+                        } label: {
+                            ControlCapsule(title: "It’s turned on", symbol: "checkmark")
+                        }
+                        .buttonStyle(ControlPressStyle())
+                    }
+                    Button {
+                        onOpenGuide(.setup)
+                    } label: {
+                        ControlCapsule(title: "Full guide", symbol: "book")
+                    }
+                    .buttonStyle(ControlPressStyle())
+                }
+            }
+        }
+
+        ControlRule().padding(.leading, 44)
+
+        checklistRow(
+            index: 2,
+            isDone: screenSharingStep2Done,
+            title: "Same Wi-Fi, Tailscale, or SSH",
+            summary: "On the same Wi-Fi, your Mac appears automatically. Elsewhere, use your Mac’s Tailscale 100.x IP or vnc:// address."
+        ) {
+            ControlFlowLayout(spacing: ControlDesign.gap, rowSpacing: ControlDesign.gap) {
+                Button(action: onRefresh) {
+                    ControlCapsule(title: isRefreshing ? "Looking…" : "Look nearby", symbol: "arrow.clockwise")
+                }
+                .buttonStyle(ControlPressStyle())
+                .disabled(isRefreshing)
+
+                Button {
+                    onOpenGuide(.troubleshooting)
+                } label: {
+                    ControlCapsule(title: "Not showing up?", symbol: "questionmark")
+                }
+                .buttonStyle(ControlPressStyle())
+            }
+        }
+
+        ControlRule().padding(.leading, 44)
+
+        checklistRow(
+            index: 3,
+            isDone: screenSharingStep3Done,
+            title: "Sign in with your Mac account",
+            summary: "Use your Mac short username (Finder → Go → Home or `whoami`) and login password. Passwords stay in Apple Keychain."
+        ) {
+            Button {
+                onAddMac(.screenSharing)
+            } label: {
+                ControlCapsule(title: "Connect via Screen Sharing", symbol: "arrow.right")
+            }
+            .buttonStyle(ControlPressStyle())
+        }
+    }
+
+    @ViewBuilder
+    private var syncChecklistRows: some View {
+        checklistRow(
+            index: 1,
+            isDone: syncStep1Done,
+            title: "Install Vamp Sync on your Mac",
+            summary: "Adds hardware H.264/HEVC video, Mac audio, single-app windows, and persistent Terminal Mode."
+        ) {
+            ControlFlowLayout(spacing: ControlDesign.gap, rowSpacing: ControlDesign.gap) {
+                Link(destination: VampProductLinks.syncDownload) {
+                    ControlCapsule(title: "Get Vamp Sync", symbol: "arrow.up.right")
+                }
+                .buttonStyle(ControlPressStyle())
+                if !syncStep1Done {
+                    Button {
+                        AppHaptics.selection()
+                        withAnimation(.snappy) {
+                            syncInstalled = true
+                            expandedStep = 2
+                        }
+                    } label: {
+                        ControlCapsule(title: "Already installed", symbol: "checkmark")
+                    }
+                    .buttonStyle(ControlPressStyle())
+                }
+            }
+        }
+
+        ControlRule().padding(.leading, 44)
+
+        checklistRow(
+            index: 2,
+            isDone: syncStep2Done,
+            title: "Allow macOS permissions",
+            summary: "Grant Screen Recording in System Settings (and Accessibility on website Sync for mouse and keyboard control)."
+        ) {
+            Button {
+                onOpenGuide(.setup)
+            } label: {
+                ControlCapsule(title: "Permission guide", symbol: "book")
+            }
+            .buttonStyle(ControlPressStyle())
+        }
+
+        ControlRule().padding(.leading, 44)
+
+        checklistRow(
+            index: 3,
+            isDone: syncStep3Done,
+            title: "Same Wi-Fi or Tailscale",
+            summary: "Nearby Macs appear on shared Wi-Fi. Use Tailscale to connect remotely."
+        ) {
+            ControlFlowLayout(spacing: ControlDesign.gap, rowSpacing: ControlDesign.gap) {
+                Button(action: onRefresh) {
+                    ControlCapsule(title: isRefreshing ? "Looking…" : "Look nearby", symbol: "arrow.clockwise")
+                }
+                .buttonStyle(ControlPressStyle())
+                .disabled(isRefreshing)
+
+                Button {
+                    onOpenGuide(.troubleshooting)
+                } label: {
+                    ControlCapsule(title: "Not showing up?", symbol: "questionmark")
+                }
+                .buttonStyle(ControlPressStyle())
+            }
+        }
+
+        ControlRule().padding(.leading, 44)
+
+        checklistRow(
+            index: 4,
+            isDone: syncStep4Done,
+            title: "Pair & approve this device",
+            summary: "Scan Vamp Sync’s QR code or tap your Mac, then verify the fingerprint on your Mac."
+        ) {
+            Button {
+                onAddMac(.sync)
+            } label: {
+                ControlCapsule(title: "Pair with Vamp Sync", symbol: "plus")
+            }
+            .buttonStyle(ControlPressStyle())
         }
     }
 
@@ -599,7 +747,7 @@ struct ControlSetupChecklist: View {
             hasDiscoveredMac: false,
             hasPairedMac: false,
             isRefreshing: false,
-            onAddMac: {},
+            onAddMac: { _ in },
             onRefresh: {},
             onOpenGuide: { _ in },
             onDismiss: {}

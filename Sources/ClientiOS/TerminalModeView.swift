@@ -315,14 +315,18 @@ struct TerminalModeView: View {
                 }
                 .navigationTitle("Terminal AI")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showAI = false } } }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done", systemImage: "checkmark") { showAI = false }
+                    }
+                }
             }
         }
         #if VAMP_CONTROL_APP
         .sheet(isPresented: $showsTerminalGuide) {
             ControlGuideView(initialTopic: .terminal)
                 .preferredColorScheme(.dark)
-                .presentationSizing(.page)
+                .controlPresentationSizing(.page)
         }
         #endif
     }
@@ -397,7 +401,7 @@ struct TerminalModeView: View {
                 .foregroundStyle(.white.opacity(0.75))
                 .accessibilityHidden(true)
             Text("Switch Command bar / Raw terminal in ⋯. Dropped connections detach without killing your shell.")
-                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.white.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -409,8 +413,8 @@ struct TerminalModeView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white.opacity(0.65))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle().inset(by: -6))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss terminal tip")
@@ -432,50 +436,50 @@ struct TerminalModeView: View {
                     .frame(width: 36, height: 36)
                     .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Terminal Mode is off on your Mac")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("OPT-IN HOST SETTING")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.55))
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Terminal Mode is off on your Mac")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text("OPT-IN HOST SETTING")
+                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.55))
             }
-            Text("For safety, shell access is controlled on your Mac. Open Vamp Sync in your Mac’s menu bar, turn on Terminal Mode, then tap Retry.")
-                .font(.system(size: 13.5, design: .rounded))
-                .foregroundStyle(.white.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
-                Button {
-                    transcript.reset()
-                    let didSend = session.open(cols: 80, rows: 24)
-                    if !didSend {
-                        transcript.appendFailure("The terminal channel is not ready. Return to the host screen and reconnect.")
-                    }
-                } label: {
-                    Text("Retry")
-                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 36)
-                        .background(Color.white, in: Capsule())
+        }
+        Text("For safety, shell access is controlled on your Mac. Open Vamp Sync in your Mac’s menu bar, turn on Terminal Mode, then tap Retry.")
+            .font(.subheadline)
+            .foregroundStyle(.white.opacity(0.8))
+            .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 10) {
+            Button {
+                transcript.reset()
+                let didSend = session.open(cols: 80, rows: 24)
+                if !didSend {
+                    transcript.appendFailure("The terminal channel is not ready. Return to the host screen and reconnect.")
                 }
-                .buttonStyle(.plain)
+            } label: {
+                Text("Retry")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 40)
+                    .background(Color.white, in: Capsule())
+            }
+            .buttonStyle(.plain)
 
-                #if VAMP_CONTROL_APP
-                Button {
-                    showsTerminalGuide = true
-                } label: {
-                    Text("Terminal Guide")
-                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 36)
-                        .background(Color.white.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                #endif
+            #if VAMP_CONTROL_APP
+            Button {
+                showsTerminalGuide = true
+            } label: {
+                Text("Terminal Guide")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 40)
+                    .background(Color.white.opacity(0.14), in: Capsule())
             }
+            .buttonStyle(.plain)
+            #endif
+        }
         }
         .padding(18)
         .frame(maxWidth: 420, alignment: .leading)
