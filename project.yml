@@ -44,6 +44,7 @@ targetTemplates:
     deploymentTarget: "13.0"
     sources:
       - path: Sources/HostApp
+      - path: design/vamp-sync-menu-handoff/VampSyncMenuStyle.swift
       - path: Resources/VampSync/ThirdPartyLicenses
         type: folder
         buildPhase: resources

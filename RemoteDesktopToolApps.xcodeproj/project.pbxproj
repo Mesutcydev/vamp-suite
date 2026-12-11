@@ -121,6 +121,7 @@
 		3DE68ADA9C904E199397A50B /* PRScreenHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B020F00E7B6E0A340E111F95 /* PRScreenHeader.swift */; };
 		3F34180A41516E58601AD5F0 /* HostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EACFBE879030547A2902BB54 /* HostApp.swift */; };
 		3F352AB23ED67B108647D5E0 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 765566B12ADC7B90721E6457 /* Localizable.xcstrings */; };
+		402ED567A6DC256B29EB3B2E /* VampSyncMenuStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A26861AB81254B1E3EB1687 /* VampSyncMenuStyle.swift */; };
 		40FB5CEF9FB05D5DECFD3AF7 /* AppShadows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FA85553F6C8482CA6FF0E63 /* AppShadows.swift */; };
 		42B6477E1FD2A92EB91E641D /* AppHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27AD87233B0B4FBB5F42476C /* AppHaptics.swift */; };
 		44432CCE922CB3A5F0D8F0ED /* PRToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2171388C3BFB20EC2220C33 /* PRToggle.swift */; };
@@ -176,6 +177,7 @@
 		5F5988D6CD5491E6C17370BD /* WakeOnLANService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A106C796F3FC53838151619 /* WakeOnLANService.swift */; };
 		5FB43FA7FE5822DDD3B37C51 /* LockStateMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15B015E86C5186DE69D02B8F /* LockStateMonitor.swift */; };
 		62125380623A4E578AC89A83 /* EncoderCaptureFrameBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF0CEDFB6FD6B330033972F8 /* EncoderCaptureFrameBridge.swift */; };
+		62544A9AE060D366F935EAF4 /* VampSyncMenuStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A26861AB81254B1E3EB1687 /* VampSyncMenuStyle.swift */; };
 		62ABCA7C7103DCD11D837788 /* CrashSafeStartupDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56D877C544C06E5BCFE586AD /* CrashSafeStartupDiagnostics.swift */; };
 		62D5EA865DCD085017368814 /* PermissionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF1F48AB0DB63DBD85165880 /* PermissionCard.swift */; };
 		6340A3F62D97CBFB9348CDFF /* HostWakeReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CF517FC3CBBE72919EC7B3E /* HostWakeReadiness.swift */; };
@@ -520,6 +522,7 @@
 		37809E7A41B68DC82F0AF6CF /* RemoteControlButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteControlButton.swift; sourceTree = "<group>"; };
 		38197EB6320CB02185422B62 /* ErrorBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorBanner.swift; sourceTree = "<group>"; };
 		394EB2D3C59E49104CE3D8AC /* HostDiagnosticsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostDiagnosticsViewModel.swift; sourceTree = "<group>"; };
+		3A26861AB81254B1E3EB1687 /* VampSyncMenuStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampSyncMenuStyle.swift; sourceTree = "<group>"; };
 		3BDCE8B486C13D9DDB27F9B6 /* SessionScreenshotService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionScreenshotService.swift; sourceTree = "<group>"; };
 		3C249687D4D58CFE462D12D5 /* HostSessionFeatureControllers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostSessionFeatureControllers.swift; sourceTree = "<group>"; };
 		3D50F51A5242421995FA705F /* ClientReconnectCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientReconnectCoordinator.swift; sourceTree = "<group>"; };
@@ -899,6 +902,14 @@
 			path = VampTerminal;
 			sourceTree = "<group>";
 		};
+		52B6C3A5DF45573CBB3E974A /* vamp-sync-menu-handoff */ = {
+			isa = PBXGroup;
+			children = (
+				3A26861AB81254B1E3EB1687 /* VampSyncMenuStyle.swift */,
+			);
+			path = "vamp-sync-menu-handoff";
+			sourceTree = "<group>";
+		};
 		68E902F964DA3A5DB39511E2 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -960,6 +971,7 @@
 		8E763F8E1FB02494F735C6D3 = {
 			isa = PBXGroup;
 			children = (
+				FF41EE3BF354B28BC198F4A9 /* design */,
 				BA7136113EDDD66FE60BE421 /* Packages */,
 				0695FFFE09E883963030B42B /* Resources */,
 				7BF1F1194906FB023C7E8BB5 /* Sources */,
@@ -1120,6 +1132,14 @@
 				5EC2CF0484C8535EC59FF2ED /* Session.swift */,
 			);
 			path = Models;
+			sourceTree = "<group>";
+		};
+		FF41EE3BF354B28BC198F4A9 /* design */ = {
+			isa = PBXGroup;
+			children = (
+				52B6C3A5DF45573CBB3E974A /* vamp-sync-menu-handoff */,
+			);
+			path = design;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -1683,6 +1703,7 @@
 				28A02FD6CAB7B123A1CA0F18 /* StatusPill.swift in Sources */,
 				9E61046B906D3935FB7E2336 /* TailscaleDetection.swift in Sources */,
 				DCB3A14652C0658DC36B8474 /* VampMiniHostApp.swift in Sources */,
+				402ED567A6DC256B29EB3B2E /* VampSyncMenuStyle.swift in Sources */,
 				DC033940E08421D55665699B /* VampSyncUpdater.swift in Sources */,
 				B489AEE678AB9580404D867A /* VampTerminalHostApp.swift in Sources */,
 				31001B768ACD1D5EAFF06DE2 /* VampTerminalHostShellView.swift in Sources */,
@@ -1747,6 +1768,7 @@
 				F0A316A3EE2DF64663095B29 /* StatusPill.swift in Sources */,
 				57A5B09D37D76C66B2267F6A /* TailscaleDetection.swift in Sources */,
 				6A676C78704097D6E5976BAE /* VampMiniHostApp.swift in Sources */,
+				62544A9AE060D366F935EAF4 /* VampSyncMenuStyle.swift in Sources */,
 				1B702F81AD709D7552F2A120 /* VampSyncUpdater.swift in Sources */,
 				852EC64A877F129054BB48EC /* VampTerminalHostApp.swift in Sources */,
 				C6BDE734D177B19E4002534D /* VampTerminalHostShellView.swift in Sources */,

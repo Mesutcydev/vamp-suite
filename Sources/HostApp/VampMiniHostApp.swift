@@ -581,33 +581,6 @@ private struct VampSyncMark: Shape {
     }
 }
 
-private struct VampMiniHostMark: View {
-    let size: CGFloat
-    @Environment(\.colorScheme) private var colorScheme
-
-    /// The brand tile is dark in both appearances, like the app icon.
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        ZStack {
-            shape
-                .fill(LinearGradient(colors: [Color(red: 0.149, green: 0.153, blue: 0.18),
-                                              Color(red: 0.067, green: 0.071, blue: 0.086)],
-                                     startPoint: .top, endPoint: .bottom))
-                .overlay { shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
-                .overlay(alignment: .top) {
-                    shape.strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
-                        .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
-                }
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.22), radius: size * 0.2, y: size * 0.08)
-            VampSyncMark()
-                .fill(Color(red: 0.953, green: 0.953, blue: 0.96), style: FillStyle(eoFill: true))
-                .padding(size * 0.2)
-        }
-        .frame(width: size, height: size)
-        .accessibilityLabel("\(VampProductIdentity.syncName)")
-    }
-}
-
 private final class VampSyncMenuBarStatusDotView: NSView {
     enum State: Equatable {
         case none
@@ -645,215 +618,36 @@ private final class VampSyncMenuBarStatusDotView: NSView {
     }
 }
 
-// MARK: - Assistant-style Vamp Sync surface
+// MARK: - Vamp Sync menu panel
 
-/// One calm host surface, matching Vamp Assistant's Remote Sessions model:
-/// listener state, pairing, permissions, and trusted devices live in a single
-/// scroll instead of competing status/device/access dashboards.
+/// A 320 pt menu-style panel matching thevamp.app (design direction C,
+/// "Menu bar object"): one flat warm sheet, hairline-separated rows, no cards,
+/// no crimson. Tokens and building blocks live in
+/// `design/vamp-sync-menu-handoff/VampSyncMenuStyle.swift`; this is the wiring.
+/// Everything the old card panel could do stays reachable:
+/// - Status row (when not Ready): Stop / Start / Fix / Retry.
+/// - Network row: native menu, Local Wi-Fi or Tailscale.
+/// - Paired devices row: pushes the in-panel devices page (revoke, pair again).
+/// - Pair section: QR, fingerprint, copy actions via context menu.
+/// - Settings… row: the old footer menu content, plus Start/Stop host and Access….
 private enum VampSyncCompanionDesign {
-    static let width: CGFloat = 420
     /// Starting size only. The popover then tracks its content — see
     /// `scrollHeight`. It used to be a hard 680pt whatever was on screen, which
     /// left a third of the panel empty whenever the host was idle.
-    static let height: CGFloat = 480
+    static let width: CGFloat = VampSyncMenuMetrics.width
+    static let height: CGFloat = 300
     /// Below this the panel looks broken rather than compact.
     static let minScrollHeight: CGFloat = 150
     /// Above this the scroller takes over, so the popover never outgrows a
     /// laptop screen when a long device list is showing.
     static let maxScrollHeight: CGFloat = 560
-    static let inset: CGFloat = 20
-    static let radius: CGFloat = 18
 }
 
-/// Height of the popover's scrolling content, so the panel can size to it.
+/// Height of the popover's content, so the panel can size to it.
 private struct VampSyncCompanionContentHeight: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
-    }
-}
-
-private struct VampSyncCompanionPalette {
-    let colorScheme: ColorScheme
-
-    private var dark: Bool { colorScheme == .dark }
-    var background: Color { dark ? Color(red: 0.075, green: 0.075, blue: 0.085) : Color(red: 0.96, green: 0.955, blue: 0.97) }
-    var surface: Color { dark ? Color.white.opacity(0.035) : Color.white.opacity(0.72) }
-    var raised: Color { dark ? Color.white.opacity(0.06) : Color.white.opacity(0.92) }
-    var border: Color { dark ? Color.white.opacity(0.09) : Color.black.opacity(0.075) }
-    var primary: Color { dark ? Color.white.opacity(0.96) : Color.black.opacity(0.88) }
-    var secondary: Color { dark ? Color.white.opacity(0.70) : Color.black.opacity(0.62) }
-    /// Meta labels. Still 4.5:1 on the panel in both appearances.
-    var tertiary: Color { dark ? Color.white.opacity(0.58) : Color.black.opacity(0.56) }
-    /// The one Vamp accent: the single primary action on a screen, nothing else.
-    var crimson: Color { Color(red: 0.82, green: 0.18, blue: 0.34) }
-    /// Crimson as text or icon ink, readable on the panel in both appearances.
-    var crimsonInk: Color { dark ? Color(red: 1.0, green: 0.64, blue: 0.72) : Color(red: 0.70, green: 0.13, blue: 0.29) }
-    var live: Color { Color(red: 0.20, green: 0.83, blue: 0.60) }
-    var attention: Color { Color(red: 0.98, green: 0.75, blue: 0.14) }
-    var idle: Color { dark ? Color.white.opacity(0.38) : Color.black.opacity(0.32) }
-    var accent: Color { crimsonInk }
-}
-
-/// Luminari is the Vamp wordmark face. It ships with macOS, but resolve it
-/// explicitly so a missing face falls back on purpose, not silently.
-private func vampSyncWordmarkFont(size: CGFloat) -> Font {
-    for name in ["Luminari", "Trattatello"] where NSFont(name: name, size: size) != nil {
-        return .custom(name, fixedSize: size)
-    }
-    return .system(size: size, weight: .semibold, design: .serif)
-}
-
-/// Monospaced small-caps meta label: card headings, eyebrows, metric names.
-private struct VampSyncMetaLabel: View {
-    let text: String
-    var color: Color?
-    @Environment(\.colorScheme) private var colorScheme
-
-    init(_ text: String, color: Color? = nil) {
-        self.text = text
-        self.color = color
-    }
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .tracking(0.9)
-            .textCase(.uppercase)
-            .foregroundStyle(color ?? VampSyncCompanionPalette(colorScheme: colorScheme).tertiary)
-    }
-}
-
-/// Compact capsules. Crimson is only for the one primary action; the light
-/// capsule is for promotions; `end` is for stopping, rejecting and revoking.
-private struct VampSyncCapsuleButtonStyle: ButtonStyle {
-    enum Kind { case primary, light, secondary, quiet, end }
-    let kind: Kind
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let palette = VampSyncCompanionPalette(colorScheme: colorScheme)
-        let dark = colorScheme == .dark
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, kind == .quiet ? 6 : 12)
-            .frame(minHeight: 26)
-            .foregroundStyle(foreground(palette))
-            .background {
-                switch kind {
-                case .primary: Capsule().fill(palette.crimson)
-                case .light: Capsule().fill(Color(red: 0.953, green: 0.953, blue: 0.96))
-                case .secondary: Capsule().fill(palette.primary.opacity(dark ? 0.09 : 0.06))
-                case .quiet: Color.clear
-                case .end: Capsule().fill(palette.crimson.opacity(dark ? 0.18 : 0.10))
-                }
-            }
-            .overlay {
-                switch kind {
-                case .secondary: Capsule().strokeBorder(palette.border, lineWidth: 0.6)
-                case .light: Capsule().strokeBorder(Color.black.opacity(dark ? 0 : 0.10), lineWidth: 0.6)
-                case .end: Capsule().strokeBorder(palette.crimson.opacity(0.5), lineWidth: 0.6)
-                default: EmptyView()
-                }
-            }
-            .shadow(color: kind == .primary ? palette.crimson.opacity(0.35) : .clear, radius: 8, y: 3)
-            .contentShape(Capsule())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
-    }
-
-    private func foreground(_ palette: VampSyncCompanionPalette) -> Color {
-        switch kind {
-        case .primary: .white
-        case .light: Color(red: 0.07, green: 0.07, blue: 0.086)
-        case .secondary: palette.primary
-        case .quiet: palette.secondary
-        case .end: palette.crimsonInk
-        }
-    }
-}
-
-/// Status reads in mono text; colour lives only in the dot.
-private struct VampSyncStatusPill: View {
-    let text: String
-    let color: Color
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let palette = VampSyncCompanionPalette(colorScheme: colorScheme)
-        HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 6, height: 6)
-                .background(Circle().fill(color.opacity(0.22)).frame(width: 12, height: 12))
-            Text(text)
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .tracking(0.8)
-                .textCase(.uppercase)
-                .foregroundStyle(palette.secondary)
-        }
-        .padding(.horizontal, 9)
-        .frame(height: 22)
-        .background(Capsule().fill(palette.primary.opacity(colorScheme == .dark ? 0.06 : 0.05)))
-        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// Splits a fingerprint into four-character groups. Display only: copying and
-/// verification always use the complete original string.
-private func vampSyncFingerprintChunks(_ fingerprint: String) -> [String] {
-    let characters = Array(fingerprint)
-    return stride(from: 0, to: characters.count, by: 4).map {
-        String(characters[$0..<min($0 + 4, characters.count)])
-    }
-}
-
-/// The whole fingerprint as a grid of mono chunks. Large on approval, small for this Mac's own code.
-private struct VampSyncFingerprintGrid: View {
-    let fingerprint: String
-    let columns: Int
-    let large: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let palette = VampSyncCompanionPalette(colorScheme: colorScheme)
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: large ? 6 : 5), count: columns),
-                  spacing: large ? 6 : 5) {
-            ForEach(Array(vampSyncFingerprintChunks(fingerprint).enumerated()), id: \.offset) { _, chunk in
-                Text(chunk)
-                    .font(.system(size: large ? 15 : 11.5, weight: .semibold, design: .monospaced))
-                    .tracking(large ? 0.9 : 0.3)
-                    .foregroundStyle(large ? palette.primary : palette.secondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: large ? 34 : 22)
-                    .background(RoundedRectangle(cornerRadius: large ? 9 : 6, style: .continuous)
-                        .fill(palette.primary.opacity(colorScheme == .dark ? 0.07 : 0.05)))
-                    .overlay(RoundedRectangle(cornerRadius: large ? 9 : 6, style: .continuous)
-                        .strokeBorder(palette.border, lineWidth: 0.6))
-            }
-        }
-        .textSelection(.enabled)
-    }
-}
-
-/// A small rounded tile holding an SF Symbol, for rows and status.
-private struct VampSyncIconTile: View {
-    let systemImage: String
-    var tint: Color?
-    var size: CGFloat = 28
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let palette = VampSyncCompanionPalette(colorScheme: colorScheme)
-        Image(systemName: systemImage)
-            .font(.system(size: size * 0.46, weight: .semibold))
-            .foregroundStyle(tint ?? palette.secondary)
-            .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
-                .fill((tint ?? palette.primary).opacity(tint == nil ? (colorScheme == .dark ? 0.08 : 0.06) : 0.14)))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
-                .strokeBorder((tint ?? palette.primary).opacity(tint == nil ? 0.10 : 0.30), lineWidth: 0.6))
-            .accessibilityHidden(true)
     }
 }
 
@@ -867,6 +661,12 @@ private enum VampSyncCompanionState: Equatable {
     case error(String)
 }
 
+private enum VampSyncPanelPage: Equatable {
+    case home
+    case devices
+    case access
+}
+
 private struct VampSyncCompanionPopover: View {
     @ObservedObject var environment: HostAppEnvironment
     let updater: VampSyncUpdater
@@ -874,6 +674,7 @@ private struct VampSyncCompanionPopover: View {
     @ObservedObject private var sessionCoordinator: HostSessionCoordinator
     let onClose: () -> Void
 
+    @State private var page: VampSyncPanelPage = .home
     @State private var trustedPeers: [TrustedPeer] = []
     @State private var revokedPeers: [TrustedPeer] = []
     @State private var isRefreshing = false
@@ -887,8 +688,10 @@ private struct VampSyncCompanionPopover: View {
     @State private var pendingHostAction: PendingHostAction?
     @State private var framesPerSecond: Int?
     @State private var contentHeight: CGFloat = 0
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("vampSyncAppearance") private var appearance = VampSyncAppearance.system
     @AppStorage("host.remoteUnlock.enabled") private var remoteUnlockEnabled = false
+    @AppStorage(HostSessionTokenPolicy.legacyClientsDefaultsKey) private var allowLegacyClients = true
 
     /// The panel is as tall as what it is showing, clamped to the current display's visible height.
     private var scrollHeight: CGFloat {
@@ -912,102 +715,21 @@ private struct VampSyncCompanionPopover: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VampSyncCompanionHeader(
-                state: state,
-                onClose: onClose
-            )
-
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    // Not lazy: this is a small set of cards, and a LazyVStack only
-                    // reports the height of what it has already realised — which is
-                    // exactly the measurement this panel sizes itself from.
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let prompt = environment.pendingTrustPrompt {
-                            VampSyncCompanionApprovalCard(
-                                prompt: prompt,
-                                onReject: {
-                                    guard environment.pendingTrustPrompt?.id == prompt.id else { return }
-                                    environment.resolveTrustPrompt(approved: false)
-                                },
-                                onApprove: {
-                                    guard environment.pendingTrustPrompt?.id == prompt.id else { return }
-                                    _ = environment.resolveTrustPrompt(approved: true, matchingFingerprint: prompt.fingerprint)
-                                }
-                            )
-                            .id(prompt.id)
-                        }
-
-                        // Ready is already stated in the header. Reserve a separate
-                        // card for an active stream, a transition, or needed action.
-                        if state != .ready {
-                            VampSyncCompanionStatusCard(
-                                state: state,
-                                framesPerSecond: activeFrameRate,
-                                linkName: tailscaleInfo == nil ? "Private LAN" : "Tailscale",
-                                usesLegacyToken: sessionCoordinator.activeClientUsesLegacyToken,
-                                onStart: start,
-                                onStop: stop,
-                                onRetry: restart
-                            )
-                        }
-
-                        if isRuntimeActive {
-                            VampSyncCompanionPairingCard(
-                                network: $pairingNetwork,
-                                tailscaleAvailable: tailscaleInfo != nil,
-                                pairingLink: pairingLink,
-                                pairingAddress: pairingAddress,
-                                fingerprint: environment.hostIdentity.publicKeyFingerprint,
-                                copiedValue: copiedValue,
-                                onCopy: copy
-                            )
-                        }
-
-                        #if VAMP_APP_STORE
-                        VampSyncWebsiteEditionCard()
-                        #endif
-
-                        VampSyncCompanionAccessCard(
-                            supportsRemoteUnlock: environment.runtimePolicy.supportsRemoteUnlock,
-                            supportsTerminalSessions: environment.runtimePolicy.supportsTerminalSessions,
-                            terminalModeEnabled: Binding(
-                                get: { environment.terminalModeEnabled },
-                                set: { environment.setTerminalModeEnabled($0) }
-                            ),
-                            statuses: permissionsViewModel.statuses,
-                            remoteUnlockEnabled: $remoteUnlockEnabled,
-                            isRefreshing: permissionsViewModel.isRefreshing,
-                            onRefresh: { Task { await refresh() } },
-                            onOpenSettings: { kind in
-                                Task { await permissionsViewModel.openSettings(for: kind) }
-                            }
-                        )
-
-                        VampSyncCompanionDevicesCard(
-                            trustedPeers: trustedPeers,
-                            revokedPeers: revokedPeers,
-                            isRefreshing: isRefreshing,
-                            onRevoke: { peerToRevoke = $0 },
-                            onPairAgain: pairAgain
-                        )
-                    }
-                    .padding(.horizontal, VampSyncCompanionDesign.inset)
-                    .padding(.bottom, 18)
-                    .background {
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: VampSyncCompanionContentHeight.self,
-                                value: proxy.size.height
-                            )
-                        }
+        VampSyncMenuPanel {
+            ScrollView {
+                Group {
+                    switch page {
+                    case .home: homePage
+                    case .devices: devicesPage
+                    case .access: accessPage
                     }
                 }
-                .onChange(of: environment.pendingTrustPrompt?.id) { promptID in
-                    guard let promptID else { return }
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        scrollProxy.scrollTo(promptID, anchor: .top)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: VampSyncCompanionContentHeight.self,
+                            value: proxy.size.height
+                        )
                     }
                 }
             }
@@ -1015,25 +737,7 @@ private struct VampSyncCompanionPopover: View {
             .onPreferenceChange(VampSyncCompanionContentHeight.self) { height in
                 contentHeight = height
             }
-
-            VampSyncCompanionFooter(
-                trustedCount: trustedPeers.count,
-                isRuntimeActive: isRuntimeActive,
-                supportsTerminalSessions: environment.runtimePolicy.supportsTerminalSessions,
-                terminalModeEnabled: Binding(
-                    get: { environment.terminalModeEnabled },
-                    set: { environment.setTerminalModeEnabled($0) }
-                ),
-                updater: updater,
-                appearance: $appearance,
-                onRefresh: { Task { await refresh() } },
-                onRestart: restart,
-                onToggleRuntime: isRuntimeActive ? stop : start,
-                onQuit: { NSApp.terminate(nil) }
-            )
         }
-        .frame(width: VampSyncCompanionDesign.width)
-        .background(VampSyncCompanionBackground())
         .preferredColorScheme(appearance.colorScheme)
         .task { await refresh() }
         .task { await sampleStreamingRate() }
@@ -1082,6 +786,463 @@ private struct VampSyncCompanionPopover: View {
         }
     }
 
+    // MARK: Home page
+
+    @ViewBuilder private var homePage: some View {
+        if let prompt = environment.pendingTrustPrompt {
+            // The approval block sits above the header hairline and replaces the
+            // Pair section until it is resolved. The popover stays open while it
+            // is pending (`.semitransient`, set by the delegate).
+            VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: "Approval needed", tone: .attention)
+            VampSyncMenuDivider()
+            VampSyncMenuApproval(
+                deviceName: prompt.displayName,
+                fingerprint: prompt.fingerprint,
+                onReject: {
+                    guard environment.pendingTrustPrompt?.id == prompt.id else { return }
+                    environment.resolveTrustPrompt(approved: false)
+                },
+                onApprove: {
+                    guard environment.pendingTrustPrompt?.id == prompt.id else { return }
+                    _ = environment.resolveTrustPrompt(approved: true, matchingFingerprint: prompt.fingerprint)
+                }
+            )
+            VampSyncMenuDivider()
+            infoRows
+        } else {
+            VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: statusLabel, tone: statusTone)
+            VampSyncMenuDivider()
+            if state != .ready { statusRow }
+            infoRows
+            VampSyncMenuDivider()
+            if isRuntimeActive { pairSection }
+            #if VAMP_APP_STORE
+            VampSyncMenuRow(label: "Compare editions", value: "View Only") {
+                NSWorkspace.shared.open(VampProductLinks.syncEditions)
+            }
+            #endif
+        }
+        VampSyncMenuDivider()
+        VampSyncMenuSettingsRow { settingsMenu }
+    }
+
+    /// Network and Paired devices. Both stay available while an approval is
+    /// pending, so the pairing prompt never hides them.
+    @ViewBuilder private var infoRows: some View {
+        networkRow
+        VampSyncMenuRow(label: "Paired devices", value: pairedDevicesValue) {
+            page = .devices
+        }
+    }
+
+    /// The Network row opens a native menu with the two pairing networks;
+    /// Tailscale is offered but disabled while it is down, as before.
+    private var networkRow: some View {
+        Menu {
+            Picker(selection: $pairingNetwork) {
+                Text("Local Wi-Fi").tag(HostPairingAddress.Network.localWiFi)
+                Text("Tailscale")
+                    .tag(HostPairingAddress.Network.tailscale)
+                    .disabled(tailscaleInfo == nil)
+            } label: {}
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack {
+                Text("Network")
+                    .font(VampSyncMenuFont.text(14))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
+                Spacer(minLength: 8)
+                Text(networkValue)
+                    .font(VampSyncMenuFont.text(14))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+            }
+            .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+            .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Network")
+        .accessibilityValue(networkValue)
+        .accessibilityHint("Pair over Local Wi-Fi or Tailscale")
+        .accessibilityIdentifier("sync-pairing-network")
+    }
+
+    private var networkValue: String {
+        pairingNetwork == .tailscale ? "Tailscale" : "Local Wi-Fi"
+    }
+
+    private var pairedDevicesValue: String {
+        trustedPeers.isEmpty ? "None" : "\(trustedPeers.count)"
+    }
+
+    /// Extra row directly under the header hairline whenever the host is not
+    /// Ready: what is happening, with its action on the right.
+    private var statusRow: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(statusDetail)
+                    .font(VampSyncMenuFont.text(13))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if usesLegacyTokenNotice {
+                    Text("This device runs an older app that sends its session key unencrypted. Update Vamp Control or App Stream on it.")
+                        .font(VampSyncMenuFont.text(12))
+                        .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).attentionInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            statusAction
+        }
+        .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+        .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+        .frame(minHeight: 28)
+    }
+
+    @ViewBuilder private var statusAction: some View {
+        switch state {
+        case .stopped:
+            Button("Start", action: start)
+                .buttonStyle(VampSyncMenuButtonStyle(fill: VampSyncMenuPalette(colorScheme: colorScheme).actionFill,
+                                                     ink: VampSyncMenuPalette(colorScheme: colorScheme).actionInk))
+                .padding(.horizontal, 10)
+        case .error:
+            Button("Retry", action: restart)
+                .buttonStyle(VampSyncMenuButtonStyle(fill: VampSyncMenuPalette(colorScheme: colorScheme).rowHover,
+                                                     ink: VampSyncMenuPalette(colorScheme: colorScheme).primary))
+                .padding(.horizontal, 10)
+        case .permissionMissing:
+            Button("Fix") { page = .access }
+                .buttonStyle(VampSyncMenuButtonStyle(fill: VampSyncMenuPalette(colorScheme: colorScheme).rowHover,
+                                                     ink: VampSyncMenuPalette(colorScheme: colorScheme).primary))
+                .padding(.horizontal, 10)
+        case .connected, .streaming:
+            Button("Stop", action: stop)
+                .buttonStyle(VampSyncMenuButtonStyle(fill: VampSyncMenuPalette(colorScheme: colorScheme).rowHover,
+                                                     ink: VampSyncMenuPalette(colorScheme: colorScheme).primary))
+                .padding(.horizontal, 10)
+        case .starting, .ready:
+            EmptyView()
+        }
+    }
+
+    private var usesLegacyTokenNotice: Bool {
+        sessionCoordinator.activeClientUsesLegacyToken && isClientAttached
+    }
+
+    private var isClientAttached: Bool {
+        switch state {
+        case .connected, .streaming: true
+        default: false
+        }
+    }
+
+    /// QR tile on the left; title, help and this Mac's fingerprint on the right.
+    /// Copy actions live in the context menu on the section and the tile.
+    private var pairSection: some View {
+        VampSyncMenuPairSection(
+            fingerprint: environment.hostIdentity.publicKeyFingerprint,
+            notice: pairNotice
+        ) {
+            if let pairingLink {
+                HostBrowserPairingQRCode(
+                    pairingURL: pairingLink,
+                    accessibilityLabel: "QR code for \(VampProductIdentity.streamName) pairing",
+                    size: VampSyncMenuMetrics.qrCode
+                )
+            } else {
+                Image(systemName: "qrcode")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).idle)
+                    .frame(width: VampSyncMenuMetrics.qrCode, height: VampSyncMenuMetrics.qrCode)
+                    .accessibilityLabel("No pairing code yet")
+            }
+        }
+        .contextMenu { pairActions }
+        .help("Right-click to copy the pairing link, address or fingerprint")
+    }
+
+    /// Shown in place of the help line: copy feedback for ~1.5 s, or what is
+    /// wrong with the network when no address can be handed out.
+    private var pairNotice: String? {
+        let fingerprint = environment.hostIdentity.publicKeyFingerprint
+        if copiedValue == pairingLink { return "Pairing link copied" }
+        if let pairingAddress, copiedValue == pairingAddress { return "Address copied" }
+        if copiedValue == fingerprint { return "Fingerprint copied" }
+        if pairingAddress == nil, pairingNetwork == .tailscale, tailscaleInfo == nil {
+            return "Tailscale is not connected."
+        }
+        return nil
+    }
+
+    @ViewBuilder private var pairActions: some View {
+        Button("Copy pairing link") {
+            if let pairingLink { copy(pairingLink) }
+        }
+        .disabled(pairingLink == nil)
+        Button("Copy address") {
+            if let pairingAddress { copy(pairingAddress) }
+        }
+        .disabled(pairingAddress == nil)
+        Button("Copy fingerprint") {
+            copy(environment.hostIdentity.publicKeyFingerprint)
+        }
+        if pairingAddress == nil, pairingNetwork == .tailscale, tailscaleInfo == nil {
+            Button("Open Tailscale") { _ = openTailscaleApplication() }
+        }
+    }
+
+    // MARK: Paired devices page
+
+    private var devicesPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VampSyncMenuPageHeader(title: "Paired devices", onBack: { page = .home }) {
+                if isRefreshing { ProgressView().controlSize(.small) }
+            }
+            VampSyncMenuDivider()
+
+            if trustedPeers.isEmpty && revokedPeers.isEmpty {
+                Text("Your devices will appear here after pairing.")
+                    .font(VampSyncMenuFont.text(13))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                    .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+                    .padding(.vertical, 12)
+            } else {
+                if trustedPeers.isEmpty {
+                    Text("Your devices will appear here after pairing.")
+                        .font(VampSyncMenuFont.text(13))
+                        .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                        .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+                        .padding(.vertical, 12)
+                }
+                ForEach(trustedPeers) { peer in
+                    VampSyncMenuDeviceRow(
+                        peer: peer,
+                        actionTitle: "Revoke",
+                        isDestructive: true,
+                        action: { peerToRevoke = peer }
+                    )
+                    .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+                }
+                if !revokedPeers.isEmpty {
+                    VampSyncMenuDivider()
+                    HStack {
+                        Text("Revoked")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .tracking(0.9)
+                            .textCase(.uppercase)
+                            .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+                    .padding(.top, 10)
+                    .padding(.bottom, 2)
+                    ForEach(revokedPeers) { peer in
+                        VampSyncMenuDeviceRow(
+                            peer: peer,
+                            actionTitle: "Pair again",
+                            isDestructive: false,
+                            action: { pairAgain(peer) }
+                        )
+                        .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Access page
+
+    private var accessPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VampSyncMenuPageHeader(title: "Access", onBack: { page = .home }) {
+                Button(action: { Task { await refresh() } }) {
+                    Image(systemName: isRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Refresh permission status")
+            }
+            VampSyncMenuDivider()
+
+            ForEach(Array(statuses.enumerated()), id: \.element.kind) { index, status in
+                if index > 0 { VampSyncMenuDivider() }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(status.title)
+                            .font(VampSyncMenuFont.text(14))
+                            .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
+                        Spacer(minLength: 8)
+                        if status.authorizationState == .granted {
+                            Text("Allowed")
+                                .font(VampSyncMenuFont.text(14))
+                                .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                        } else {
+                            Button("Open Settings…") {
+                                Task { await permissionsViewModel.openSettings(for: status.kind) }
+                            }
+                            .buttonStyle(.plain)
+                            .font(VampSyncMenuFont.text(14))
+                            .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                        }
+                    }
+                    Text(status.kind == .screenRecording
+                         ? "Shares your desktop or selected app window."
+                         : "Allows touch and keyboard control from your paired device.")
+                        .font(VampSyncMenuFont.text(12))
+                        .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+                .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+            }
+
+            if environment.runtimePolicy.supportsTerminalSessions {
+                VampSyncMenuDivider()
+                accessToggleRow(
+                    title: "Terminal Mode",
+                    detail: "Allow remote shells, agent prompts, and browser terminal control.",
+                    isOn: Binding(
+                        get: { environment.terminalModeEnabled },
+                        set: { environment.setTerminalModeEnabled($0) }
+                    )
+                )
+                .help("Terminal Mode carries over from an older Vamp Host install, so it can be on without anything saying so.")
+            }
+
+            if environment.runtimePolicy.supportsRemoteUnlock {
+                VampSyncMenuDivider()
+                accessToggleRow(
+                    title: "Remote Unlock",
+                    detail: "Let a paired device unlock this Mac with your login password. Passwords are never stored.",
+                    isOn: $remoteUnlockEnabled
+                )
+            }
+        }
+    }
+
+    private var statuses: [FriendlyPermissionStatus] { permissionsViewModel.statuses }
+
+    private func accessToggleRow(title: String, detail: String, isOn: Binding<Bool>) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(VampSyncMenuFont.text(14))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
+                Text(detail)
+                    .font(VampSyncMenuFont.text(12))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .fixedSize()
+        }
+        .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+        .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+    }
+
+    // MARK: Settings menu
+
+    /// The old footer menu content, unchanged, with the build label and the
+    /// Start/Stop host and Access… actions added on top. The "no relay" line
+    /// now lives on the website.
+    @ViewBuilder private var settingsMenu: some View {
+        Button(buildLabel) {}
+            .disabled(true)
+        Button(isRuntimeActive ? "Stop host" : "Start host") {
+            if isRuntimeActive { stop() } else { start() }
+        }
+        Button("Access…") { page = .access }
+        Divider()
+        Button("Refresh status") {
+            Task { await refresh() }
+        }
+        Button("Restart host") { restart() }
+        Divider()
+        if environment.runtimePolicy.supportsTerminalSessions {
+            Toggle("Terminal Mode", isOn: Binding(
+                get: { environment.terminalModeEnabled },
+                set: { environment.setTerminalModeEnabled($0) }
+            ))
+        }
+        Toggle("Allow Older Vamp Apps (unsealed token)", isOn: $allowLegacyClients)
+        Divider()
+        Button(VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…") {
+            updater.checkForUpdates()
+        }
+        .disabled(!updater.canCheckForUpdates)
+        if !VampSyncUpdater.usesStoreUpdates {
+            Toggle("Check for updates automatically", isOn: Binding(
+                get: { updater.automaticallyChecksForUpdates },
+                set: updater.setAutomaticallyChecksForUpdates
+            ))
+        }
+        Divider()
+        ForEach(VampSyncAppearance.allCases) { option in
+            Button { appearance = option } label: {
+                Label(option.title, systemImage: option.systemImage)
+            }
+        }
+        Divider()
+        Link("Compare Editions…", destination: VampProductLinks.syncEditions)
+        Link("Privacy Policy…", destination: VampProductLinks.privacy)
+        Link("Support…", destination: VampProductLinks.support)
+        Divider()
+        Button("Quit \(VampProductIdentity.syncName)") { NSApp.terminate(nil) }
+    }
+
+    private var buildLabel: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "v\(version) · build \(build) · \(trustedPeers.count) trusted"
+    }
+
+    // MARK: Status presentation
+
+    private var statusLabel: String {
+        switch state {
+        case .ready: "Ready"
+        case .connected: "Connected"
+        case .streaming: "Live"
+        case .starting: "Starting"
+        case .stopped: "Offline"
+        case .permissionMissing, .error: "Setup needed"
+        }
+    }
+
+    private var statusTone: VampSyncMenuStatusTone {
+        switch state {
+        case .ready, .connected, .streaming: .live
+        case .permissionMissing, .error: .attention
+        case .stopped, .starting: .idle
+        }
+    }
+
+    private var statusDetail: String {
+        let linkName = tailscaleInfo == nil ? "Private LAN" : "Tailscale"
+        let rate = framesPerSecond.map { "\($0) fps" } ?? "—"
+        switch state {
+        case .ready: return "Ready"
+        case .stopped: return "Offline"
+        case .starting: return "Starting…"
+        case .connected(let client): return "\(client) · \(linkName)"
+        case .streaming: return "Live · \(rate) · \(linkName)"
+        case .permissionMissing(let permission): return "\(permission) required"
+        case .error(let message): return message
+        }
+    }
+
     private var state: VampSyncCompanionState {
         if sessionCoordinator.phase == .error {
             return .error(sessionCoordinator.errorMessage ?? "\(VampProductIdentity.syncName) could not start.")
@@ -1126,10 +1287,7 @@ private struct VampSyncCompanionPopover: View {
         )
     }
 
-    private var activeFrameRate: Int? {
-        guard sessionCoordinator.phase == .streaming || sessionCoordinator.activeApplicationName != nil else { return nil }
-        return framesPerSecond
-    }
+    // MARK: Actions
 
     private func start() {
         Task { await environment.startRuntimeIfNeeded() }
@@ -1249,884 +1407,56 @@ private struct VampSyncCompanionPopover: View {
     }
 }
 
-private struct VampSyncCompanionBackground: View {
+/// Pushed-page header: back chevron, title, optional trailing control.
+private struct VampSyncMenuPageHeader<Trailing: View>: View {
+    let title: String
+    let onBack: () -> Void
+    @ViewBuilder let trailing: Trailing
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    var body: some View {
-        GeometryReader { proxy in
-            Image("SyncBackdrop")
-                .resizable()
-                .scaledToFill()
-                .frame(width: proxy.size.width, height: proxy.size.height)
-                .clipped()
-                .overlay {
-                    if reduceTransparency {
-                        Color(nsColor: .windowBackgroundColor)
-                    } else {
-                        LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [.black.opacity(contrast == .increased ? 0.78 : 0.52),
-                                   .black.opacity(contrast == .increased ? 0.88 : 0.68)]
-                                : [.white.opacity(contrast == .increased ? 0.96 : 0.88),
-                                   .white.opacity(contrast == .increased ? 0.98 : 0.94)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
-                }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    init(
+        title: String,
+        onBack: @escaping () -> Void,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.title = title
+        self.onBack = onBack
+        self.trailing = trailing()
     }
-}
-
-private struct VampSyncCompanionHeader: View {
-    let state: VampSyncCompanionState
-    let onClose: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 10) {
-            VampMiniHostMark(size: 34)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(VampProductIdentity.syncName)")
-                    .font(vampSyncWordmarkFont(size: 18))
-                    .kerning(0.4)
-                    .foregroundStyle(palette.primary)
-                    .accessibilityAddTraits(.isHeader)
-                Text(Self.subtitle)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(palette.tertiary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            Spacer(minLength: 8)
-            VampSyncStatusPill(text: statusLabel, color: statusColor)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(palette.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)))
-                    .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.6))
-                    .contentShape(Circle())
+            Button(action: onBack) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(palette.secondary)
-            .accessibilityLabel("Close \(VampProductIdentity.syncName)")
-        }
-        .padding(.horizontal, VampSyncCompanionDesign.inset)
-        .padding(.top, 18)
-        .padding(.bottom, 14)
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-
-    #if VAMP_APP_STORE
-    private static let subtitle = "View Only · Mac App Store edition"
-    #else
-    private static let subtitle = "For Control and Stream"
-    #endif
-
-    private var statusLabel: String {
-        switch state {
-        case .stopped: "Offline"
-        case .starting: "Starting"
-        case .ready: "Ready"
-        case .connected: "Connected"
-        case .streaming: "Live"
-        case .permissionMissing, .error: "Setup needed"
-        }
-    }
-
-    private var statusColor: Color {
-        switch state {
-        case .ready, .connected, .streaming: palette.live
-        case .permissionMissing, .error: palette.attention
-        case .stopped, .starting: palette.idle
-        }
-    }
-}
-
-private struct VampSyncCompanionStatusCard: View {
-    let state: VampSyncCompanionState
-    let framesPerSecond: Int?
-    let linkName: String
-    /// The attached device sent its session token unencrypted (an app from before the signed key exchange).
-    var usesLegacyToken = false
-    let onStart: () -> Void
-    let onStop: () -> Void
-    let onRetry: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VampSyncCompanionSurface(raised: true) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    VampSyncIconTile(systemImage: icon, tint: tint, size: 42)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(title)
-                            .font(.system(size: 14, weight: .semibold))
-                            .tracking(-0.15)
-                            .foregroundStyle(palette.primary)
-                        Text(detail)
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 4)
-                    action
-                }
-
-                if usesLegacyToken, isClientAttached {
-                    Label("This device runs an older app that sends its session key unencrypted. Update Vamp Control or App Stream on it.",
-                          systemImage: "exclamationmark.shield")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.primary)
-                        .symbolRenderingMode(.multicolor)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.attention.opacity(0.12)))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(palette.attention.opacity(0.4), lineWidth: 0.6))
-                        .accessibilityIdentifier("sync.legacyClientNotice")
-                }
-
-                if isClientAttached {
-                    Rectangle().fill(palette.border).frame(height: 0.6)
-                    HStack {
-                        VampSyncCompanionMetric(label: "FRAME", value: framesPerSecond.map { "\($0) fps" } ?? "—")
-                        VampSyncCompanionMetric(label: "STREAM", value: streamKindLabel)
-                        VampSyncCompanionMetric(label: "LINK", value: linkName)
-                    }
-                }
-            }
-        }
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-
-    private var isClientAttached: Bool {
-        switch state {
-        case .connected, .streaming: true
-        default: false
-        }
-    }
-
-    private var streamKindLabel: String {
-        if case .streaming = state { return "App window" }
-        return "Desktop"
-    }
-
-    private var title: String {
-        switch state {
-        case .stopped: "\(VampProductIdentity.syncName) host is off"
-        case .starting: "Starting secure host…"
-        case .ready: "Ready to connect"
-        case .connected(let client): "\(client) is connected"
-        case .streaming(let application, _): "Streaming \(application)"
-        case .permissionMissing(let permission): "\(permission) is required"
-        case .error: "\(VampProductIdentity.syncName) needs attention"
-        }
-    }
-
-    private var detail: String {
-        switch state {
-        case .stopped: "Pairing and private transport are offline."
-        case .starting: "Preparing signed discovery and authenticated transport."
-        case .ready: "Pair Control or Stream to share this Mac."
-        case .connected(let client): "Sharing this Mac with \(client)."
-        case .streaming(_, let client): "Only the selected app window is visible to \(client)."
-        case .permissionMissing: "Grant access in System Settings, then re-check."
-        case .error(let message): message
-        }
-    }
-
-    private var icon: String {
-        switch state {
-        case .stopped: "power"
-        case .starting: "arrow.triangle.2.circlepath"
-        case .ready: "checkmark.seal.fill"
-        case .connected: "iphone.and.arrow.forward"
-        case .streaming: "macwindow.on.rectangle"
-        case .permissionMissing: "lock.trianglebadge.exclamationmark"
-        case .error: "exclamationmark.triangle.fill"
-        }
-    }
-
-    private var tint: Color {
-        switch state {
-        case .ready, .connected, .streaming: palette.live
-        case .permissionMissing, .error: palette.attention
-        case .stopped, .starting: palette.secondary
-        }
-    }
-
-    @ViewBuilder private var action: some View {
-        switch state {
-        case .stopped:
-            Button("Start", action: onStart).buttonStyle(VampSyncCapsuleButtonStyle(kind: .primary))
-        case .error:
-            Button("Retry", action: onRetry).buttonStyle(VampSyncCapsuleButtonStyle(kind: .primary))
-        case .starting:
-            ProgressView().controlSize(.small)
-        default:
-            Button("Stop", action: onStop).buttonStyle(VampSyncCapsuleButtonStyle(kind: .end))
-        }
-    }
-}
-
-private struct VampSyncCompanionMetric: View {
-    let label: String
-    let value: String
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            VampSyncMetaLabel(label)
-            Text(value)
-                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(palette.primary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-}
-
-private struct VampSyncCompanionApprovalCard: View {
-    let prompt: HostAppEnvironment.TrustPrompt
-    let onReject: () -> Void
-    let onApprove: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VampSyncCompanionSurface(raised: true, tint: palette.attention) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 12) {
-                    VampSyncIconTile(systemImage: "person.badge.key.fill", tint: palette.attention, size: 42)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Verify \(prompt.displayName)")
-                            .font(.system(size: 14, weight: .semibold))
-                            .tracking(-0.15)
-                            .foregroundStyle(palette.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("Wants to connect to this Mac. Nothing is shared until you approve.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    VampSyncMetaLabel("Its fingerprint")
-                    VampSyncFingerprintGrid(fingerprint: prompt.fingerprint, columns: 4, large: true)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Device fingerprint")
-                        .accessibilityValue(prompt.fingerprint)
-                }
-
-                HStack(alignment: .top, spacing: 9) {
-                    Image(systemName: "checkmark.shield")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.attention)
-                        .accessibilityHidden(true)
-                    Text("Compare this complete fingerprint with the one shown on the device through a separate trusted channel.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(palette.primary.opacity(colorScheme == .dark ? 0.04 : 0.035)))
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(palette.border, lineWidth: 0.6))
-
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("Reject", role: .destructive, action: onReject)
-                        .buttonStyle(VampSyncCapsuleButtonStyle(kind: .end))
-                    Button(action: onApprove) {
-                        Label("Codes match — approve", systemImage: "checkmark")
-                    }
-                    .buttonStyle(VampSyncCapsuleButtonStyle(kind: .primary))
-                }
-            }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: VampSyncCompanionDesign.radius, style: .continuous)
-                .strokeBorder(palette.attention.opacity(0.45), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-}
-
-private struct VampSyncCompanionPairingCard: View {
-    @Binding var network: HostPairingAddress.Network
-    let tailscaleAvailable: Bool
-    let pairingLink: String?
-    let pairingAddress: String?
-    let fingerprint: String
-    let copiedValue: String?
-    let onCopy: (String) -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VampSyncCompanionSurface(raised: true) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 14) {
-                    if let pairingLink {
-                        HostBrowserPairingQRCode(
-                            pairingURL: pairingLink,
-                            accessibilityLabel: "QR code for \(VampProductIdentity.streamName) pairing",
-                            size: 116
-                        )
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14), radius: 10, y: 4)
-                    } else {
-                        Image(systemName: "qrcode").font(.system(size: 38, weight: .light))
-                            .foregroundStyle(palette.secondary).frame(width: 116, height: 116)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(palette.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)))
-                            .accessibilityLabel("No pairing code yet")
-                    }
-                    VStack(alignment: .leading, spacing: 9) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Make the connection")
-                                .font(.system(size: 14, weight: .semibold))
-                                .tracking(-0.15)
-                                .foregroundStyle(palette.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("Scan with Stream, or discover this Mac in Control.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        networkControl
-                        HStack(spacing: 6) {
-                            privatePill
-                            if let pairingLink {
-                                Button {
-                                    onCopy(pairingLink)
-                                } label: {
-                                    Label(copiedValue == pairingLink ? "Copied" : "Copy link",
-                                          systemImage: copiedValue == pairingLink ? "checkmark" : "link")
-                                }
-                                .buttonStyle(VampSyncCapsuleButtonStyle(kind: .quiet))
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                HStack(spacing: 8) {
-                    Image(systemName: "network")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.tertiary)
-                        .accessibilityHidden(true)
-                    Text(pairingAddress ?? (network == .tailscale ? "Tailscale not connected" : "No network address"))
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(pairingAddress == nil ? palette.secondary : palette.primary)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                    if let pairingAddress {
-                        Button {
-                            onCopy(pairingAddress)
-                        } label: {
-                            Label(copiedValue == pairingAddress ? "Copied" : "Copy",
-                                  systemImage: copiedValue == pairingAddress ? "checkmark" : "doc.on.doc")
-                        }
-                        .buttonStyle(VampSyncCapsuleButtonStyle(kind: .quiet))
-                        .accessibilityLabel("Copy pairing address")
-                    } else if network == .tailscale, !tailscaleAvailable {
-                        Button("Open Tailscale") { _ = openTailscaleApplication() }
-                            .buttonStyle(VampSyncCapsuleButtonStyle(kind: .secondary))
-                    }
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.primary.opacity(colorScheme == .dark ? 0.04 : 0.035)))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(palette.border, lineWidth: 0.6))
-
-                Rectangle().fill(palette.border).frame(height: 0.6)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        VampSyncMetaLabel("This Mac’s fingerprint")
-                        Spacer()
-                        Button {
-                            onCopy(fingerprint)
-                        } label: {
-                            Label(copiedValue == fingerprint ? "Copied" : "Copy",
-                                  systemImage: copiedValue == fingerprint ? "checkmark" : "doc.on.doc")
-                        }
-                        .buttonStyle(VampSyncCapsuleButtonStyle(kind: .quiet))
-                        .accessibilityLabel("Copy host fingerprint")
-                    }
-                    VampSyncFingerprintGrid(fingerprint: fingerprint, columns: 8, large: false)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Host fingerprint")
-                        .accessibilityValue(fingerprint)
-                    Text("Every new device needs your approval.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.secondary)
-                }
-            }
-        }
-    }
-
-    /// Wi-Fi or Tailscale, offered only when Tailscale is up (or already chosen).
-    @ViewBuilder private var networkControl: some View {
-        if tailscaleAvailable || network == .tailscale {
-            HStack(spacing: 2) {
-                segment("Wi-Fi", .localWiFi)
-                segment("Tailscale", .tailscale)
-            }
-            .padding(3)
-            .background(Capsule().fill(Color.black.opacity(colorScheme == .dark ? 0.28 : 0.05)))
-            .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Pair over")
-            .accessibilityIdentifier("sync-pairing-network")
-            .help("Pair over Local Wi-Fi or Tailscale")
-        }
-    }
-
-    private func segment(_ title: String, _ value: HostPairingAddress.Network) -> some View {
-        let selected = network == value
-        return Button { network = value } label: {
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("Back")
             Text(title)
-                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? palette.primary : palette.secondary)
-                .frame(maxWidth: .infinity, minHeight: 22)
-                .background {
-                    if selected {
-                        Capsule().fill(palette.primary.opacity(colorScheme == .dark ? 0.14 : 0.10))
-                            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
-                    }
-                }
-                .contentShape(Capsule())
+                .font(VampSyncMenuFont.text(14, .semibold))
+                .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            trailing
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var privatePill: some View {
-        HStack(spacing: 5) {
-            Image(systemName: network == .tailscale ? "point.3.connected.trianglepath.dotted" : "lock.fill")
-                .font(.system(size: 9, weight: .semibold))
-                .accessibilityHidden(true)
-            Text(network == .tailscale ? "Tailscale" : "Private")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .tracking(0.8)
-                .textCase(.uppercase)
-        }
-        .foregroundStyle(palette.secondary)
-        .padding(.horizontal, 9)
-        .frame(height: 22)
-        .background(Capsule().fill(palette.primary.opacity(colorScheme == .dark ? 0.06 : 0.05)))
-        .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.6))
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-}
-
-/// Store edition only: promotes the free website edition, which adds remote
-/// control. It opens the browser; it never downloads or installs.
-private struct VampSyncWebsiteEditionCard: View {
-    private static let extras: [(title: LocalizedStringKey, icon: String)] = [
-        ("Keyboard & mouse", "keyboard"),
-        ("Window control", "macwindow"),
-        ("Remote Unlock", "lock.open"),
-    ]
-    @Environment(\.colorScheme) private var colorScheme
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-    /// Set once the person hides the card; Compare Editions… in the options menu still opens the page.
-    @AppStorage("sync.promo.websiteEditionHidden") private var hidden = false
-    @State private var confirming = false
-
-    /// The shared Vamp promo card (Control and Sync use the same one): clear
-    /// glass over a crimson bloom, a light capsule CTA, never a crimson button.
-    var body: some View {
-        if !hidden { card }
-    }
-
-    private var card: some View {
-        VampSyncCompanionSurface(raised: true) {
-            if confirming { approval } else { promo }
-        }
-        .animation(.snappy, value: confirming)
-        .background {
-            // Behind the glass, so the card reads as crimson without putting text on colour.
-            RoundedRectangle(cornerRadius: VampSyncCompanionDesign.radius, style: .continuous)
-                .fill(RadialGradient(
-                    colors: [palette.crimson.opacity(colorScheme == .dark ? 0.40 : 0.20), palette.crimson.opacity(0)],
-                    center: .topLeading,
-                    startRadius: 0,
-                    endRadius: 300
-                ))
-                .allowsHitTesting(false)
-        }
-    }
-
-    private var promo: some View {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 14) {
-                    VampMiniHostMark(size: 48)
-                        .overlay(alignment: .bottomTrailing) {
-                            Image(systemName: "cursorarrow")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 21, height: 21)
-                                .background(palette.crimson, in: Circle())
-                                .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 1.5))
-                                .offset(x: 6, y: 6)
-                                .accessibilityHidden(true)
-                        }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("WEBSITE EDITION · FREE")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .tracking(1.1)
-                            .foregroundStyle(palette.crimsonInk)
-                        Text("Control your Mac, not just view it")
-                            .font(.system(size: 15, weight: .semibold))
-                            .tracking(-0.15)
-                            .foregroundStyle(palette.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("This App Store edition is View Only. The free website edition adds full remote control after you approve Accessibility.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                    dismissButton
-                }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) { chips }
-                    // Two rows before three: the popover is narrow, the chips are not.
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 5) { ForEach(Self.extras.prefix(2), id: \.icon) { chip($0) } }
-                        HStack(spacing: 5) { ForEach(Self.extras.dropFirst(2), id: \.icon) { chip($0) } }
-                    }
-                    VStack(alignment: .leading, spacing: 5) { chips }
-                }
-
-                HStack(spacing: 14) {
-                    Link(destination: VampProductLinks.syncEditions) {
-                        Label("Get it on thevamp.app", systemImage: "arrow.up.right")
-                    }
-                    .buttonStyle(VampSyncCapsuleButtonStyle(kind: .light))
-                    .help("https://thevamp.app/sync/#editions")
-                    .accessibilityHint("Opens the Vamp Sync website in your browser")
-                    Spacer(minLength: 0)
-                    Link("Privacy", destination: VampProductLinks.privacy)
-                        .foregroundStyle(palette.secondary)
-                    Link("Support", destination: VampProductLinks.support)
-                        .foregroundStyle(palette.secondary)
-                }
-                .font(.system(size: 12))
-            }
-    }
-
-    private var dismissButton: some View {
-        Button { confirming = true } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(palette.secondary)
-                .frame(width: 26, height: 26)
-                .background(palette.primary.opacity(0.08), in: Circle())
-                .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.5))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .help("Dismiss")
-        .accessibilityLabel("Dismiss")
-        .accessibilityHint("Asks before hiding the website edition card")
-    }
-
-    /// Hiding asks first, and says where the page still is.
-    private var approval: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: "eye")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(palette.primary)
-                    .frame(width: 48, height: 48)
-                    .background(palette.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 0.5))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("WEBSITE EDITION")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .tracking(1.1)
-                        .foregroundStyle(palette.crimsonInk)
-                    Text("Hide this card?")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.primary)
-                    Text("This edition stays View Only. Compare Editions… in the options menu still opens the website edition page.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack(spacing: 10) {
-                Button("Hide Card") { withAnimation(.snappy) { hidden = true } }
-                    .buttonStyle(VampSyncCapsuleButtonStyle(kind: .light))
-                Button("Keep It") { confirming = false }
-                    .buttonStyle(VampSyncCapsuleButtonStyle(kind: .secondary))
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    private var chips: some View {
-        ForEach(Self.extras, id: \.icon) { chip($0) }
-    }
-
-    private func chip(_ extra: (title: LocalizedStringKey, icon: String)) -> some View {
-            HStack(spacing: 5) {
-                Image(systemName: extra.icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.crimsonInk)
-                    .accessibilityHidden(true)
-                Text(extra.title)
-                    .foregroundStyle(palette.primary)
-            }
-            .font(.system(size: 10.5, weight: .medium))
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(palette.crimson.opacity(colorScheme == .dark ? 0.14 : 0.08), in: Capsule())
-            .overlay(Capsule().strokeBorder(palette.crimson.opacity(0.5), lineWidth: 0.6))
+        .padding(.vertical, VampSyncMenuMetrics.headerPaddingV)
+        .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
     }
 }
 
-private struct VampSyncCompanionAccessCard: View {
-    let supportsRemoteUnlock: Bool
-    let supportsTerminalSessions: Bool
-    @Binding var terminalModeEnabled: Bool
-    let statuses: [FriendlyPermissionStatus]
-    @Binding var remoteUnlockEnabled: Bool
-    let isRefreshing: Bool
-    let onRefresh: () -> Void
-    let onOpenSettings: (PermissionKind) -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VampSyncCompanionSurface {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Mac access")
-                        .font(.system(size: 14, weight: .semibold))
-                        .tracking(-0.15)
-                        .foregroundStyle(palette.primary)
-                    Spacer()
-                    Button(action: onRefresh) {
-                        Image(systemName: isRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(palette.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)))
-                            .overlay(Circle().strokeBorder(palette.border, lineWidth: 0.6))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityLabel("Refresh permission status")
-                }
-
-                VStack(spacing: 0) {
-                    ForEach(Array(statuses.enumerated()), id: \.element.kind) { index, status in
-                        if index > 0 { VampSyncRowDivider() }
-                        VampSyncCompanionPermissionRow(
-                            kind: status.kind,
-                            title: status.title,
-                            state: status.authorizationState,
-                            onSettings: { onOpenSettings(status.kind) }
-                        )
-                        .help(status.kind == .screenRecording
-                              ? "Shares your desktop or selected app window."
-                              : "Allows touch and keyboard control from your paired device.")
-                    }
-
-                    if supportsTerminalSessions {
-                        if !statuses.isEmpty { VampSyncRowDivider() }
-                        HStack(alignment: .center, spacing: 11) {
-                            VampSyncIconTile(systemImage: "terminal")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Terminal Mode")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(palette.primary)
-                                Text("Allow remote shells, agent prompts, and browser terminal control.")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(palette.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 6)
-                            Toggle("Terminal Mode", isOn: $terminalModeEnabled)
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                        }
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 12)
-                    }
-
-                    if supportsRemoteUnlock {
-                        if !statuses.isEmpty { VampSyncRowDivider() }
-                        HStack(alignment: .center, spacing: 11) {
-                            VampSyncIconTile(systemImage: "lock.open")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Remote Unlock")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(palette.primary)
-                                Text("Let a paired device unlock this Mac with your login password. Passwords are never stored.")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(palette.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 6)
-                            Toggle("Remote Unlock", isOn: $remoteUnlockEnabled)
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.mini)
-                        }
-                        .padding(.vertical, 9)
-                        .padding(.horizontal, 12)
-                    }
-                }
-                .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(palette.primary.opacity(colorScheme == .dark ? 0.035 : 0.03)))
-                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(palette.border, lineWidth: 0.6))
-            }
-        }
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-}
-
-/// Hairline between rows inside a grouped list.
-private struct VampSyncRowDivider: View {
-    @Environment(\.colorScheme) private var colorScheme
-    var body: some View {
-        Rectangle().fill(VampSyncCompanionPalette(colorScheme: colorScheme).border).frame(height: 0.6)
+extension VampSyncMenuPageHeader where Trailing == EmptyView {
+    init(title: String, onBack: @escaping () -> Void) {
+        self.init(title: title, onBack: onBack) { EmptyView() }
     }
 }
 
-private struct VampSyncCompanionPermissionRow: View {
-    let kind: PermissionKind
-    let title: String
-    let state: PermissionAuthorizationState
-    let onSettings: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 11) {
-            VampSyncIconTile(systemImage: kind == .screenRecording ? "rectangle.dashed.badge.record" : "cursorarrow.rays")
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.primary)
-            Spacer()
-            if state == .granted {
-                VampSyncStatusPill(text: "Allowed", color: palette.live)
-            } else {
-                Button("Open Settings", action: onSettings)
-                    .buttonStyle(VampSyncCapsuleButtonStyle(kind: .secondary))
-            }
-        }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 12)
-        .frame(minHeight: 44)
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-}
-
-private struct VampSyncCompanionDevicesCard: View {
-    let trustedPeers: [TrustedPeer]
-    let revokedPeers: [TrustedPeer]
-    let isRefreshing: Bool
-    let onRevoke: (TrustedPeer) -> Void
-    let onPairAgain: (TrustedPeer) -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VampSyncCompanionSurface {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("Trusted devices")
-                        .font(.system(size: 14, weight: .semibold))
-                        .tracking(-0.15)
-                        .foregroundStyle(palette.primary)
-                    Spacer()
-                    if isRefreshing { ProgressView().controlSize(.small) }
-                    VampSyncMetaLabel("\(trustedPeers.count)")
-                        .monospacedDigit()
-                }
-                if trustedPeers.isEmpty && revokedPeers.isEmpty {
-                    Text("Your devices will appear here after pairing.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondary)
-                } else {
-                    VStack(spacing: 0) {
-                        if trustedPeers.isEmpty {
-                            Text("Your devices will appear here after pairing.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .padding(.horizontal, 12)
-                        }
-                        ForEach(Array(trustedPeers.enumerated()), id: \.element.id) { index, peer in
-                            if index > 0 { VampSyncRowDivider() }
-                            VampSyncCompanionDeviceRow(
-                                peer: peer,
-                                actionTitle: "Revoke",
-                                isDestructive: true,
-                                action: { onRevoke(peer) }
-                            )
-                        }
-                        if !revokedPeers.isEmpty {
-                            VampSyncRowDivider()
-                            HStack {
-                                VampSyncMetaLabel("Revoked")
-                                Spacer()
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.top, 9)
-                            .padding(.bottom, 2)
-                            ForEach(revokedPeers) { peer in
-                                VampSyncCompanionDeviceRow(
-                                    peer: peer,
-                                    actionTitle: "Pair again",
-                                    isDestructive: false,
-                                    action: { onPairAgain(peer) }
-                                )
-                            }
-                        }
-                    }
-                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(palette.primary.opacity(colorScheme == .dark ? 0.035 : 0.03)))
-                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(palette.border, lineWidth: 0.6))
-                }
-            }
-        }
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-}
-
-private struct VampSyncCompanionDeviceRow: View {
+/// One trusted or revoked device, in the menu row language. The action keeps
+/// its confirmation: revoking is destructive, pairing again resets the record.
+private struct VampSyncMenuDeviceRow: View {
     let peer: TrustedPeer
     let actionTitle: String
     let isDestructive: Bool
@@ -2134,184 +1464,33 @@ private struct VampSyncCompanionDeviceRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(alignment: .center, spacing: 11) {
-            VampSyncIconTile(systemImage: icon)
+        HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(peer.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.primary)
+                    .font(VampSyncMenuFont.text(14, .semibold))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
                     .lineLimit(1)
                 Text(peer.fingerprint)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(palette.tertiary)
+                    .font(VampSyncMenuFont.mono(11))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 8)
-            Button(actionTitle, role: isDestructive ? .destructive : nil, action: action)
-                .buttonStyle(VampSyncCapsuleButtonStyle(kind: isDestructive ? .end : .secondary))
+            Button(actionTitle, action: action)
+                .buttonStyle(.plain)
+                .font(VampSyncMenuFont.text(13))
+                .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(VampSyncMenuPalette(colorScheme: colorScheme).rowHover))
+            .opacity(isDestructive ? 1 : 0.75)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 12)
-        .frame(minHeight: 46)
-        .opacity(isDestructive ? 1 : 0.75)
+        .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+        .frame(minHeight: 28)
+        .accessibilityElement(children: .contain)
     }
-
-    /// The peer record has no device type; the name the device chose is the best hint.
-    private var icon: String {
-        let name = peer.displayName.lowercased()
-        if !isDestructive { return "iphone.slash" }
-        if name.contains("ipad") { return "ipad" }
-        if name.contains("mac") { return "laptopcomputer" }
-        return "iphone"
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-}
-
-private struct VampSyncCompanionFooter: View {
-    let trustedCount: Int
-    let isRuntimeActive: Bool
-    let supportsTerminalSessions: Bool
-    @Binding var terminalModeEnabled: Bool
-    @ObservedObject var updater: VampSyncUpdater
-    @Binding var appearance: VampSyncAppearance
-    let onRefresh: () -> Void
-    let onRestart: () -> Void
-    let onToggleRuntime: () -> Void
-    let onQuit: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(HostSessionTokenPolicy.legacyClientsDefaultsKey) private var allowLegacyClients = true
-
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "lock.shield")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .accessibilityHidden(true)
-                Text("Private connection · no relay")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .tracking(0.8)
-                    .textCase(.uppercase)
-            }
-            .foregroundStyle(palette.tertiary)
-            .help(buildLabel)
-            Spacer()
-            Button(isRuntimeActive ? "Stop host" : "Start host", action: onToggleRuntime)
-                .buttonStyle(VampSyncCapsuleButtonStyle(kind: .quiet))
-            Menu {
-                Button("Refresh status", action: onRefresh)
-                Button("Restart host", action: onRestart)
-                Divider()
-                if supportsTerminalSessions {
-                    Toggle("Terminal Mode", isOn: $terminalModeEnabled)
-                }
-                Toggle("Allow Older Vamp Apps (unsealed token)", isOn: $allowLegacyClients)
-                Divider()
-                Button(VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…", action: updater.checkForUpdates)
-                    .disabled(!updater.canCheckForUpdates)
-                if !VampSyncUpdater.usesStoreUpdates {
-                    Toggle("Check for updates automatically", isOn: Binding(
-                        get: { updater.automaticallyChecksForUpdates },
-                        set: updater.setAutomaticallyChecksForUpdates
-                    ))
-                }
-                Divider()
-                ForEach(VampSyncAppearance.allCases) { option in
-                    Button { appearance = option } label: {
-                        Label(option.title, systemImage: option.systemImage)
-                    }
-                }
-                Divider()
-                Link("Compare Editions…", destination: VampProductLinks.syncEditions)
-                Link("Privacy Policy…", destination: VampProductLinks.privacy)
-                Link("Support…", destination: VampProductLinks.support)
-                Divider()
-                Button("Quit \(VampProductIdentity.syncName)", action: onQuit)
-            } label: {
-                Image(systemName: "ellipsis").frame(width: 24, height: 24)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("\(VampProductIdentity.syncName) settings")
-        }
-        .padding(.horizontal, VampSyncCompanionDesign.inset)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) { Rectangle().fill(palette.border).frame(height: 0.5) }
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
-
-    private var buildLabel: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        return "v\(version) · build \(build) · \(trustedCount) trusted"
-    }
-}
-
-private struct VampSyncCompanionSurface<Content: View>: View {
-    let raised: Bool
-    let tint: Color?
-    @ViewBuilder let content: Content
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    init(
-        raised: Bool = false,
-        tint: Color? = nil,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.raised = raised
-        self.tint = tint
-        self.content = content()
-    }
-
-    private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: VampSyncCompanionDesign.radius, style: .continuous)
-    }
-
-    var body: some View {
-        content
-            .padding(16)
-            .background {
-                GeometryReader { proxy in
-                    surface
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.06), radius: 14, y: 6)
-                        .allowsHitTesting(false)
-                }
-            }
-            .overlay {
-                // Hairline rim, brighter along the top edge like the rest of the Vamp glass.
-                shape.strokeBorder(tint?.opacity(0.32) ?? palette.border, lineWidth: 0.65)
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.5), lineWidth: 0.65)
-                    .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
-                    .allowsHitTesting(false)
-            }
-    }
-
-    @ViewBuilder private var surface: some View {
-        if reduceTransparency {
-            shape.fill(Color(nsColor: raised ? .controlBackgroundColor : .windowBackgroundColor))
-        } else {
-            #if compiler(>=6.2)
-            if #available(macOS 26.0, *) {
-                Color.clear.glassEffect(.regular.tint(tint?.opacity(0.08)), in: shape)
-            } else {
-                shape.fill(.thinMaterial)
-            }
-            #else
-            shape.fill(.thinMaterial)
-            #endif
-        }
-    }
-
-    private var palette: VampSyncCompanionPalette { .init(colorScheme: colorScheme) }
 }
 
 /// First usable IPv4 address on an up interface, preferring Wi-Fi and Ethernet.
