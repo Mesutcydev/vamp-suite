@@ -837,16 +837,21 @@ private struct VampSyncCompanionPopover: View {
 
     /// The Network row opens a native menu with the two pairing networks;
     /// Tailscale is offered but disabled while it is down, as before.
+    /// The label carries an explicit full-row width: a Menu measures its label
+    /// at ideal size, where a trailing Spacer collapses and the row centers.
     private var networkRow: some View {
         Menu {
-            Picker(selection: $pairingNetwork) {
-                Text("Local Wi-Fi").tag(HostPairingAddress.Network.localWiFi)
-                Text("Tailscale")
-                    .tag(HostPairingAddress.Network.tailscale)
-                    .disabled(tailscaleInfo == nil)
-            } label: {}
-            .pickerStyle(.inline)
-            .labelsHidden()
+            Button { pairingNetwork = .localWiFi } label: {
+                Label { Text("Local Wi-Fi") } icon: {
+                    menuCheckmark(selected: pairingNetwork == .localWiFi)
+                }
+            }
+            Button { pairingNetwork = .tailscale } label: {
+                Label { Text("Tailscale") } icon: {
+                    menuCheckmark(selected: pairingNetwork == .tailscale)
+                }
+            }
+            .disabled(tailscaleInfo == nil)
         } label: {
             HStack {
                 Text("Network")
@@ -860,15 +865,23 @@ private struct VampSyncCompanionPopover: View {
             .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
             .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
             .frame(minHeight: 28)
+            .frame(width: VampSyncMenuMetrics.rowWidth, alignment: .leading)
             .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Network")
         .accessibilityValue(networkValue)
         .accessibilityHint("Pair over Local Wi-Fi or Tailscale")
         .accessibilityIdentifier("sync-pairing-network")
+    }
+
+    /// Menu-item checkmark that keeps its column when unselected.
+    private func menuCheckmark(selected: Bool) -> some View {
+        Image(systemName: "checkmark")
+            .font(.system(size: 11, weight: .semibold))
+            .opacity(selected ? 1 : 0)
+            .accessibilityHidden(true)
     }
 
     private var networkValue: String {

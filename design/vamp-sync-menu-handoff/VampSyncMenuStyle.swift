@@ -39,6 +39,8 @@ enum VampSyncMenuMetrics {
     static let rowRadius: CGFloat = 6
     static let qrCode: CGFloat = 92
     static let qrPadding: CGFloat = 6
+    /// Full row width inside the panel padding (320 − 2 × 8).
+    static let rowWidth: CGFloat = width - panelPadding * 2
 }
 
 enum VampSyncMenuFont {
@@ -115,6 +117,11 @@ struct VampSyncMenuStatus: View {
 }
 
 // MARK: - Rows
+//
+// Device fix (2026-12-11): a Menu measures its label at ideal size, where a
+// trailing Spacer collapses to its minimum and macOS centers the label. Menu
+// labels that should read as full-width rows carry an explicit row width
+// (`rowWidth`, the panel width minus the panel padding).
 
 struct VampSyncMenuHeader: View {
     let title: String
@@ -203,6 +210,7 @@ struct VampSyncMenuSettingsRow<MenuContent: View>: View {
             }
             .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
             .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+            .frame(width: VampSyncMenuMetrics.rowWidth, alignment: .leading)
             .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)

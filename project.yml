@@ -58,7 +58,7 @@ targetTemplates:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_MINI_HOST"
         MARKETING_VERSION: "4.0.0"
-        CURRENT_PROJECT_VERSION: 97
+        CURRENT_PROJECT_VERSION: 98
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.host
         PRODUCT_NAME: Vamp Sync
         GENERATE_INFOPLIST_FILE: NO
