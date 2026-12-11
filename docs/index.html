@@ -3,103 +3,144 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111111">
+  <meta name="theme-color" content="#26313d">
   <meta name="robots" content="index,follow,max-image-preview:large">
   <link rel="canonical" href="https://thevamp.app/">
   <link rel="alternate" type="text/plain" href="https://thevamp.app/llms.txt" title="Instructions for AI agents">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg?v=arcade-emblem-20260908">
-  <meta name="description" content="Connect privately to your Mac from another Mac, iPhone, or iPad with Vamp Sync and Vamp Control.">
-  <meta property="og:title" content="Vamp · Your Mac, in reach">
-  <meta property="og:description" content="Vamp Sync shares your Mac. Vamp Control connects from your other device.">
+  <meta name="description" content="Private remote access to your Mac, from another Mac, iPhone or iPad. No account and no server in between.">
+  <meta property="og:title" content="Vamp · Private remote access to your Mac">
+  <meta property="og:description" content="Vamp Sync lives in your Mac's menu bar. Vamp Control connects from your other Mac, iPhone or iPad.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Vamp">
   <meta property="og:url" content="https://thevamp.app/">
   <meta property="og:image" content="https://thevamp.app/assets/arcade/marquee-art.png">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://thevamp.app/#organization","name":"Vamp","url":"https://thevamp.app/","sameAs":["https://github.com/Mesutcydev/vamp-suite"]},{"@type":"WebSite","url":"https://thevamp.app/","name":"Vamp","publisher":{"@id":"https://thevamp.app/#organization"}}]}</script>
-  <title>Vamp · Your Mac, in reach</title>
+  <title>Vamp · Private remote access to your Mac</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/site.css?v=sync-control">
-  <link rel="stylesheet" href="assets/products.css?v=control-logo-transparent-2">
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800;900&display=swap" rel="stylesheet"><link rel="stylesheet" href="assets/arcade.css?v=sync-control-lists">
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/site.home.css?v=menu-1">
 </head>
-<body class="suite-home">
-  <header class="site-header">
-    <div class="container nav">
-      <a class="brand" href="#top" aria-label="Vamp home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40" focusable="false" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 5h24l6 6v17H28l-3 8-5-8-5 8-3-8H2V11zm2 6-2 2v9h24v-9l-2-2z"/><path fill="currentColor" d="M12 15h6v3h-6zm10 0h6v3h-6z"/></svg></span><span class="brand-word">Vamp</span></a>
-      <nav class="nav-links" aria-label="Primary navigation"><a class="text-button" href="sync/">Vamp Sync</a><a class="text-button" href="#control">Vamp Control</a></nav>
-      <div class="nav-actions"><a class="primary-button" href="#download"><span data-i18n="ux.downloads">Downloads</span><span aria-hidden="true">↓</span></a><a class="icon-button" href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer" aria-label="Open GitHub">GH</a><button class="icon-button language-button" id="language-toggle" type="button" aria-label="Türkçe'ye geç"><span id="language-code">TR</span></button><button class="icon-button" id="theme-toggle" type="button" aria-label="Switch color theme"><span id="theme-icon">☾</span></button><button class="menu-button" id="menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-menu" aria-label="Open navigation menu">☰</button></div>
+<body class="home">
+  <header class="menubar">
+    <a class="menubar-brand" href="#top" aria-label="Vamp home"><svg width="20" height="17" viewBox="0 0 28 24" aria-hidden="true"><path d="M2 4a4 4 0 0 1 4-4h16a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-6l-2 4-2-4H6a4 4 0 0 1-4-4z" fill="currentColor"/><rect x="7" y="7" width="5" height="4" fill="#ecebe7"/><rect x="16" y="7" width="5" height="4" fill="#ecebe7"/></svg>Vamp</a>
+    <nav class="menubar-links" aria-label="Primary navigation">
+      <a href="sync/">Sync</a>
+      <a href="#control">Control</a>
+      <a href="#download" data-i18n="ux.downloads">Downloads</a>
+      <a href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer">Source</a>
+    </nav>
+    <div class="menubar-status">
+      <button class="menubar-lang" id="language-toggle" type="button" aria-label="Türkçe'ye geç"><span id="language-code">TR</span></button>
+      <a class="menubar-icon" href="#sync-menu" aria-label="Vamp Sync menu"><svg width="18" height="15" viewBox="0 0 28 24" aria-hidden="true"><path d="M2 4a4 4 0 0 1 4-4h16a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-6l-2 4-2-4H6a4 4 0 0 1-4-4z" fill="#ecebe7"/><rect x="7" y="7" width="5" height="4" fill="#1b1b1b"/><rect x="16" y="7" width="5" height="4" fill="#1b1b1b"/></svg></a>
+      <span class="menubar-clock" id="menubar-clock" aria-hidden="true">Fri 14:02</span>
     </div>
-    <nav class="container mobile-menu" id="mobile-menu" data-open="false" hidden aria-label="Mobile navigation"><a class="text-button" href="sync/">Vamp Sync</a><a class="text-button" href="#control">Vamp Control</a><a class="text-button" href="#download" data-i18n="ux.downloads">Downloads</a></nav>
   </header>
 
   <main id="top">
-    <section class="container product-hero arcade-marquee ArcadeFrame ScanlineOverlay" aria-labelledby="hero-title">
-      <img class="marquee-art" src="assets/arcade/marquee-art.png" alt="" fetchpriority="high" width="1536" height="1024">
-      <div class="hero-grid-motion" aria-hidden="true"></div><div class="hero-frame-sweep" aria-hidden="true"></div>
-      <button class="hero-motion-toggle" type="button" aria-pressed="false" aria-label="Pause hero animation">Pause motion</button>
-      <h1 id="hero-title" aria-label="Vamp" data-text="VAMP">VAMP</h1>
-      <p class="marquee-tagline" data-i18n="arcade.tagline">Your Mac, within reach.</p>
-      <p class="marquee-description" data-i18n="ux.hero">Install Vamp Sync on the Mac you want to reach. Connect with Vamp Control from another Mac, iPhone, or iPad.</p>
-      <div class="hero-actions"><a class="primary-button ArcadeButton" href="#download"><span data-i18n="ux.downloads">Downloads</span><span aria-hidden="true">↓</span></a></div>
+    <section class="desktop" aria-labelledby="hero-title">
+      <div class="sync-menu" id="sync-menu" aria-label="Vamp Sync menu, example">
+        <div class="sync-menu-head"><span>Vamp Sync</span><span class="sync-ready"><span class="sync-dot" aria-hidden="true"></span><span data-i18n="home.ready">Ready</span></span></div>
+        <hr>
+        <div class="sync-menu-pair"><span data-i18n="home.network">Network</span><span class="muted" data-i18n="home.localWifi">Local Wi-Fi</span></div>
+        <div class="sync-menu-pair"><span data-i18n="home.paired">Paired devices</span><span class="muted">2</span></div>
+        <hr>
+        <div class="sync-menu-qr">
+          <svg width="96" height="96" viewBox="0 0 21 21" role="img" aria-label="Example pairing code"><path d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2z" fill="#1b1b1b" fill-rule="evenodd"/><path d="M8 0h1v2H8zM10 1h2v1h-2zM9 3h2v2H9zM12 4h1v3h-1zM8 6h2v1H8zM0 8h2v1H0zM3 8h3v1H3zM8 8h4v1H8zM14 8h1v2h-1zM17 8h4v1h-4zM1 10h2v2H1zM5 10h3v1H5zM10 10h1v3h-1zM12 11h3v1h-3zM16 10h2v2h-2zM19 11h2v1h-2zM0 13h4v1H0zM6 12h2v2H6zM13 13h2v2h-2zM17 13h1v3h-1zM8 15h2v1H8zM11 15h1v2h-1zM19 14h2v2h-2zM8 17h1v4H8zM10 18h3v1h-3zM14 17h2v2h-2zM18 18h3v1h-3zM11 20h4v1h-4zM16 20h2v1h-2zM20 20h1v1h-1z" fill="#1b1b1b"/></svg>
+          <div><strong data-i18n="home.pairTitle">Pair a device</strong><span class="muted" data-i18n="home.pairCopy">Scan with Vamp Control, then check this fingerprint.</span><code>7F2A C19E 04BD</code></div>
+        </div>
+        <hr>
+        <a class="sync-row" data-release-link="vamp-mini-host-dmg" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-96/VampSync-macOS-4.0.0-build-96-notarized.dmg"><strong data-i18n="home.rowSync">Download Vamp Sync for Mac</strong><span class="sync-key">.dmg · <span data-release-version="vamp-mini-host-dmg">4.0.0 · build 96</span></span></a>
+        <a class="sync-row" href="#control"><span data-i18n="home.rowControl">Get Vamp Control</span><span class="sync-key">Mac · iPhone · iPad</span></a>
+        <a class="sync-row" href="#setup" data-i18n="home.rowPairing">How pairing works…</a>
+      </div>
+
+      <div class="desktop-copy">
+        <p class="desktop-caption" data-i18n="home.caption">This is the whole app. It's open in the corner of your screen.</p>
+        <h1 id="hero-title" data-i18n="home.title">Private remote access to your Mac, from another Mac, iPhone or iPad.</h1>
+        <p class="desktop-lead" data-i18n="home.lead">No account. No server in between. A device gets in only after you compare its fingerprint and approve it on your Mac.</p>
+      </div>
     </section>
 
-    <section class="container product-section list-section" id="download" aria-labelledby="download-title">
-      <h2 class="section-title" id="download-title" data-i18n="ux.downloads">Downloads</h2>
-      <ul class="product-list" role="list">
-        <li class="product-list-row" id="download-mini-host-dmg">
-          <div class="product-list-copy">
+    <section class="section" id="download" aria-labelledby="download-title">
+      <h2 id="download-title" data-i18n="ux.downloads">Downloads</h2>
+      <ul class="downloads" role="list">
+        <li class="download-row" id="download-mini-host-dmg">
+          <div class="download-copy">
             <h3>Vamp Sync</h3>
             <p data-i18n="ux.step0Copy">Install on the Mac you want to reach. Sync runs in the menu bar.</p>
-            <a class="text-button product-detail-link" href="sync/" data-i18n="ux.step2Cta">Sync setup and editions ↗</a>
+            <a class="text-link" href="sync/" data-i18n="ux.step2Cta">Sync setup and editions ↗</a>
           </div>
-          <div class="client-downloads">
-            <div class="client-download">
+          <div class="download-items">
+            <div class="download-item">
               <div>
                 <strong>Mac</strong>
-                <span class="platform-requirement">Intel and Apple Silicon · macOS 13+</span>
+                <span class="muted">Intel and Apple Silicon · macOS 13+</span>
                 <div class="release-meta"><span data-release-version="vamp-mini-host-dmg">4.0.0 · build 96</span><a class="checksum-link" data-release-sha256="vamp-mini-host-dmg" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-96/VampSync-macOS-4.0.0-build-96-notarized.dmg.sha256">SHA-256</a></div>
               </div>
-              <a class="primary-button" data-release-link="vamp-mini-host-dmg" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-96/VampSync-macOS-4.0.0-build-96-notarized.dmg"><span data-i18n="ux.mini-host-dmgButton">Download for Mac ↓</span></a>
+              <a class="button button-primary" data-release-link="vamp-mini-host-dmg" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.0-build-96/VampSync-macOS-4.0.0-build-96-notarized.dmg"><span data-i18n="ux.mini-host-dmgButton">Download for Mac ↓</span></a>
             </div>
           </div>
         </li>
 
-        <li class="product-list-row" id="control">
-          <div class="product-list-copy" id="families">
+        <li class="download-row" id="control">
+          <div class="download-copy">
             <h3>Vamp Control</h3>
             <p data-i18n="ux.control">Install on the Mac, iPhone, or iPad you’ll use to connect.</p>
           </div>
-          <div class="client-downloads">
-            <div class="client-download" id="download-control-macos"><div><strong>Mac</strong><span class="platform-requirement">Apple Silicon · macOS 13+</span><div class="release-meta"><span data-release-version="vamp-control-macos">2.0.0 · build 79</span><a class="checksum-link" data-release-sha256="vamp-control-macos" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-79/VampControl-macOS-2.0.0-build-79-notarized.dmg.sha256">SHA-256</a></div></div><a class="secondary-button" data-release-link="vamp-control-macos" aria-label="Download Vamp Control for Mac" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-79/VampControl-macOS-2.0.0-build-79-notarized.dmg"><span data-i18n="ux.downloadAction">Download ↓</span></a></div>
-            <div class="client-download" id="download-control-ios">
+          <div class="download-items">
+            <div class="download-item" id="download-control-macos">
+              <div>
+                <strong>Mac</strong>
+                <span class="muted">Apple Silicon · macOS 13+</span>
+                <div class="release-meta"><span data-release-version="vamp-control-macos">2.0.0 · build 79</span><a class="checksum-link" data-release-sha256="vamp-control-macos" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-79/VampControl-macOS-2.0.0-build-79-notarized.dmg.sha256">SHA-256</a></div>
+              </div>
+              <a class="button" data-release-link="vamp-control-macos" aria-label="Download Vamp Control for Mac" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.0.0-build-79/VampControl-macOS-2.0.0-build-79-notarized.dmg"><span data-i18n="ux.downloadAction">Download ↓</span></a>
+            </div>
+            <div class="download-item" id="download-control-ios">
               <div>
                 <strong>iPhone · iPad</strong>
-                <span class="platform-requirement download-unavailable" data-i18n="ux.iosUnavailable">Download currently unavailable</span>
-                <span class="platform-requirement download-available" data-i18n="ux.unsignedIPA">Unsigned IPA · re-sign to install</span>
+                <span class="muted download-unavailable" data-i18n="ux.iosUnavailable">Download currently unavailable</span>
+                <span class="muted download-available" data-i18n="ux.unsignedIPA">Unsigned IPA · re-sign to install</span>
                 <div class="release-meta download-available"><span data-release-version="vamp-control-ios">4.0.3 · build 69</span><a class="checksum-link" data-release-sha256="vamp-control-ios" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.3-build-69/VampControl-iOS-4.0.3-build-69-altstore-unsigned.ipa.sha256">SHA-256</a></div>
               </div>
-              <a class="secondary-button" data-release-link="vamp-control-ios" aria-label="Download Vamp Control for iPhone or iPad" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.3-build-69/VampControl-iOS-4.0.3-build-69-altstore-unsigned.ipa"><span data-i18n="ux.downloadAction">Download ↓</span></a>
+              <a class="button" data-release-link="vamp-control-ios" aria-label="Download Vamp Control for iPhone or iPad" href="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.3-build-69/VampControl-iOS-4.0.3-build-69-altstore-unsigned.ipa"><span data-i18n="ux.downloadAction">Download ↓</span></a>
             </div>
           </div>
         </li>
       </ul>
     </section>
 
-    <section class="container product-section pair-section list-section" id="setup" aria-labelledby="setup-title">
-      <h2 class="section-title" id="setup-title" data-i18n="ux.setup">Pair your devices</h2>
+    <section class="section" id="setup" aria-labelledby="setup-title">
+      <h2 id="setup-title" data-i18n="ux.setup">Pair your devices</h2>
       <p class="section-lead" data-i18n="ux.step2Copy">Choose Local Wi-Fi or Tailscale in Vamp Sync. Open Vamp Control and use Sync’s pairing QR code or link. Compare the complete device fingerprint on both devices before approving on your Mac.</p>
-      <details class="list-disclosure">
+      <details class="disclosure">
         <summary data-i18n="ux.installNotes">Installation help</summary>
         <p data-i18n="ux.install">The direct Mac downloads may need “Open Anyway” in System Settings. Control for iPhone and iPad requires re-signing before installation.</p>
-        <div class="card-actions"><a class="text-button" href="https://github.com/Mesutcydev/vamp-suite/blob/main/docs/INSTALL.md"><span data-i18n="ux.installGuide">Mac install guide ↗</span></a><a class="text-button" href="https://github.com/Mesutcydev/vamp-suite/blob/main/docs/IOS_SIDELOAD.md"><span data-i18n="ux.iosGuide">iOS install guide ↗</span></a></div>
+        <p class="disclosure-links"><a class="text-link" href="https://github.com/Mesutcydev/vamp-suite/blob/main/docs/INSTALL.md"><span data-i18n="ux.installGuide">Mac install guide ↗</span></a><a class="text-link" href="https://github.com/Mesutcydev/vamp-suite/blob/main/docs/IOS_SIDELOAD.md"><span data-i18n="ux.iosGuide">iOS install guide ↗</span></a></p>
       </details>
     </section>
   </main>
 
-  <footer class="container site-footer"><div class="footer-top"><div class="footer-brand"><a class="brand" href="#top" aria-label="Vamp home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40" focusable="false" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 5h24l6 6v17H28l-3 8-5-8-5 8-3-8H2V11zm2 6-2 2v9h24v-9l-2-2z"/><path fill="currentColor" d="M12 15h6v3h-6zm10 0h6v3h-6z"/></svg></span><span class="brand-word">Vamp</span></a><p data-i18n="footer.familyCopy">Private remote access to your Mac.</p></div><div class="footer-links"><a href="sync/">Sync</a><a href="#control">Control</a><a href="about/">About</a><a href="contact/">Contact</a><a href="privacy/">Privacy</a><a href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer">GitHub ↗</a></div></div><div class="footer-bottom"><span>© <span id="year"></span> Vamp · Apache 2.0</span><span data-i18n="footer.meta">local-first · peer-approved · no hosted relay</span></div></footer>
-  <script src="assets/site.js?v=sync-control-2" defer></script>
+  <footer class="footer">
+    <div class="footer-links"><a href="sync/">Sync</a><a href="#control">Control</a><a href="about/">About</a><a href="contact/">Contact</a><a href="privacy/">Privacy</a><a href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer">GitHub ↗</a></div>
+    <div class="footer-meta"><span>© <span id="year"></span> Vamp · Apache 2.0</span><span data-i18n="footer.meta">local-first · peer-approved · no hosted relay</span></div>
+  </footer>
+  <script>
+    (() => {
+      const clock = document.getElementById('menubar-clock');
+      if (!clock) return;
+      const tick = () => {
+        const now = new Date();
+        const lang = document.documentElement.lang === 'tr' ? 'tr-TR' : 'en-GB';
+        clock.textContent = now.toLocaleDateString(lang, {weekday: 'short'}) + ' ' + now.toLocaleTimeString(lang, {hour: '2-digit', minute: '2-digit'});
+      };
+      tick();
+      setInterval(tick, 15000);
+    })();
+  </script>
+  <script src="assets/site.js?v=home-menu-1" defer></script>
 </body>
 </html>
