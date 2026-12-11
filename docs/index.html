@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/site.home.css?v=menu-3">
+  <link rel="stylesheet" href="assets/site.home.css?v=menu-4">
 </head>
 <body class="home">
   <header class="menubar">
@@ -222,8 +222,15 @@
         menu.style.setProperty('--row-x', Math.round(row.offsetLeft + row.offsetWidth * 0.5) + 'px');
         menu.style.setProperty('--row-y', Math.round(row.offsetTop + row.offsetHeight * 0.35) + 'px');
       };
+      const mirror = document.querySelector('.mirror');
+      const fit = () => {
+        if (!mirror) return;
+        const room = mirror.parentElement.clientWidth - 40;
+        mirror.style.setProperty('--mirror-scale', Math.min(1, room / 620).toFixed(3));
+      };
       place();
-      addEventListener('resize', place);
+      fit();
+      addEventListener('resize', () => { place(); fit(); });
       document.fonts && document.fonts.ready.then(place);
     })();
   </script>
