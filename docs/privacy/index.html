@@ -3,38 +3,145 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111111">
-  <meta name="description" content="Privacy information for the Vamp website and open-source applications.">
+  <meta name="theme-color" content="#26313d">
+  <meta name="description" content="Vamp has no accounts, no analytics, no ads and no server in between. Here is exactly what does and doesn't leave your devices.">
   <link rel="canonical" href="https://thevamp.app/privacy/">
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg?v=arcade-emblem-20260908">
   <title>Privacy · Vamp</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="../assets/site.css?v=suite-3">
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800;900&display=swap" rel="stylesheet"><link rel="stylesheet" href="../assets/arcade.css?v=sync-control-2">
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/site.home.css?v=menu-1">
+  <link rel="stylesheet" href="../assets/site.privacy.css?v=privacy-1">
 </head>
-<body>
-  <header class="site-header"><div class="container nav"><a class="brand" href="../" aria-label="Vamp home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40" focusable="false" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 5h24l6 6v17H28l-3 8-5-8-5 8-3-8H2V11zm2 6-2 2v9h24v-9l-2-2z"/><path fill="currentColor" d="M12 15h6v3h-6zm10 0h6v3h-6z"/></svg></span><span class="brand-word">Vamp</span></a><div class="nav-actions"><a class="icon-button" href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer" aria-label="Open GitHub">GH</a><button class="icon-button" id="theme-toggle" type="button" aria-label="Switch color theme"><span id="theme-icon">☾</span></button></div></div></header>
-  <main class="container trust-main">
-    <article class="surface-card trust-card">
-      <div class="trust-meta">Privacy</div>
-      <h1>Private by architecture.</h1>
-      <p>The Vamp product website is a static, open-source project site. It does not provide user accounts, advertising profiles, a hosted remote-access relay, or a project-operated analytics dashboard. The site may be delivered by its hosting and network providers, which can process ordinary request information such as IP address, user agent, requested path, and time for security, reliability, and delivery. Visiting links to GitHub, Google Fonts, Tailscale, or other third-party resources makes a separate request governed by that provider’s privacy terms. This page stores a theme preference and a language preference in the browser’s localStorage (`vamp-theme`, `vamp-lang`). Effective date: 23 October 2026.</p>
-      <h2>Vamp applications</h2>
-      <p>Vamp applications are designed for direct connections over a trusted local network or a private Tailscale network. Pairing identities, trusted-peer records, session metadata, and terminal workspace state remain on the user’s machines. The project does not operate a central account database or relay that receives remote screen, input, clipboard, file, audio, or terminal content. Raw terminal bytes are not persisted to disk by the host’s session journal; only bounded in-memory reattachment data and semantic session events are used to support reconnects.</p>
-      <h2>Permissions and user control</h2>
-      <p>Vamp Sync uses Screen Recording only after the user grants permission in macOS System Settings. The Mac App Store edition is sandboxed and View Only: it does not request Accessibility permission, inject remote input, remotely unlock the Mac, launch or close other apps, resize windows, or run terminal commands. The separate website edition offers keyboard and pointer control, window resizing, and optional Remote Unlock after explicit Accessibility approval. New peers require visible approval after comparing their complete fingerprints, and trusted peers can be revoked later. Users choose which private network carries the connection, which devices are approved, and when sharing stops.</p>
-      <h2>Reports and changes</h2>
-      <p>Support messages and security reports contain the information the sender chooses to provide and are processed only to investigate and respond. Do not include credentials, pairing secrets, private keys, or unrelated personal information. Material privacy changes will be published in the public repository and reflected on this page. Questions about this notice can be sent through the project’s contact routes.</p>
-      <h2>Retention and deletion</h2>
-      <p>Vamp Control and Vamp Sync retain local preferences, saved hosts, pairing identities, and trusted-peer records across launches so that you can reconnect. Forgetting or revoking a peer prevents further trusted connections; a revoked record may remain in local app storage. Revoking trust does not erase the device’s own identity. The connection history displayed inside Control is bounded in memory and disappears when that app process ends. Separate macOS diagnostic and unified-log records may remain under the operating system’s own retention and diagnostic-sharing settings; a saved export is not removed by quitting the app. A diagnostic export, received file, or screenshot that you save remains wherever you chose to save it until you delete it. Compatible hosts may retain bounded semantic session metadata and journals for reconnects; raw terminal output is not written to those journals.</p>
-      <p>To stop sharing, disconnect and stop the host. To withdraw a device’s access, revoke or forget it on each relevant Mac. To remove local configuration, quit the app and remove its own data from your Mac’s Application Support directory or sandbox container using Finder. This also removes saved host and session records in that location. Identity data or compatibility credentials stored in Keychain may survive app removal and must be removed separately in Keychain Access if you want to reset them. Removing an identity requires pairing again. Do not remove other applications’ files or Keychain items. Contact the project if you need help identifying Vamp’s data. Files or records on another device, in a backup, or exported by you must be deleted at that location separately.</p>
-      <p>Voluntarily submitted support and security reports have no automatic expiry. Reports remain until you remove them where the service permits or a deletion request is processed, except for information that must be retained to meet a legal obligation or document a security fix. GitHub issues and comments may be public and remain visible after an issue is closed; use GitHub’s editing and deletion controls or ask the repository maintainer to remove identifying content. For private correspondence, request deletion through the same contact route you used to send it. The project does not receive your local screen, input, clipboard, file, audio, or terminal content unless you deliberately include it in a report, and cannot delete copies held independently by other people or service providers.</p>
-      <div class="trust-actions"><a class="primary-button" href="../contact/">Contact the project</a><a class="secondary-button" href="https://github.com/Mesutcydev/vamp-suite/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security policy ↗</a></div>
-    </article>
+<body class="privacy">
+  <header class="menubar">
+    <a class="menubar-brand" href="../" aria-label="Vamp home"><svg width="20" height="17" viewBox="0 0 28 24" aria-hidden="true"><path d="M2 4a4 4 0 0 1 4-4h16a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-6l-2 4-2-4H6a4 4 0 0 1-4-4z" fill="currentColor"/><rect x="7" y="7" width="5" height="4" fill="#ecebe7"/><rect x="16" y="7" width="5" height="4" fill="#ecebe7"/></svg>Vamp</a>
+    <nav class="menubar-links" aria-label="Primary navigation">
+      <a href="../sync/">Sync</a>
+      <a href="../#control">Control</a>
+      <a href="../#download">Downloads</a>
+      <a href="./" aria-current="page">Privacy</a>
+      <a href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer">Source</a>
+    </nav>
+    <div class="menubar-status">
+      <span class="menubar-clock" id="menubar-clock" aria-hidden="true">Fri 14:02</span>
+    </div>
+  </header>
+
+  <main class="pv" id="top">
+    <section class="pv-hero" aria-labelledby="pv-title">
+      <div class="pv-hero-copy">
+        <p class="pv-eyebrow">PRIVACY</p>
+        <h1 id="pv-title">Vamp doesn’t watch you.</h1>
+        <p class="pv-lead">No accounts. No analytics. No ads. No server in the middle. Your screen goes from your Mac to your own device, and nowhere else.</p>
+        <p class="pv-note">Open source · you can check every line on <a href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer">GitHub</a></p>
+      </div>
+      <figure class="pv-panel" aria-label="Where Vamp connects: only to your own devices. No Vamp servers, no analytics, no accounts.">
+        <div class="pv-panel-head"><span>Where Vamp connects</span><span class="pv-live"><span class="pv-dot" aria-hidden="true"></span>live session</span></div>
+        <div class="pv-rule"></div>
+        <div class="pv-row d1"><span>Your iPhone</span><span class="pv-key">direct · Local Wi‑Fi</span></div>
+        <div class="pv-row d2"><span>Your MacBook</span><span class="pv-key">direct · your Tailscale</span></div>
+        <div class="pv-rule"></div>
+        <div class="pv-row off d3"><span class="pv-struck">Vamp relay server</span><span class="pv-key">doesn’t exist</span></div>
+        <div class="pv-row off d4"><span class="pv-struck">Analytics and trackers</span><span class="pv-key">none</span></div>
+        <div class="pv-row off d5"><span class="pv-struck">Account sign‑in</span><span class="pv-key">there are no accounts</span></div>
+        <div class="pv-rule"></div>
+        <figcaption class="pv-panel-foot"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>The website edition of Vamp Sync checks once a day for a new version. That check sends no profile or usage data.</figcaption>
+      </figure>
+    </section>
+
+    <section class="pv-section" aria-labelledby="pv-zero">
+      <h2 id="pv-zero">What Vamp collects about you</h2>
+      <p class="pv-sub">Short answer: nothing. Here it is line by line.</p>
+      <ul class="pv-zero">
+        <li><span class="n" aria-hidden="true">0</span><strong>Accounts</strong><span>No sign‑up, no email, no password. Devices trust each other directly.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Analytics and trackers</strong><span>No analytics script on this site, and no usage reporting in the apps.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Ads</strong><span>No ad networks and no advertising profiles.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Cookies</strong><span>The site only remembers your theme and language, in your own browser.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Relay servers</strong><span>Your screen, keys, clipboard and files never pass through us.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Recordings kept</strong><span>Sessions stream live. Raw terminal output isn’t written to disk.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Data sold or shared</strong><span>We don’t have your data, so there’s nothing to sell.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Central database</strong><span>Pairings and trusted devices live on your Macs, not with us.</span></li>
+      </ul>
+    </section>
+
+    <section class="pv-section pv-path" aria-labelledby="pv-path">
+      <div>
+        <h2 id="pv-path">The whole journey, from Mac to device</h2>
+        <p>Vamp connects your devices over your own Wi‑Fi or your own private Tailscale network. There’s no stop in between where anyone, including us, could look.</p>
+      </div>
+      <svg viewBox="0 0 520 200" role="img" aria-label="Your Mac connects straight to your iPhone. The cloud in between is crossed out.">
+        <g fill="none" stroke="#9fb0c0" stroke-width="1.5">
+          <rect x="10" y="62" width="128" height="84" rx="8"/><path d="M0 152 H148 V156 Q148 160 142 160 H6 Q0 160 0 156 Z" fill="#3a4552"/>
+          <rect x="410" y="44" width="62" height="126" rx="12"/><rect x="430" y="52" width="22" height="6" rx="3" fill="#9fb0c0" stroke="none"/>
+        </g>
+        <text x="74" y="186" text-anchor="middle" fill="#b9c2cc" font-family="JetBrains Mono, monospace" font-size="12">your Mac</text>
+        <text x="441" y="192" text-anchor="middle" fill="#b9c2cc" font-family="JetBrains Mono, monospace" font-size="12">your iPhone</text>
+        <path d="M150 104 H404" stroke="#2bd96b" stroke-width="2" stroke-dasharray="6 6"/>
+        <circle r="4" fill="#2bd96b"><animateMotion dur="1.8s" repeatCount="indefinite" path="M150 104 H404"/></circle>
+        <g opacity=".7"><path d="M246 46 a18 18 0 0 1 34 -8 a14 14 0 0 1 26 8 a12 12 0 0 1 -2 24 h-54 a12 12 0 0 1 -4 -24 z" fill="none" stroke="#8d99a6" stroke-width="1.5"/><path d="M240 22 L318 80" stroke="#e5675a" stroke-width="2" stroke-linecap="round"/></g>
+        <text x="277" y="140" text-anchor="middle" fill="#8d99a6" font-family="JetBrains Mono, monospace" font-size="12">no server in between</text>
+      </svg>
+    </section>
+
+    <section class="pv-section" aria-labelledby="pv-honest">
+      <h2 id="pv-honest">The few things that do leave your devices</h2>
+      <p class="pv-sub">To be completely clear, here’s everything else.</p>
+      <dl class="pv-list">
+        <div><dt>Visiting this website</dt><dd>The hosting provider sees ordinary request details, such as IP address and browser, to deliver the page and keep it secure. Fonts load from Google Fonts.</dd></div>
+        <div><dt>Update checks</dt><dd>The website edition of Vamp Sync looks for a new version once a day. The Mac App Store edition updates through the App Store.</dd></div>
+        <div><dt>Messages you send us</dt><dd>Support and security reports hold only what you choose to write, and we use them only to answer you.</dd></div>
+        <div><dt>Your own private network</dt><dd>If you choose Tailscale, your connection runs over your own Tailscale network under Tailscale’s terms.</dd></div>
+      </dl>
+    </section>
+
+    <section class="pv-section" aria-labelledby="pv-control">
+      <h2 id="pv-control" style="margin-bottom: 28px">You stay in control</h2>
+      <ol class="pv-cards">
+        <li><span class="n" aria-hidden="true">01</span><strong>You approve every device</strong><span>A new device gets in only after you compare its fingerprint and approve it on your Mac.</span></li>
+        <li><span class="n" aria-hidden="true">02</span><strong>Permissions are yours to give</strong><span>Screen Recording works only after you allow it in System Settings. The App Store edition is view only.</span></li>
+        <li><span class="n" aria-hidden="true">03</span><strong>Revoke any time</strong><span>Remove a trusted device on your Mac and it can’t connect again.</span></li>
+        <li><span class="n" aria-hidden="true">04</span><strong>Delete it all yourself</strong><span>Everything Vamp keeps is on your Macs, in the app’s own folder and Keychain.</span></li>
+      </ol>
+    </section>
+
+    <section class="pv-section pv-full" id="full" aria-labelledby="pv-full">
+      <h2 id="pv-full">Full privacy notice</h2>
+      <article>
+        <h3>The website</h3>
+        <p>The Vamp product website is a static, open-source project site. It does not provide user accounts, advertising profiles, a hosted remote-access relay, or a project-operated analytics dashboard. The site may be delivered by its hosting and network providers, which can process ordinary request information such as IP address, user agent, requested path, and time for security, reliability, and delivery. Visiting links to GitHub, Google Fonts, Tailscale, or other third-party resources makes a separate request governed by that provider’s privacy terms. This page stores a theme preference and a language preference in the browser’s localStorage (`vamp-theme`, `vamp-lang`). Effective date: 23 October 2026.</p>
+        <h3>Vamp applications</h3>
+        <p>Vamp applications are designed for direct connections over a trusted local network or a private Tailscale network. Pairing identities, trusted-peer records, session metadata, and terminal workspace state remain on the user’s machines. The project does not operate a central account database or relay that receives remote screen, input, clipboard, file, audio, or terminal content. Raw terminal bytes are not persisted to disk by the host’s session journal; only bounded in-memory reattachment data and semantic session events are used to support reconnects.</p>
+        <h3>Permissions and user control</h3>
+        <p>Vamp Sync uses Screen Recording only after the user grants permission in macOS System Settings. The Mac App Store edition is sandboxed and View Only: it does not request Accessibility permission, inject remote input, remotely unlock the Mac, launch or close other apps, resize windows, or run terminal commands. The separate website edition offers keyboard and pointer control, window resizing, and optional Remote Unlock after explicit Accessibility approval. New peers require visible approval after comparing their complete fingerprints, and trusted peers can be revoked later. Users choose which private network carries the connection, which devices are approved, and when sharing stops.</p>
+        <h3>Reports and changes</h3>
+        <p>Support messages and security reports contain the information the sender chooses to provide and are processed only to investigate and respond. Do not include credentials, pairing secrets, private keys, or unrelated personal information. Material privacy changes will be published in the public repository and reflected on this page. Questions about this notice can be sent through the project’s contact routes.</p>
+        <h3>Retention and deletion</h3>
+        <p>Vamp Control and Vamp Sync retain local preferences, saved hosts, pairing identities, and trusted-peer records across launches so that you can reconnect. Forgetting or revoking a peer prevents further trusted connections; a revoked record may remain in local app storage. Revoking trust does not erase the device’s own identity. The connection history displayed inside Control is bounded in memory and disappears when that app process ends. Separate macOS diagnostic and unified-log records may remain under the operating system’s own retention and diagnostic-sharing settings; a saved export is not removed by quitting the app. A diagnostic export, received file, or screenshot that you save remains wherever you chose to save it until you delete it. Compatible hosts may retain bounded semantic session metadata and journals for reconnects; raw terminal output is not written to those journals.</p>
+        <p>To stop sharing, disconnect and stop the host. To withdraw a device’s access, revoke or forget it on each relevant Mac. To remove local configuration, quit the app and remove its own data from your Mac’s Application Support directory or sandbox container using Finder. This also removes saved host and session records in that location. Identity data or compatibility credentials stored in Keychain may survive app removal and must be removed separately in Keychain Access if you want to reset them. Removing an identity requires pairing again. Do not remove other applications’ files or Keychain items. Contact the project if you need help identifying Vamp’s data. Files or records on another device, in a backup, or exported by you must be deleted at that location separately.</p>
+        <p>Voluntarily submitted support and security reports have no automatic expiry. Reports remain until you remove them where the service permits or a deletion request is processed, except for information that must be retained to meet a legal obligation or document a security fix. GitHub issues and comments may be public and remain visible after an issue is closed; use GitHub’s editing and deletion controls or ask the repository maintainer to remove identifying content. For private correspondence, request deletion through the same contact route you used to send it. The project does not receive your local screen, input, clipboard, file, audio, or terminal content unless you deliberately include it in a report, and cannot delete copies held independently by other people or service providers.</p>
+        <div class="pv-actions"><a href="../contact/">Contact the project</a><a href="https://github.com/Mesutcydev/vamp-suite/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security policy ↗</a></div>
+      </article>
+    </section>
   </main>
-  <footer class="container site-footer"><div class="footer-bottom"><span>Vamp · Apache 2.0</span><span><a href="../about/">About</a> · <a href="../contact/">Contact</a></span></div></footer>
-  <script src="../assets/site.js?v=sync-control-2" defer></script>
+
+  <footer class="footer">
+    <div class="footer-links"><a href="../sync/">Sync</a><a href="../#control">Control</a><a href="../about/">About</a><a href="../contact/">Contact</a><a href="./" aria-current="page">Privacy</a><a href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer">GitHub ↗</a></div>
+    <div class="footer-meta"><span>© <span id="year"></span> Vamp · Apache 2.0</span><span>local-first · peer-approved · no hosted relay</span></div>
+  </footer>
+  <script>
+    (() => {
+      const clock = document.getElementById('menubar-clock');
+      if (!clock) return;
+      const tick = () => {
+        const now = new Date();
+        clock.textContent = now.toLocaleDateString('en-GB', {weekday: 'short'}) + ' ' + now.toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'});
+      };
+      tick();
+      setInterval(tick, 15000);
+    })();
+  </script>
+  <script src="../assets/site.js?v=home-menu-1" defer></script>
 </body>
 </html>
