@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/site.home.css?v=menu-2">
+  <link rel="stylesheet" href="assets/site.home.css?v=menu-3">
 </head>
 <body class="home">
   <header class="menubar">
@@ -59,7 +59,7 @@
       </div>
 
       <div class="mirror" aria-hidden="true">
-      <div class="p2-lap" style="position: absolute; left: 82px; top: 228px; width: 172px; height: 160px">
+      <div class="p2-lap" style="position: absolute; left: 0; top: 128px; width: 172px; height: 160px">
       <svg width="172" height="112" viewBox="0 0 172 112" style="display: block; overflow: visible">
       <defs>
       <linearGradient id="p2mf" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#777b80"></stop><stop offset=".06" stop-color="#aeb2b7"></stop><stop offset=".25" stop-color="#c9ccd0"></stop><stop offset=".5" stop-color="#d1d4d8"></stop><stop offset=".75" stop-color="#c6c9cd"></stop><stop offset=".94" stop-color="#a6aaaf"></stop><stop offset="1" stop-color="#6c7075"></stop></linearGradient>
@@ -80,12 +80,12 @@
       </svg>
       <p style="margin: 10px 0 0; font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.5; color: #b9c2cc">Mac mini<br><span style="color: #8d99a6">runs Vamp Sync</span></p>
       </div>
-      <div style="position: absolute; left: 262px; top: 296px; width: 90px; height: 2px">
+      <div style="position: absolute; left: 180px; top: 196px; width: 90px; height: 2px">
       <span style="position: absolute; inset: 0; background: repeating-linear-gradient(90deg, rgba(242,240,235,.35) 0 4px, transparent 4px 9px)"></span>
       <span class="p2-dot" style="position: absolute; left: 0; top: -2px; width: 6px; height: 6px; border-radius: 50%; background: #2bd96b; box-shadow: 0 0 10px #2bd96b"></span>
       <span class="p2-dot b" style="position: absolute; left: 0; top: -2px; width: 6px; height: 6px; border-radius: 50%; background: #2bd96b; box-shadow: 0 0 10px #2bd96b"></span>
       </div>
-      <div class="p2-lap" style="position: absolute; left: 330px; top: 100px; width: 360px; height: 270px; animation-delay: .5s">
+      <div class="p2-lap" style="position: absolute; left: 248px; top: 0; width: 360px; height: 270px; animation-delay: .5s">
       <svg width="360" height="228" viewBox="0 0 600 380" style="display: block; overflow: visible; filter: drop-shadow(0 30px 36px rgba(0,0,0,.45))">
       <defs>
       <linearGradient id="p2lid" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8e9298"></stop><stop offset=".5" stop-color="#c8ccd1"></stop><stop offset="1" stop-color="#8e9298"></stop></linearGradient>
@@ -211,6 +211,20 @@
       };
       tick();
       setInterval(tick, 15000);
+    })();
+  </script>
+  <script>
+    (() => {
+      const menu = document.getElementById('sync-menu');
+      const row = menu && menu.querySelector('.sync-row[data-release-link]');
+      if (!row) return;
+      const place = () => {
+        menu.style.setProperty('--row-x', Math.round(row.offsetLeft + row.offsetWidth * 0.5) + 'px');
+        menu.style.setProperty('--row-y', Math.round(row.offsetTop + row.offsetHeight * 0.35) + 'px');
+      };
+      place();
+      addEventListener('resize', place);
+      document.fonts && document.fonts.ready.then(place);
     })();
   </script>
   <script src="assets/site.js?v=home-menu-1" defer></script>

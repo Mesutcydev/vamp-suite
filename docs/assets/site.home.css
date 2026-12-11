@@ -248,11 +248,11 @@ a { color: inherit; }
 }
 
 /* Mac mini to MacBook: Vamp Control mirrors the Mac mini, pointer in step */
-.mirror { display: none; position: absolute; inset: 0; pointer-events: none; }
+.mirror { display: none; position: absolute; width: 620px; height: 330px; left: max(40px, calc((100% - 500px - 620px) / 2)); top: max(40px, calc((100% - 560px) / 2)); pointer-events: none; }
 .mirror-pointer { display: none; }
 @keyframes mirror-in { from { opacity: 0; transform: translateY(22px); } }
 @keyframes mirror-cur { 0%, 8% { transform: translate(930px, 600px); } 42%, 58% { transform: translate(1000px, 352px); } 50% { transform: translate(1000px, 352px) scale(.86); } 88%, 100% { transform: translate(930px, 600px); } }
-@keyframes mirror-pointer { 0%, 8% { transform: translate(150px, 552px); } 42%, 58% { transform: translate(220px, 304px); } 50% { transform: translate(220px, 304px) scale(.86); } 88%, 100% { transform: translate(150px, 552px); } }
+@keyframes mirror-pointer { 0%, 8% { transform: translate(calc(var(--row-x, 220px) - 70px), calc(var(--row-y, 304px) + 248px)); } 42%, 58% { transform: translate(var(--row-x, 220px), var(--row-y, 304px)); } 50% { transform: translate(var(--row-x, 220px), var(--row-y, 304px)) scale(.86); } 88%, 100% { transform: translate(calc(var(--row-x, 220px) - 70px), calc(var(--row-y, 304px) + 248px)); } }
 @keyframes mirror-fade { 0%, 4% { opacity: 0; } 10%, 86% { opacity: 1; } 94%, 100% { opacity: 0; } }
 @keyframes mirror-row { 0%, 47% { background: transparent; color: var(--ink); } 50%, 80% { background: var(--ink); color: var(--menu); } 84%, 100% { background: transparent; color: var(--ink); } }
 @keyframes mirror-minirow { 0%, 47% { opacity: 0; } 50%, 80% { opacity: 1; } 84%, 100% { opacity: 0; } }
