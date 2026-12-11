@@ -246,3 +246,33 @@ a { color: inherit; }
   html { scroll-behavior: auto; }
   .sync-menu, .sync-dot { animation: none; }
 }
+
+/* Mac mini to MacBook: Vamp Control mirrors the Mac mini, pointer in step */
+.mirror { display: none; position: absolute; inset: 0; pointer-events: none; }
+.mirror-pointer { display: none; }
+@keyframes mirror-in { from { opacity: 0; transform: translateY(22px); } }
+@keyframes mirror-cur { 0%, 8% { transform: translate(930px, 600px); } 42%, 58% { transform: translate(1000px, 352px); } 50% { transform: translate(1000px, 352px) scale(.86); } 88%, 100% { transform: translate(930px, 600px); } }
+@keyframes mirror-pointer { 0%, 8% { transform: translate(150px, 552px); } 42%, 58% { transform: translate(220px, 304px); } 50% { transform: translate(220px, 304px) scale(.86); } 88%, 100% { transform: translate(150px, 552px); } }
+@keyframes mirror-fade { 0%, 4% { opacity: 0; } 10%, 86% { opacity: 1; } 94%, 100% { opacity: 0; } }
+@keyframes mirror-row { 0%, 47% { background: transparent; color: var(--ink); } 50%, 80% { background: var(--ink); color: var(--menu); } 84%, 100% { background: transparent; color: var(--ink); } }
+@keyframes mirror-minirow { 0%, 47% { opacity: 0; } 50%, 80% { opacity: 1; } 84%, 100% { opacity: 0; } }
+@keyframes mirror-dot { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@keyframes mirror-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
+@media (min-width: 1200px) {
+  .mirror { display: block; }
+  .mirror .p2-lap { animation: mirror-in 1.1s cubic-bezier(.2, .8, .2, 1) both .3s; }
+  .mirror .p2-cur { animation: mirror-cur 8s cubic-bezier(.45, .05, .25, 1) infinite, mirror-fade 8s linear infinite; }
+  .mirror .p2-minirow { animation: mirror-minirow 8s infinite; }
+  .mirror .p2-dot { offset-path: path("M0 1 L84 1"); animation: mirror-dot 1.6s linear infinite; }
+  .mirror .p2-dot.b { animation-delay: .8s; }
+  .mirror .p2-live, .mirror .p2-led { animation: mirror-pulse 2.4s ease-in-out infinite; }
+  .mirror-pointer { display: block; position: absolute; left: 0; top: 0; z-index: 2; overflow: visible; pointer-events: none; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .4)); animation: mirror-pointer 8s cubic-bezier(.45, .05, .25, 1) infinite, mirror-fade 8s linear infinite; }
+  .sync-row[data-release-link] { animation: mirror-row 8s infinite; }
+  .sync-row[data-release-link] .sync-key { animation: inherit; }
+  .sync-menu:hover .mirror-pointer { display: none; }
+  .sync-menu:hover .sync-row, .sync-menu:focus-within .sync-row { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mirror, .mirror *, .mirror-pointer, .sync-row[data-release-link], .sync-row[data-release-link] .sync-key { animation: none !important; }
+  .mirror-pointer, .mirror .p2-dot, .mirror .p2-cur, .mirror .p2-minirow { display: none; }
+}
