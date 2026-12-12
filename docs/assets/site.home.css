@@ -292,5 +292,6 @@ a { color: inherit; }
   .mirror-pointer, .mirror .p2-dot, .mirror .p2-cur, .mirror .p2-minirow { display: none; }
 }
 
+.release-downloads::before { content: "\00b7"; margin-right: 8px; opacity: .55; }
 .release-downloads { color: var(--desk-muted); font-family: var(--mono); font-size: 12px; opacity: .85; }
 .release-downloads:empty { display: none; }

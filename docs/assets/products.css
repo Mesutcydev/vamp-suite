@@ -645,5 +645,6 @@ a[aria-haspopup="dialog"] img { cursor: zoom-in; }
 .preview-lightbox-close:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
 @media (max-width: 720px) { .preview-lightbox { padding-inline: 8px; } }
 
+.release-downloads::before { content: "\00b7"; margin-right: 8px; opacity: .55; }
 .release-downloads { color: var(--muted); font: inherit; opacity: .8; }
 .release-downloads:empty { display: none; }
