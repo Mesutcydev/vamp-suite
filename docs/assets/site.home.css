@@ -291,3 +291,6 @@ a { color: inherit; }
   .mirror, .mirror *, .mirror-pointer, .sync-row[data-release-link], .sync-row[data-release-link] .sync-key { animation: none !important; }
   .mirror-pointer, .mirror .p2-dot, .mirror .p2-cur, .mirror .p2-minirow { display: none; }
 }
+
+.release-downloads { color: var(--desk-muted); font-family: var(--mono); font-size: 12px; opacity: .85; }
+.release-downloads:empty { display: none; }

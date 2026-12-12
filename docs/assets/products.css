@@ -644,3 +644,6 @@ a[aria-haspopup="dialog"] img { cursor: zoom-in; }
 .preview-lightbox-close { position: absolute; top: 12px; right: 20px; width: 40px; height: 40px; border: 1px solid #ffffff70; border-radius: 50%; color: #fff; background: #222; font: 28px/1 sans-serif; cursor: pointer; }
 .preview-lightbox-close:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
 @media (max-width: 720px) { .preview-lightbox { padding-inline: 8px; } }
+
+.release-downloads { color: var(--muted); font: inherit; opacity: .8; }
+.release-downloads:empty { display: none; }

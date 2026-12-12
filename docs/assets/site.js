@@ -233,5 +233,32 @@
     });
   }
 
+  // Aggregate site counters (vamp-stats Worker): one view per distinct page per
+  // browser session, one ping per download-button click. No cookies, no IPs.
+  const STATS_URL = 'https://vamp-stats.mesutcydev.workers.dev';
+  const statsPing = (payload) => {
+    try {
+      navigator.sendBeacon?.(STATS_URL + '/ping', new Blob([JSON.stringify(payload)], { type: 'text/plain' }));
+    } catch { /* counters must never break the page */ }
+  };
+  const viewKey = 'vamp-view-counted:' + location.pathname;
+  if (!sessionStorage.getItem(viewKey)) {
+    sessionStorage.setItem(viewKey, '1');
+    statsPing({ type: 'view' });
+  }
+  document.querySelectorAll('a[data-release-link]').forEach((link) => {
+    link.addEventListener('click', () => {
+      if (link.dataset.releaseLink) statsPing({ type: 'download', id: link.dataset.releaseLink });
+    });
+  });
+  fetch(STATS_URL + '/downloads').then((response) => response.ok ? response.json() : null).then((data) => {
+    if (!data?.counts) return;
+    document.querySelectorAll('[data-release-downloads]').forEach((element) => {
+      const count = data.counts[element.dataset.releaseDownloads]?.total;
+      if (typeof count !== 'number') return;
+      element.textContent = count.toLocaleString('en-US') + (count === 1 ? ' download' : ' downloads');
+    });
+  }).catch(() => {});
+
   fetch('/release.json', {cache:'no-store'}).then((response) => response.ok ? response.json() : null).then(applyRelease).catch(() => {});
 })();

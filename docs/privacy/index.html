@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#26313d">
-  <meta name="description" content="Vamp has no accounts, no analytics, no ads and no server in between. Here is exactly what does and doesn't leave your devices.">
+  <meta name="description" content="Vamp has no accounts, no ads and no server in between. The site counts page views and downloads anonymously — no cookies, no IP addresses. Here is exactly what does and doesn't leave your devices.">
   <link rel="canonical" href="https://thevamp.app/privacy/">
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg?v=arcade-emblem-20260908">
   <title>Privacy · Vamp</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="../assets/site.home.css?v=menu-1">
+  <link rel="stylesheet" href="../assets/site.home.css?v=stats-1">
   <link rel="stylesheet" href="../assets/site.privacy.css?v=privacy-1">
 </head>
 <body class="privacy">
@@ -34,17 +34,17 @@
       <div class="pv-hero-copy">
         <p class="pv-eyebrow">PRIVACY</p>
         <h1 id="pv-title">Vamp doesn’t watch you.</h1>
-        <p class="pv-lead">No accounts. No analytics. No ads. No server in the middle. Your screen goes from your Mac to your own device, and nowhere else.</p>
+        <p class="pv-lead">No accounts. No ads. No server in the middle. Your screen goes from your Mac to your own device, and nowhere else.</p>
         <p class="pv-note">Open source · you can check every line on <a href="https://github.com/Mesutcydev/vamp-suite" target="_blank" rel="noreferrer">GitHub</a></p>
       </div>
-      <figure class="pv-panel" aria-label="Where Vamp connects: only to your own devices. No Vamp servers, no analytics, no accounts.">
+      <figure class="pv-panel" aria-label="Where Vamp connects: only to your own devices. No Vamp servers, no accounts.">
         <div class="pv-panel-head"><span>Where Vamp connects</span><span class="pv-live"><span class="pv-dot" aria-hidden="true"></span>live session</span></div>
         <div class="pv-rule"></div>
         <div class="pv-row d1"><span>Your iPhone</span><span class="pv-key">direct · Local Wi‑Fi</span></div>
         <div class="pv-row d2"><span>Your MacBook</span><span class="pv-key">direct · your Tailscale</span></div>
         <div class="pv-rule"></div>
         <div class="pv-row off d3"><span class="pv-struck">Vamp relay server</span><span class="pv-key">doesn’t exist</span></div>
-        <div class="pv-row off d4"><span class="pv-struck">Analytics and trackers</span><span class="pv-key">none</span></div>
+        <div class="pv-row off d4"><span>Analytics and trackers</span><span class="pv-key">aggregate counts only</span></div>
         <div class="pv-row off d5"><span class="pv-struck">Account sign‑in</span><span class="pv-key">there are no accounts</span></div>
         <div class="pv-rule"></div>
         <figcaption class="pv-panel-foot"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>The website edition of Vamp Sync checks once a day for a new version. That check sends no profile or usage data.</figcaption>
@@ -56,9 +56,9 @@
       <p class="pv-sub">Short answer: nothing. Here it is line by line.</p>
       <ul class="pv-zero">
         <li><span class="n" aria-hidden="true">0</span><strong>Accounts</strong><span>No sign‑up, no email, no password. Devices trust each other directly.</span></li>
-        <li><span class="n" aria-hidden="true">0</span><strong>Analytics and trackers</strong><span>No analytics script on this site, and no usage reporting in the apps.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Analytics and trackers</strong><span>The site counts page views and download clicks anonymously — totals per day only. No analytics script, no cookies, no IP addresses, no profiles, and no usage reporting in the apps.</span></li>
         <li><span class="n" aria-hidden="true">0</span><strong>Ads</strong><span>No ad networks and no advertising profiles.</span></li>
-        <li><span class="n" aria-hidden="true">0</span><strong>Cookies</strong><span>The site only remembers your theme and language, in your own browser.</span></li>
+        <li><span class="n" aria-hidden="true">0</span><strong>Cookies</strong><span>The site sets no cookies. It remembers your theme and language in your own browser, and a session-only flag so a page isn't recounted on reload.</span></li>
         <li><span class="n" aria-hidden="true">0</span><strong>Relay servers</strong><span>Your screen, keys, clipboard and files never pass through us.</span></li>
         <li><span class="n" aria-hidden="true">0</span><strong>Recordings kept</strong><span>Sessions stream live. Raw terminal output isn’t written to disk.</span></li>
         <li><span class="n" aria-hidden="true">0</span><strong>Data sold or shared</strong><span>We don’t have your data, so there’s nothing to sell.</span></li>
@@ -110,7 +110,7 @@
       <h2 id="pv-full">Full privacy notice</h2>
       <article>
         <h3>The website</h3>
-        <p>The Vamp product website is a static, open-source project site. It does not provide user accounts, advertising profiles, a hosted remote-access relay, or a project-operated analytics dashboard. The site may be delivered by its hosting and network providers, which can process ordinary request information such as IP address, user agent, requested path, and time for security, reliability, and delivery. Visiting links to GitHub, Google Fonts, Tailscale, or other third-party resources makes a separate request governed by that provider’s privacy terms. This page stores a theme preference and a language preference in the browser’s localStorage (`vamp-theme`, `vamp-lang`). Effective date: 23 October 2026.</p>
+        <p>The Vamp product website is a static, open-source project site. It does not provide user accounts, advertising profiles, or a hosted remote-access relay. It records one anonymous counter per page view and per download-button click — aggregate totals per day only, never IP addresses, cookies, device identifiers, or browsing histories. Download counts shown on the site come from the public GitHub release API. The site may be delivered by its hosting and network providers, which can process ordinary request information such as IP address, user agent, requested path, and time for security, reliability, and delivery. Visiting links to GitHub, Google Fonts, Tailscale, or other third-party resources makes a separate request governed by that provider’s privacy terms. This page stores a theme preference and a language preference in the browser’s localStorage (`vamp-theme`, `vamp-lang`). Effective date: 12 December 2026.</p>
         <h3>Vamp applications</h3>
         <p>Vamp applications are designed for direct connections over a trusted local network or a private Tailscale network. Pairing identities, trusted-peer records, session metadata, and terminal workspace state remain on the user’s machines. The project does not operate a central account database or relay that receives remote screen, input, clipboard, file, audio, or terminal content. Raw terminal bytes are not persisted to disk by the host’s session journal; only bounded in-memory reattachment data and semantic session events are used to support reconnects.</p>
         <h3>Permissions and user control</h3>
@@ -142,6 +142,6 @@
       setInterval(tick, 15000);
     })();
   </script>
-  <script src="../assets/site.js?v=home-menu-1" defer></script>
+  <script src="../assets/site.js?v=stats-1" defer></script>
 </body>
 </html>
