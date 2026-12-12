@@ -688,6 +688,7 @@ private struct VampSyncCompanionPopover: View {
     @State private var pendingHostAction: PendingHostAction?
     @State private var framesPerSecond: Int?
     @State private var contentHeight: CGFloat = 0
+    @State private var networkHovering = false
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("vampSyncAppearance") private var appearance = VampSyncAppearance.system
     @AppStorage("host.remoteUnlock.enabled") private var remoteUnlockEnabled = false
@@ -793,7 +794,9 @@ private struct VampSyncCompanionPopover: View {
             // The approval block sits above the header hairline and replaces the
             // Pair section until it is resolved. The popover stays open while it
             // is pending (`.semitransient`, set by the delegate).
-            VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: "Approval needed", tone: .attention)
+            VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: "Approval needed", tone: .attention) {
+                headerLogo
+            }
             VampSyncMenuDivider()
             VampSyncMenuApproval(
                 deviceName: prompt.displayName,
@@ -810,7 +813,9 @@ private struct VampSyncCompanionPopover: View {
             VampSyncMenuDivider()
             infoRows
         } else {
-            VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: statusLabel, tone: statusTone)
+            VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: statusLabel, tone: statusTone) {
+                headerLogo
+            }
             VampSyncMenuDivider()
             if state != .ready { statusRow }
             infoRows
@@ -823,22 +828,29 @@ private struct VampSyncCompanionPopover: View {
             #endif
         }
         VampSyncMenuDivider()
-        VampSyncMenuSettingsRow { settingsMenu }
+        VampSyncMenuSettingsRow(key: versionKey) { settingsMenu }
+    }
+
+    /// The Vamp brand mark (thevamp.app's logo), beside the app name.
+    private var headerLogo: some View {
+        VampSyncBrandMark()
+            .fill(VampSyncMenuPalette(colorScheme: colorScheme).primary, style: FillStyle(eoFill: true))
+            .frame(width: 19, height: 16)
+            .accessibilityHidden(true)
     }
 
     /// Network and Paired devices. Both stay available while an approval is
     /// pending, so the pairing prompt never hides them.
     @ViewBuilder private var infoRows: some View {
         networkRow
-        VampSyncMenuRow(label: "Paired devices", value: pairedDevicesValue) {
+        VampSyncMenuRow(label: "Paired devices", value: pairedDevicesValue, accessory: .push) {
             page = .devices
         }
     }
 
     /// The Network row opens a native menu with the two pairing networks;
     /// Tailscale is offered but disabled while it is down, as before.
-    /// The label carries an explicit full-row width: a Menu measures its label
-    /// at ideal size, where a trailing Spacer collapses and the row centers.
+    /// The label is `VampSyncMenuRowLabel` so it lays out and hovers like every other row.
     private var networkRow: some View {
         Menu {
             Button { pairingNetwork = .localWiFi } label: {
@@ -853,23 +865,12 @@ private struct VampSyncCompanionPopover: View {
             }
             .disabled(tailscaleInfo == nil)
         } label: {
-            HStack {
-                Text("Network")
-                    .font(VampSyncMenuFont.text(14))
-                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
-                Spacer(minLength: 8)
-                Text(networkValue)
-                    .font(VampSyncMenuFont.text(14))
-                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
-            }
-            .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
-            .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
-            .frame(minHeight: 28)
-            .frame(width: VampSyncMenuMetrics.rowWidth, alignment: .leading)
-            .contentShape(Rectangle())
+            VampSyncMenuRowLabel(label: "Network", value: networkValue, accessory: .menu, hovered: networkHovering)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .onHover { networkHovering = $0 }
         .accessibilityLabel("Network")
         .accessibilityValue(networkValue)
         .accessibilityHint("Pair over Local Wi-Fi or Tailscale")
@@ -965,7 +966,8 @@ private struct VampSyncCompanionPopover: View {
                 HostBrowserPairingQRCode(
                     pairingURL: pairingLink,
                     accessibilityLabel: "QR code for \(VampProductIdentity.streamName) pairing",
-                    size: VampSyncMenuMetrics.qrCode
+                    size: VampSyncMenuMetrics.qrCode,
+                    margin: 0
                 )
             } else {
                 Image(systemName: "qrcode")
@@ -1213,6 +1215,13 @@ private struct VampSyncCompanionPopover: View {
         Link("Support…", destination: VampProductLinks.support)
         Divider()
         Button("Quit \(VampProductIdentity.syncName)") { NSApp.terminate(nil) }
+    }
+
+    /// Short version for the Settings row hint, e.g. "4.0.0 · 98".
+    private var versionKey: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "\(version) · \(build)"
     }
 
     private var buildLabel: String {

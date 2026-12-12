@@ -11,17 +11,20 @@ struct HostBrowserPairingQRCode: View {
     let pairingURL: String
     let accessibilityLabelText: String
     let displaySize: CGFloat
+    let margin: CGFloat
 
     @State private var image: NSImage?
 
     init(
         pairingURL: String,
         accessibilityLabel: String = "QR code for Safari pairing",
-        size: CGFloat = 156
+        size: CGFloat = 156,
+        margin: CGFloat = 10
     ) {
         self.pairingURL = pairingURL
         self.accessibilityLabelText = accessibilityLabel
         self.displaySize = size
+        self.margin = margin
     }
 
     var body: some View {
@@ -31,7 +34,7 @@ struct HostBrowserPairingQRCode: View {
                     .resizable()
                     .interpolation(.none)
                     .scaledToFit()
-                    .padding(10)
+                    .padding(margin)
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
                 ProgressView()

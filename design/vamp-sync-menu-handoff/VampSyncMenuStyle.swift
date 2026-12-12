@@ -4,7 +4,7 @@
 // Wire it into `VampSyncCompanionPopover` in Sources/HostApp/VampMiniHostApp.swift.
 // See README.md in this handoff for layout, behaviour and what moves where.
 //
-// Not compiled against the app target. Written for macOS 13+, Swift 5.9.
+// Compiled into the VampMiniHost and VampSyncAppStore targets. macOS 13+, Swift 5.9.
 
 import SwiftUI
 import AppKit
@@ -15,17 +15,20 @@ struct VampSyncMenuPalette {
     let colorScheme: ColorScheme
     private var dark: Bool { colorScheme == .dark }
 
-    var panel: Color        { dark ? .hex(0x1F1F1E) : .hex(0xF4F3F0) }
+    var panel: Color        { dark ? .hex(0x1E1D1B) : .hex(0xF4F3F0) }
     var primary: Color      { dark ? .hex(0xF2F0EB) : .hex(0x1B1B1B) }
     var secondary: Color    { dark ? .hex(0xA8A49C) : .hex(0x55534E) }
-    var divider: Color      { dark ? .hex(0x34332F) : .hex(0xDCDAD5) }
+    var tertiary: Color     { dark ? .hex(0x7C786F) : .hex(0x8C8981) }
+    var divider: Color      { dark ? .hex(0x34322E) : .hex(0xDCDAD5) }
     var rowHover: Color     { dark ? Color.white.opacity(0.07) : Color.hex(0x1B1B1B).opacity(0.06) }
+    var chip: Color         { dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06) }
+    var edge: Color         { dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07) }
     var live: Color         { .hex(0x2BD96B) }
     var liveInk: Color      { dark ? .hex(0x5EE592) : .hex(0x1D6B3C) }
     var attention: Color    { .hex(0xF5B014) }
     var attentionInk: Color { dark ? .hex(0xFFCB52) : .hex(0x8A5A00) }
     var idle: Color         { dark ? .hex(0x6E6B66) : .hex(0xA9A6A0) }
-    var qrTile: Color       { .white }
+    var qrTile: Color       { dark ? .hex(0xF4F3F0) : .white }
     var actionFill: Color   { dark ? .hex(0xF2F0EB) : .hex(0x1B1B1B) }
     var actionInk: Color    { dark ? .hex(0x1B1B1B) : .hex(0xF2F0EB) }
 }
@@ -33,12 +36,14 @@ struct VampSyncMenuPalette {
 enum VampSyncMenuMetrics {
     static let width: CGFloat = 320
     static let panelPadding: CGFloat = 8
-    static let rowPaddingV: CGFloat = 8
+    // Measured from the thevamp.app panel (2026-12-11): rows are ~37 pt, the header ~41 pt.
+    static let rowPaddingV: CGFloat = 10
     static let rowPaddingH: CGFloat = 12
-    static let headerPaddingV: CGFloat = 10
-    static let rowRadius: CGFloat = 6
-    static let qrCode: CGFloat = 92
-    static let qrPadding: CGFloat = 6
+    static let headerPaddingV: CGFloat = 12
+    static let rowRadius: CGFloat = 7
+    static let qrCode: CGFloat = 94
+    static let qrPadding: CGFloat = 5
+    static let qrRadius: CGFloat = 8
     /// Full row width inside the panel padding (320 − 2 × 8).
     static let rowWidth: CGFloat = width - panelPadding * 2
 }
@@ -63,6 +68,24 @@ extension Color {
     }
 }
 
+// MARK: - Brand
+
+/// The Vamp brand mark from thevamp.app: a speech bubble with two eyes
+/// (site SVG, viewBox 28 x 24). Fill it with `FillStyle(eoFill: true)` so the eyes are holes.
+struct VampSyncBrandMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 28, sy = rect.height / 24
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy) }
+        var path = Path()
+        path.addRoundedRect(in: CGRect(origin: pt(2, 0), size: CGSize(width: 24 * sx, height: 20 * sy)),
+                            cornerSize: CGSize(width: 4 * sx, height: 4 * sy))
+        path.move(to: pt(12, 19.9)); path.addLine(to: pt(14, 24)); path.addLine(to: pt(16, 19.9)); path.closeSubpath()
+        path.addRect(CGRect(origin: pt(7, 7), size: CGSize(width: 5 * sx, height: 4 * sy)))
+        path.addRect(CGRect(origin: pt(16, 7), size: CGSize(width: 5 * sx, height: 4 * sy)))
+        return path
+    }
+}
+
 // MARK: - Status
 
 enum VampSyncMenuStatusTone { case live, attention, idle }
@@ -76,8 +99,9 @@ struct VampSyncMenuStatus: View {
 
     var body: some View {
         let palette = VampSyncMenuPalette(colorScheme: colorScheme)
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             ZStack {
+                if tone == .live { Circle().fill(palette.live.opacity(0.28)).frame(width: 14, height: 14) }
                 if tone == .live && !reduceMotion {
                     Circle()
                         .fill(palette.live)
@@ -88,7 +112,7 @@ struct VampSyncMenuStatus: View {
                 }
                 Circle().fill(dot(palette)).frame(width: 8, height: 8)
             }
-            .frame(width: 10, height: 10)
+            .frame(width: 14, height: 14)
             .accessibilityHidden(true)
             Text(label)
                 .font(VampSyncMenuFont.mono(12, .medium))
@@ -118,19 +142,30 @@ struct VampSyncMenuStatus: View {
 
 // MARK: - Rows
 //
-// Device fix (2026-12-11): a Menu measures its label at ideal size, where a
-// trailing Spacer collapses to its minimum and macOS centers the label. Menu
-// labels that should read as full-width rows carry an explicit row width
-// (`rowWidth`, the panel width minus the panel padding).
+// A Menu in `.borderlessButton` style (an NSPopUpButton underneath) keeps only the
+// label's first Text and centers it: the value and the trailing Spacer are lost.
+// Menu rows therefore use `.button` style with a plain button style, which lays
+// the label out as a normal row. Give the label `maxWidth: .infinity` so it spans
+// the panel's row width.
 
-struct VampSyncMenuHeader: View {
+/// Brand mark (optional, e.g. `VampSyncBrandMark` in `primary`), name, then status.
+struct VampSyncMenuHeader<Logo: View>: View {
     let title: String
     let statusLabel: String
     let tone: VampSyncMenuStatusTone
+    let logo: Logo
     @Environment(\.colorScheme) private var colorScheme
 
+    init(title: String, statusLabel: String, tone: VampSyncMenuStatusTone, @ViewBuilder logo: () -> Logo) {
+        self.title = title
+        self.statusLabel = statusLabel
+        self.tone = tone
+        self.logo = logo()
+    }
+
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
+            logo
             Text(title)
                 .font(VampSyncMenuFont.text(14, .semibold))
                 .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
@@ -140,6 +175,12 @@ struct VampSyncMenuHeader: View {
         }
         .padding(.vertical, VampSyncMenuMetrics.headerPaddingV)
         .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+    }
+}
+
+extension VampSyncMenuHeader where Logo == EmptyView {
+    init(title: String, statusLabel: String, tone: VampSyncMenuStatusTone) {
+        self.init(title: title, statusLabel: statusLabel, tone: tone) { EmptyView() }
     }
 }
 
@@ -155,66 +196,113 @@ struct VampSyncMenuDivider: View {
     }
 }
 
-/// Label on the left, value on the right. Pass an action to make it a clickable row.
-struct VampSyncMenuRow: View {
+enum VampSyncMenuAccessory { case none, menu, push }
+
+/// The content of one menu row. Hovered rows invert like the site: solid ink fill, panel-colored text.
+/// Used directly as a Menu label (the app tracks hover there) and inside `VampSyncMenuRow`.
+struct VampSyncMenuRowLabel: View {
     let label: String
     var value: String? = nil
-    var action: (() -> Void)? = nil
+    var key: String? = nil
+    var accessory: VampSyncMenuAccessory = .none
+    var labelSecondary = false
+    var hovered = false
     @Environment(\.colorScheme) private var colorScheme
-    @State private var hovering = false
 
     var body: some View {
         let palette = VampSyncMenuPalette(colorScheme: colorScheme)
-        let content = HStack {
+        let ink = hovered ? palette.panel : (labelSecondary ? palette.secondary : palette.primary)
+        let sub = hovered ? palette.panel.opacity(0.75) : palette.secondary
+        let faint = hovered ? palette.panel.opacity(0.65) : palette.tertiary
+        HStack(spacing: 6) {
             Text(label)
                 .font(VampSyncMenuFont.text(14))
-                .foregroundStyle(action == nil && value == nil ? palette.secondary : palette.primary)
+                .foregroundStyle(ink)
             Spacer(minLength: 8)
             if let value {
                 Text(value)
                     .font(VampSyncMenuFont.text(14))
-                    .foregroundStyle(palette.secondary)
+                    .foregroundStyle(sub)
+            }
+            if let key {
+                Text(key)
+                    .font(VampSyncMenuFont.mono(11, .medium))
+                    .foregroundStyle(faint)
+            }
+            switch accessory {
+            case .none:
+                EmptyView()
+            case .menu:
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(faint)
+                    .accessibilityHidden(true)
+            case .push:
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(faint)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
         .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
         .frame(minHeight: 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .background(
             RoundedRectangle(cornerRadius: VampSyncMenuMetrics.rowRadius, style: .continuous)
-                .fill(hovering && action != nil ? palette.rowHover : .clear)
+                .fill(hovered ? palette.primary : Color.clear)
+        )
+    }
+}
+
+/// Label on the left, value on the right. Pass an action to make it a clickable row.
+struct VampSyncMenuRow: View {
+    let label: String
+    var value: String? = nil
+    var accessory: VampSyncMenuAccessory = .none
+    var action: (() -> Void)? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovering = false
+
+    var body: some View {
+        let row = VampSyncMenuRowLabel(
+            label: label,
+            value: value,
+            accessory: accessory,
+            labelSecondary: action == nil && value == nil,
+            hovered: hovering && action != nil
         )
 
         if let action {
-            Button(action: action) { content }
+            Button(action: action) { row }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
         } else {
-            content.accessibilityElement(children: .combine)
+            row.accessibilityElement(children: .combine)
         }
     }
 }
 
-/// "Settings…" as a row that opens a native menu (the existing footer menu content).
+/// "Settings…" as a row that opens a native menu. `key` is a short mono hint on the right (the app passes its version).
 struct VampSyncMenuSettingsRow<MenuContent: View>: View {
-    @ViewBuilder let menuContent: MenuContent
-    @Environment(\.colorScheme) private var colorScheme
+    let key: String?
+    let menuContent: MenuContent
+    @State private var hovering = false
+
+    init(key: String? = nil, @ViewBuilder menuContent: () -> MenuContent) {
+        self.key = key
+        self.menuContent = menuContent()
+    }
 
     var body: some View {
         Menu { menuContent } label: {
-            HStack {
-                Text("Settings…")
-                    .font(VampSyncMenuFont.text(14))
-                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
-                Spacer()
-            }
-            .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
-            .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
-            .frame(width: VampSyncMenuMetrics.rowWidth, alignment: .leading)
-            .contentShape(Rectangle())
+            VampSyncMenuRowLabel(label: "Settings…", key: key, labelSecondary: true, hovered: hovering)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .onHover { hovering = $0 }
         .accessibilityLabel("Vamp Sync settings")
     }
 }
@@ -228,19 +316,63 @@ func vampSyncMenuChunks(_ fingerprint: String) -> [String] {
     }
 }
 
-/// This Mac's fingerprint, inline: chunks of 4 separated by spaces, wrapping as needed. Never truncated.
+/// This Mac's fingerprint: the first three chunks and a "+N" chip; a click slides the full value in as 4 columns. "Copy fingerprint" in the context menu always copies all of it.
 struct VampSyncMenuFingerprintText: View {
     let fingerprint: String
+    @State private var expanded: Bool
     @Environment(\.colorScheme) private var colorScheme
 
+    init(fingerprint: String, initiallyExpanded: Bool = false) {
+        self.fingerprint = fingerprint
+        _expanded = State(initialValue: initiallyExpanded)
+    }
+
     var body: some View {
-        Text(vampSyncMenuChunks(fingerprint).joined(separator: " "))
-            .font(VampSyncMenuFont.mono(13, .semibold))
-            .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .accessibilityLabel("This Mac's fingerprint")
-            .accessibilityValue(fingerprint)
+        let palette = VampSyncMenuPalette(colorScheme: colorScheme)
+        let chunks = vampSyncMenuChunks(fingerprint)
+        Button {
+            withAnimation(.easeOut(duration: 0.22)) { expanded.toggle() }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                if expanded {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .leading), count: 4),
+                        alignment: .leading,
+                        spacing: 3
+                    ) {
+                        ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
+                            Text(chunk)
+                                .font(VampSyncMenuFont.mono(12.5, .semibold))
+                                .foregroundStyle(palette.primary)
+                        }
+                    }
+                    .padding(.top, 2)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else {
+                    HStack(spacing: 7) {
+                        Text(chunks.prefix(3).joined(separator: " "))
+                            .font(VampSyncMenuFont.mono(13, .semibold))
+                            .foregroundStyle(palette.primary)
+                        if chunks.count > 3 {
+                            Text("+\(chunks.count - 3)")
+                                .font(VampSyncMenuFont.mono(11, .medium))
+                                .foregroundStyle(palette.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(palette.chip))
+                        }
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("This Mac's fingerprint")
+        .accessibilityValue(fingerprint)
+        .accessibilityHint(expanded ? "Hides the full fingerprint" : "Shows the full fingerprint")
+        .accessibilityAddTraits(expanded ? .isSelected : [])
     }
 }
 
@@ -269,7 +401,7 @@ struct VampSyncMenuFingerprintGrid: View {
 
 // MARK: - Pair section
 
-/// Pass the app's QR view (`HostBrowserPairingQRCode(pairingURL:accessibilityLabel:size: 92)`) as `qr`.
+/// Pass the app's QR view with no margin of its own (`HostBrowserPairingQRCode(pairingURL:accessibilityLabel:size: VampSyncMenuMetrics.qrCode, margin: 0)`) as `qr`.
 struct VampSyncMenuPairSection<QR: View>: View {
     let fingerprint: String
     /// Shown in place of the help line for ~1.5 s after a copy, e.g. "Pairing link copied".
@@ -283,21 +415,25 @@ struct VampSyncMenuPairSection<QR: View>: View {
             qr
                 .frame(width: VampSyncMenuMetrics.qrCode, height: VampSyncMenuMetrics.qrCode)
                 .padding(VampSyncMenuMetrics.qrPadding)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.qrTile))
+                .background(RoundedRectangle(cornerRadius: VampSyncMenuMetrics.qrRadius, style: .continuous).fill(palette.qrTile))
+                .overlay(RoundedRectangle(cornerRadius: VampSyncMenuMetrics.qrRadius, style: .continuous).strokeBorder(palette.edge, lineWidth: 1))
             VStack(alignment: .leading, spacing: 6) {
                 Text("Pair a device")
                     .font(VampSyncMenuFont.text(14, .semibold))
                     .foregroundStyle(palette.primary)
                 Text(notice ?? "Scan with Vamp Control, then check this fingerprint.")
                     .font(VampSyncMenuFont.text(13))
-                    .lineSpacing(5)
+                    .lineSpacing(3)
                     .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 VampSyncMenuFingerprintText(fingerprint: fingerprint)
             }
-            Spacer(minLength: 0)
+            // The text column takes all the width left of the QR; a trailing Spacer
+            // split it and wrapped the help line one word early.
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
+        .padding(.vertical, 14)
+        .padding(.horizontal, 12)
     }
 }
 
@@ -376,7 +512,9 @@ private struct VampSyncMenuSample: View {
     var body: some View {
         VampSyncMenuPanel {
             if approving {
-                VampSyncMenuHeader(title: "Vamp Sync", statusLabel: "Approval needed", tone: .attention)
+                VampSyncMenuHeader(title: "Vamp Sync", statusLabel: "Approval needed", tone: .attention) {
+                    VampSyncBrandMark().fill(Color.primary, style: FillStyle(eoFill: true)).frame(width: 19, height: 16)
+                }
                 VampSyncMenuDivider()
                 VampSyncMenuApproval(
                     deviceName: "iPad",
@@ -384,17 +522,19 @@ private struct VampSyncMenuSample: View {
                     onReject: {}, onApprove: {}
                 )
             } else {
-                VampSyncMenuHeader(title: "Vamp Sync", statusLabel: "Ready", tone: .live)
+                VampSyncMenuHeader(title: "Vamp Sync", statusLabel: "Ready", tone: .live) {
+                    VampSyncBrandMark().fill(Color.primary, style: FillStyle(eoFill: true)).frame(width: 19, height: 16)
+                }
                 VampSyncMenuDivider()
-                VampSyncMenuRow(label: "Network", value: "Local Wi-Fi", action: {})
-                VampSyncMenuRow(label: "Paired devices", value: "2", action: {})
+                VampSyncMenuRow(label: "Network", value: "Local Wi-Fi", accessory: .menu, action: {})
+                VampSyncMenuRow(label: "Paired devices", value: "2", accessory: .push, action: {})
                 VampSyncMenuDivider()
                 VampSyncMenuPairSection(fingerprint: "7F2AC19E04BD") {
                     Image(systemName: "qrcode").resizable().foregroundStyle(.black)
                 }
             }
             VampSyncMenuDivider()
-            VampSyncMenuSettingsRow {
+            VampSyncMenuSettingsRow(key: "4.0.0 · 98") {
                 Button("Start host") {}
                 Button("Access…") {}
                 Divider()
