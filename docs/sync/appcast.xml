@@ -4,6 +4,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Vamp Sync</title>
         <item>
+            <title>4.0.2</title>
+            <pubDate>Sat, 12 Dec 2026 14:36:01 +0300</pubDate>
+            <link>https://thevamp.app/sync/</link>
+            <sparkle:version>99</sparkle:version>
+            <sparkle:shortVersionString>4.0.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.2-build-99/VampSync-macOS-4.0.2-build-99-notarized.dmg" length="11627606" type="application/octet-stream" sparkle:edSignature="eLX+mEOMzA2fA9tPThR5X0aH4ifPr26Xe07l2hnkiWZYZaq35wHagjKdrENFuzTxINCXokv5FKyHNM/6dgK8Ag=="></enclosure>
+        </item>
+        <item>
             <title>4.0.1</title>
             <pubDate>Sat, 05 Dec 2026 07:57:46 +0300</pubDate>
             <link>https://thevamp.app/sync/</link>
@@ -370,6 +379,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 5AIRo0Oc/88Zb4HhTD+TOZEZ+H34hRpqvFLgwETFvX0J7luVYK3tU9BJApDydRwL8eQ+3oWmLeJGZdOFxvgWBA==
-length: 28721
+edSignature: Y0xZ4wr2oBEOftwbkoxQdVtk6NVe2wXRZPxcJXSgzdWyYZzA4i4NS2kgnE4rwNOPvarPSOfuVOqNfafWPCc+BQ==
+length: 29433
 -->
