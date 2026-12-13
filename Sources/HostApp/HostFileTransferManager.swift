@@ -60,9 +60,9 @@ final class HostFileTransferSettingsStore: ObservableObject {
             return displayName(for: URL(fileURLWithPath: path, isDirectory: true))
         }
         if supportsDefaultDownloadsLocation {
-            return "Downloads/Vamp Host Transfers"
+            return "Downloads/Vamp Sync Transfers"
         }
-        return "Choose a folder in Vamp Host settings"
+        return "Choose a folder in Vamp Sync settings"
     }
 
     func scopedSaveDirectory() -> ScopedDirectoryAccess? {
@@ -99,12 +99,17 @@ final class HostFileTransferSettingsStore: ObservableObject {
 
     #if os(macOS)
     func chooseSaveLocation() async {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Choose Folder"
-        panel.message = "Choose where incoming files from Vamp Host should be saved."
+        panel.message = "Choose where incoming files from Vamp Sync should be saved."
 
         if panel.runModal() == .OK, let url = panel.url {
             let bookmark = try? url.bookmarkData(
@@ -125,7 +130,7 @@ final class HostFileTransferSettingsStore: ObservableObject {
         #endif
         return homeDir
             .appendingPathComponent("Downloads", isDirectory: true)
-            .appendingPathComponent("Vamp Host Transfers", isDirectory: true)
+            .appendingPathComponent("Vamp Sync Transfers", isDirectory: true)
     }
 
     private func displayName(for url: URL) -> String {

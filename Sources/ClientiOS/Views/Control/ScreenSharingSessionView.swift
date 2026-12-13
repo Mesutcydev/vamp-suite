@@ -514,7 +514,11 @@ struct ScreenSharingSessionView: View {
             bluetoothInput.sink = paused ? nil : bluetoothSink
         }
         .onChange(of: session.isViewOnly) { _, viewOnly in
-            if viewOnly { activeDeckMode = nil }
+            if viewOnly {
+                activeDeckMode = nil
+                isFullScreenTrackpadOnly = false
+                isSimulatorTouchMode = false
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && isConnected {
@@ -652,6 +656,7 @@ struct ScreenSharingSessionView: View {
                     }
                 }
             }
+            .fontDesign(.default)
             .tint(ControlDesign.primary)
             .presentationDetents([.medium])
         }
@@ -2616,6 +2621,10 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
         private var lastScroll: CGPoint = .zero
         private var lastHover: CGPoint?
         private var isDragging = false
+        private var didFireThreeFingerSwipe = false
+        private weak var singlePanGR: UIPanGestureRecognizer?
+        private weak var scrollPanGR: UIPanGestureRecognizer?
+        private weak var threeFingerPanGR: UIPanGestureRecognizer?
 
         init(_ parent: ScreenSharingTrackpadOverlay) {
             self.parent = parent
@@ -2637,25 +2646,24 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.minimumNumberOfTouches = 1
             pan.maximumNumberOfTouches = 1
+            singlePanGR = pan
 
             let scroll = UIPanGestureRecognizer(target: self, action: #selector(handleScroll(_:)))
             scroll.minimumNumberOfTouches = 2
             scroll.maximumNumberOfTouches = 2
+            scrollPanGR = scroll
+
+            let threeFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleThreeFingerPan(_:)))
+            threeFingerPan.minimumNumberOfTouches = 3
+            threeFingerPan.maximumNumberOfTouches = 3
+            threeFingerPanGR = threeFingerPan
 
             let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
             longPress.minimumPressDuration = 0.45
 
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
 
-            let swipeDirections: [UISwipeGestureRecognizer.Direction] = [.up, .down, .left, .right]
-            let threeSwipes: [UISwipeGestureRecognizer] = swipeDirections.map { dir in
-                let sw = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-                sw.numberOfTouchesRequired = 3
-                sw.direction = dir
-                return sw
-            }
-
-            ([tap, doubleTap, twoTap, pan, scroll, longPress, hover] + threeSwipes).forEach {
+            [tap, doubleTap, twoTap, pan, scroll, threeFingerPan, longPress, hover].forEach {
                 $0.delegate = self
                 view.addGestureRecognizer($0)
             }
@@ -2665,9 +2673,28 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
         @objc private func handleDoubleTap() { parent.onDoubleClick() }
         @objc private func handleRightTap() { parent.onRightClick() }
 
-        @objc private func handleThreeFingerSwipe(_ gr: UISwipeGestureRecognizer) {
-            if gr.state == .ended {
-                parent.onThreeFingerSwipe(gr.direction)
+        @objc private func handleThreeFingerPan(_ gr: UIPanGestureRecognizer) {
+            guard let view = gr.view else { return }
+            switch gr.state {
+            case .began:
+                didFireThreeFingerSwipe = false
+                if let p = singlePanGR, p.state == .began || p.state == .changed {
+                    p.isEnabled = false; p.isEnabled = true
+                }
+                if let s = scrollPanGR, s.state == .began || s.state == .changed {
+                    s.isEnabled = false; s.isEnabled = true
+                }
+            case .changed:
+                guard !didFireThreeFingerSwipe else { return }
+                let t = gr.translation(in: view)
+                guard hypot(t.x, t.y) >= 34 else { return }
+                didFireThreeFingerSwipe = true
+                let direction: UISwipeGestureRecognizer.Direction = abs(t.x) > abs(t.y)
+                    ? (t.x < 0 ? .left : .right)
+                    : (t.y < 0 ? .up : .down)
+                parent.onThreeFingerSwipe(direction)
+            default:
+                didFireThreeFingerSwipe = false
             }
         }
 
@@ -2771,7 +2798,10 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            false
+            if gestureRecognizer === threeFingerPanGR || otherGestureRecognizer === threeFingerPanGR {
+                return true
+            }
+            return false
         }
     }
 }

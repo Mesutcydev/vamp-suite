@@ -21,8 +21,9 @@ enum ClientFileTransferPreference {
     }
 
     static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        // App Store edition is View Only: file transfer would change files on this Mac.
-        #if VAMP_APP_STORE
+        // Mac App Store & App Stream Store editions are View Only: file transfer would change files on this Mac.
+        // Vamp Control iOS (VAMP_CONTROL_APP) is a full-control client gated at runtime by the host's sessionMode.
+        #if VAMP_APP_STORE && !VAMP_CONTROL_APP
         return false
         #else
         migrateLegacySettings(in: defaults)

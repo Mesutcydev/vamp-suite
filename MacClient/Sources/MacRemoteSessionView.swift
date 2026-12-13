@@ -62,12 +62,13 @@ struct MacRemoteSessionView: View {
     /// happened. Set when the Mac is still locked after the attempt window.
     @State private var unlockDidNotTake = false
     @State private var rememberUnlockPassword = true
-    @State private var pendingUnlockPasswordToSave: String?
     @State private var unlockAuthError: String?
     @State private var showsManualUnlockField = false
     @State private var didAutoPromptBiometricUnlock = false
     @State private var hasSavedUnlockPassword = false
+    @State private var unlockWatchdogTask: Task<Void, Never>?
     @State private var isFileDropTargeted = false
+    @State private var fileTransferAutoDismissTask: Task<Void, Never>?
     @FocusState private var unlockPasswordFieldFocused: Bool
     @State private var showScreenAI = false
     @State private var keyboardFocused = false
@@ -290,6 +291,9 @@ struct MacRemoteSessionView: View {
                   MacDistributionPolicy.allowsRemoteChanges,
                   inputReadiness.canSendInput,
                   let first = urls.first else { return false }
+            if urls.count > 1 {
+                showSessionToast("Sending first file (one file at a time)", isError: false)
+            }
             fileTransferManager.sendFile(url: first)
             return true
         } isTargeted: { targeted in
@@ -314,6 +318,10 @@ struct MacRemoteSessionView: View {
             }
         }
         .onDisappear {
+            fileTransferAutoDismissTask?.cancel()
+            fileTransferAutoDismissTask = nil
+            unlockWatchdogTask?.cancel()
+            unlockWatchdogTask = nil
             recordThumbnail()
             multiDisplay.stopAll()
             appStream.stop()
@@ -334,6 +342,17 @@ struct MacRemoteSessionView: View {
             startAppStreamingIfNeeded()
         }
         .onChange(of: coordinator.hostLockState) { lockState in
+            if lockState == .unlockedActiveSession {
+                unlockWatchdogTask?.cancel()
+                unlockWatchdogTask = nil
+                unlockPasswordText = ""
+                isUnlockSubmitting = false
+                unlockDidNotTake = false
+                unlockAuthError = nil
+                showsManualUnlockField = false
+                didAutoPromptBiometricUnlock = false
+                unlockPasswordFieldFocused = false
+            }
             guard showsAppBrowser else { return }
             // A locked Mac rejects app inventory and launch commands outright,
             // so pause the bounded retries instead of burning them on refusals.
@@ -384,6 +403,28 @@ struct MacRemoteSessionView: View {
         }
         .onChange(of: fileTransferManager.isReceivedFileSavePresented) { presented in
             if presented { presentReceivedFileSave() }
+        }
+        .onChange(of: fileTransferManager.lastMessage) { message in
+            guard let message, !message.isEmpty,
+                  fileTransferManager.activeTransfer == nil,
+                  fileTransferManager.incomingPrompt == nil else { return }
+            showSessionToast(message, isError: true)
+            fileTransferManager.acknowledgeLastMessage()
+        }
+        .onChange(of: fileTransferManager.activeTransfer?.status) { status in
+            fileTransferAutoDismissTask?.cancel()
+            fileTransferAutoDismissTask = nil
+            guard case .completed = status, fileTransferManager.pendingReceivedFile == nil else { return }
+            fileTransferAutoDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3.5))
+                guard !Task.isCancelled else { return }
+                if fileTransferManager.pendingReceivedFile == nil,
+                   case .completed = fileTransferManager.activeTransfer?.status {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        fileTransferManager.dismissTransfer()
+                    }
+                }
+            }
         }
         .sheet(isPresented: $isTerminalPresented) {
             MacTerminalScreen(session: terminalSession)
@@ -1186,6 +1227,13 @@ struct MacRemoteSessionView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    if let unlockAuthError {
+                        Text(unlockAuthError)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 300)
+                    }
                     if unlockDidNotTake && !isUnlockSubmitting {
                         Text("The Mac is still locked. Check the password and try again.")
                             .font(.system(size: 12))
@@ -1209,27 +1257,7 @@ struct MacRemoteSessionView: View {
             }
         }
         .onDisappear {
-            pendingUnlockPasswordToSave = nil
             didAutoPromptBiometricUnlock = false
-        }
-        .onChange(of: coordinator.hostLockState) { newState in
-            if newState == .unlockedActiveSession {
-                if let toSave = pendingUnlockPasswordToSave, let key = unlockHostKey {
-                    _ = MacUnlockCredentialStore.savePassword(toSave, for: key)
-                    hasSavedUnlockPassword = true
-                }
-                pendingUnlockPasswordToSave = nil
-                unlockPasswordText = ""
-                isUnlockSubmitting = false
-                unlockDidNotTake = false
-                unlockAuthError = nil
-                showsManualUnlockField = false
-                didAutoPromptBiometricUnlock = false
-                unlockPasswordFieldFocused = false
-            } else if newState == .lockedOrLoginWindow, canUnlock {
-                refreshSavedUnlockState()
-                if !hasSavedUnlockPassword { focusUnlockPasswordField() }
-            }
         }
     }
 
@@ -1256,7 +1284,10 @@ struct MacRemoteSessionView: View {
             )
             isUnlockSubmitting = true
             coordinator.sendUnlockPassword(password)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            unlockWatchdogTask?.cancel()
+            unlockWatchdogTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
                 isUnlockSubmitting = false
                 unlockDidNotTake = coordinator.hostLockState == .lockedOrLoginWindow
             }
@@ -1301,7 +1332,10 @@ struct MacRemoteSessionView: View {
         unlockPasswordText = ""
         coordinator.sendUnlockPassword(password)
         // Re-enable after a short window; purge wrong password if Mac stayed locked.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+        unlockWatchdogTask?.cancel()
+        unlockWatchdogTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
             isUnlockSubmitting = false
             if coordinator.hostLockState == .lockedOrLoginWindow {
                 if savedNow, let hostKey {
@@ -1603,28 +1637,52 @@ struct MacRemoteSessionView: View {
 
     private func fileTransferPanel(_ transfer: ClientFileTransferManager.TransferState) -> some View {
         let isActive = fileTransferIsActive(transfer.status)
+        let iconName: String = {
+            switch transfer.status {
+            case .completed: return "checkmark.circle.fill"
+            case .failed: return "exclamationmark.triangle.fill"
+            default: return transfer.direction == .toMac ? "arrow.up.circle.fill" : "arrow.down.circle.fill"
+            }
+        }()
+        let iconColor: Color = {
+            switch transfer.status {
+            case .completed: return .green
+            case .failed: return .orange
+            default: return .white
+            }
+        }()
         return HStack(spacing: 12) {
-            Image(systemName: transfer.direction == .toMac ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+            Image(systemName: iconName)
                 .font(.title3.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(iconColor)
             VStack(alignment: .leading, spacing: 4) {
                 Text(transfer.fileName)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .foregroundStyle(.white)
-                if isActive {
+                if case .sending = transfer.status {
+                    ProgressView(value: transfer.progress)
+                        .progressViewStyle(.linear)
+                        .frame(width: 220)
+                } else if case .receiving = transfer.status {
                     ProgressView(value: transfer.progress)
                         .progressViewStyle(.linear)
                         .frame(width: 220)
                 }
                 Text(fileTransferStatusText(transfer))
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
             }
             if isActive {
                 Button("Cancel") { fileTransferManager.cancelActiveTransfer() }
                     .controlSize(.small)
             } else {
+                if fileTransferManager.pendingReceivedFile != nil {
+                    Button("Save…") { fileTransferManager.retrySavingReceivedFile() }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                }
                 Button("Dismiss") { fileTransferManager.dismissTransfer() }
                     .controlSize(.small)
             }
@@ -1644,11 +1702,13 @@ struct MacRemoteSessionView: View {
 
     private func fileTransferStatusText(_ transfer: ClientFileTransferManager.TransferState) -> String {
         switch transfer.status {
-        case .preparing: return "Preparing…"
-        case .waitingForMac: return "Waiting for host…"
-        case .sending: return "Sending — \(Int(transfer.progress * 100))%"
-        case .receiving: return "Receiving — \(Int(transfer.progress * 100))%"
-        case .completed(let message): return message
+        case .preparing: return "Preparing file…"
+        case .waitingForMac: return "Waiting for \(hostDisplayName) to accept…"
+        case .sending:
+            return "Sending · \(Self.byteString(transfer.transferredBytes)) / \(Self.byteString(transfer.totalBytes)) (\(Int((transfer.progress * 100).rounded()))%)"
+        case .receiving:
+            return "Receiving · \(Self.byteString(transfer.transferredBytes)) / \(Self.byteString(transfer.totalBytes)) (\(Int((transfer.progress * 100).rounded()))%)"
+        case .completed(let message): return message.isEmpty ? "Completed" : message
         case .canceled: return "Canceled"
         case .failed(let message): return message
         }

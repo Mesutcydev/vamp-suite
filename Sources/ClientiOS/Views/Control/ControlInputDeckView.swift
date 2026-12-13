@@ -1472,7 +1472,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     layer = candidate
                     if mode == .systemKeyboard { mode = .keyboard }
                 } label: {
-                    if layer == candidate && mode == .keyboard {
+                    if layer == candidate && (mode == .keyboard || mode == .keyboardAndTrackpad) {
                         Label(candidate.menuTitle, systemImage: "checkmark")
                     } else {
                         Text(candidate.menuTitle)
@@ -1613,11 +1613,11 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     Button {
                         AppHaptics.selection()
                         layer = candidate
-                        mode = .keyboard
+                        if mode != .keyboardAndTrackpad { mode = .keyboard }
                     } label: {
                         Label(
                             candidate.menuTitle,
-                            systemImage: (mode == .keyboard && layer == candidate) ? "checkmark" : "keyboard"
+                            systemImage: ((mode == .keyboard || mode == .keyboardAndTrackpad) && layer == candidate) ? "checkmark" : "keyboard"
                         )
                     }
                 }
@@ -2730,6 +2730,10 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
         private var lastScroll: CGPoint = .zero
         private var lastHover: CGPoint?
         private var isDragging = false
+        private var didFireThreeFingerSwipe = false
+        private weak var singlePanGR: UIPanGestureRecognizer?
+        private weak var scrollPanGR: UIPanGestureRecognizer?
+        private weak var threeFingerPanGR: UIPanGestureRecognizer?
 
         init(_ parent: ControlDeckTrackpadGestureView) {
             self.parent = parent
@@ -2752,25 +2756,25 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.minimumNumberOfTouches = 1
             pan.maximumNumberOfTouches = 1
+            singlePanGR = pan
 
             let scroll = UIPanGestureRecognizer(target: self, action: #selector(handleScroll(_:)))
             scroll.minimumNumberOfTouches = 2
             scroll.maximumNumberOfTouches = 2
+            scrollPanGR = scroll
+
+            let threeFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleThreeFingerPan(_:)))
+            threeFingerPan.minimumNumberOfTouches = 3
+            threeFingerPan.maximumNumberOfTouches = 3
+            threeFingerPanGR = threeFingerPan
+            threeTap.require(toFail: threeFingerPan)
 
             let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
             longPress.minimumPressDuration = 0.38
 
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
 
-            let swipeDirections: [UISwipeGestureRecognizer.Direction] = [.up, .down, .left, .right]
-            let threeSwipes: [UISwipeGestureRecognizer] = swipeDirections.map { dir in
-                let sw = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-                sw.numberOfTouchesRequired = 3
-                sw.direction = dir
-                return sw
-            }
-
-            for gr in ([tap, twoTap, threeTap, pan, scroll, longPress, hover] + threeSwipes) {
+            for gr in [tap, twoTap, threeTap, pan, scroll, threeFingerPan, longPress, hover] {
                 gr.delegate = self
                 view.addGestureRecognizer(gr)
             }
@@ -2792,9 +2796,29 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
         @objc private func handleRightTap() { parent.onRightClick() }
         @objc private func handleMiddleTap() { parent.onMiddleClick() }
 
-        @objc private func handleThreeFingerSwipe(_ gr: UISwipeGestureRecognizer) {
-            if gr.state == .ended {
-                parent.onThreeFingerSwipe(gr.direction)
+        @objc private func handleThreeFingerPan(_ gr: UIPanGestureRecognizer) {
+            guard let view = gr.view else { return }
+            switch gr.state {
+            case .began:
+                didFireThreeFingerSwipe = false
+                if let p = singlePanGR, p.state == .began || p.state == .changed {
+                    p.isEnabled = false; p.isEnabled = true
+                }
+                if let s = scrollPanGR, s.state == .began || s.state == .changed {
+                    s.isEnabled = false; s.isEnabled = true
+                }
+                parent.onTouchLocation(nil)
+            case .changed:
+                guard !didFireThreeFingerSwipe else { return }
+                let t = gr.translation(in: view)
+                guard hypot(t.x, t.y) >= 34 else { return }
+                didFireThreeFingerSwipe = true
+                let direction: UISwipeGestureRecognizer.Direction = abs(t.x) > abs(t.y)
+                    ? (t.x < 0 ? .left : .right)
+                    : (t.y < 0 ? .up : .down)
+                parent.onThreeFingerSwipe(direction)
+            default:
+                didFireThreeFingerSwipe = false
             }
         }
 
@@ -2904,7 +2928,10 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            false
+            if gestureRecognizer === threeFingerPanGR || otherGestureRecognizer === threeFingerPanGR {
+                return true
+            }
+            return false
         }
     }
 }

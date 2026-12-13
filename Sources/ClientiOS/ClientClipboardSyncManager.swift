@@ -111,8 +111,9 @@ final class ClientClipboardSyncManager: ObservableObject {
     // MARK: - Session lifecycle
 
     func activate(sessionID: UUID, send: @escaping (DataChannelEnvelope) throws -> Void) {
-        // App Store edition is View Only: never sync the local clipboard to the host.
-        #if VAMP_APP_STORE
+        // Mac App Store & App Stream Store editions are View Only: never sync the local clipboard to the host.
+        // Vamp Control iOS (VAMP_CONTROL_APP) is gated at runtime by effectiveSessionMode != .viewOnly.
+        #if VAMP_APP_STORE && !VAMP_CONTROL_APP
         return
         #endif
         self.sessionID = sessionID

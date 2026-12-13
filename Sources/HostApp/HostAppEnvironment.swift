@@ -936,12 +936,16 @@ final class HostAppEnvironment: ObservableObject {
         if runtimeStarted, runtimePolicy.supportsBrowserControl {
             browserControlService.start(tailscaleHost: tailscaleInfo?.ipAddress)
         }
+        if clamshellVirtualDisplayEnabled {
+            clamshellVirtualDisplay.activate()
+        }
         #endif
     }
 
     func stopRuntime() async {
         runtimeStarted = false
         #if os(macOS)
+        clamshellVirtualDisplay.deactivate()
         terminalService.sessionDidEnd(notifyClient: true, reason: "host-quit")
         agentSemanticService.sessionDidEnd()
         sessionJournal.flushAll()
@@ -1046,12 +1050,17 @@ final class HostAppEnvironment: ObservableObject {
             return
         }
         #if os(macOS)
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Send"
-        panel.message = "Choose a file to send to the connected client Mac. The client Mac user must approve and choose where to save it."
+        panel.message = "Choose a file to send to the connected device. The recipient must approve and choose where to save it."
         if panel.runModal() == .OK, let url = panel.url {
             outgoingFileTransferController.sendFile(url: url, sessionID: sessionID)
         }

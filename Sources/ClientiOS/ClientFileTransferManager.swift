@@ -133,24 +133,64 @@ final class ClientFileTransferManager: ObservableObject {
         pendingIncomingOffers.removeAll()
     }
 
-    func sendFile(url: URL) {
+    private var localDeviceLabel: String {
+        #if os(macOS)
+        return "this Mac"
+        #else
+        return "this device"
+        #endif
+    }
+
+    private func cleanupTempOutgoingURL(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+        let parent = url.deletingLastPathComponent()
+        if parent.deletingLastPathComponent().lastPathComponent == "VampOutgoingMedia" {
+            try? FileManager.default.removeItem(at: parent)
+        }
+    }
+
+    func acknowledgeLastMessage() {
+        if activeTransfer == nil && incomingPrompt == nil {
+            lastMessage = nil
+        }
+    }
+
+    func sendFile(url: URL, deleteTempAfterSend: Bool = false) {
         guard isEnabled else {
-            lastMessage = "Enable file transfer in Config first."
+            if deleteTempAfterSend { cleanupTempOutgoingURL(url) }
+            lastMessage = "Enable File Transfer in Settings first."
             return
         }
         guard activeTransfer == nil, incomingPrompt == nil, incomingTransferState == nil else {
+            if deleteTempAfterSend { cleanupTempOutgoingURL(url) }
             lastMessage = "Finish the current transfer first."
             return
         }
         guard sessionCoordinator.phase == .receiving || sessionCoordinator.phase == .waitingForMedia,
               let sessionID = sessionCoordinator.activeSessionID else {
+            if deleteTempAfterSend { cleanupTempOutgoingURL(url) }
             lastMessage = "Connect to your Mac before sending a file."
             return
         }
 
         sendingTask?.cancel()
         sendingTask = Task { [weak self] in
-            await self?.runSendFile(url: url, sessionID: sessionID)
+            await self?.runSendFile(url: url, sessionID: sessionID, deleteTempAfterSend: deleteTempAfterSend)
+        }
+    }
+
+    func sendData(_ data: Data, fileName: String) {
+        let safeName = sanitizedFileName(fileName)
+        let transferDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VampOutgoingMedia", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: transferDir, withIntermediateDirectories: true)
+            let tempURL = transferDir.appendingPathComponent(safeName, isDirectory: false)
+            try data.write(to: tempURL, options: .atomic)
+            sendFile(url: tempURL, deleteTempAfterSend: true)
+        } catch {
+            lastMessage = "Couldn’t prepare \(safeName) to send."
         }
     }
 
@@ -200,7 +240,7 @@ final class ClientFileTransferManager: ObservableObject {
                 fileSize: incoming.offer.fileSize,
                 checksum: incoming.offer.checksum,
                 createdAt: Date(),
-                reason: "Transfer canceled on this Mac"
+                reason: "Transfer canceled on \(localDeviceLabel)"
             )
             sendFileTransferMessage(.cancel(cancel))
             cleanupIncomingTransfer(deleteFile: true)
@@ -257,14 +297,14 @@ final class ClientFileTransferManager: ObservableObject {
                 fileSize: offer.fileSize,
                 checksum: offer.checksum,
                 createdAt: Date(),
-                destinationDescription: "Files on this Mac",
+                destinationDescription: "Files on \(localDeviceLabel)",
                 maxChunkSize: incomingChunkSize
             )
             sendFileTransferMessage(.accept(accept))
         } catch {
             pendingIncomingOffers.removeValue(forKey: prompt.id)
             incomingPrompt = nil
-            lastMessage = "Could not prepare secure file storage on this Mac."
+            lastMessage = "Could not prepare secure file storage on \(localDeviceLabel)."
             let reject = FileTransferRejectMessage(
                 transferID: offer.transferID,
                 sessionID: offer.sessionID,
@@ -274,7 +314,7 @@ final class ClientFileTransferManager: ObservableObject {
                 fileSize: offer.fileSize,
                 checksum: offer.checksum,
                 createdAt: Date(),
-                reason: "The client Mac could not prepare secure storage for this file."
+                reason: "The receiving device could not prepare secure storage for this file."
             )
             sendFileTransferMessage(.reject(reject))
         }
@@ -293,7 +333,7 @@ final class ClientFileTransferManager: ObservableObject {
             fileSize: offer.fileSize,
             checksum: offer.checksum,
             createdAt: Date(),
-            reason: "Transfer canceled on this Mac"
+            reason: "Transfer canceled on \(localDeviceLabel)"
         )
         sendFileTransferMessage(.reject(reject))
     }
@@ -312,7 +352,7 @@ final class ClientFileTransferManager: ObservableObject {
             pendingReceivedFile = nil
             isReceivedFileSavePresented = false
             activeTransfer?.status = .completed("Saved to Files")
-            lastMessage = "Saved to Files on your Mac"
+            lastMessage = "Saved to Files on \(localDeviceLabel)"
         case .failure(let error):
             isReceivedFileSavePresented = false
             if let urlError = error as? URLError, urlError.code == .cancelled {
@@ -325,11 +365,14 @@ final class ClientFileTransferManager: ObservableObject {
         }
     }
 
-    private func runSendFile(url: URL, sessionID: UUID) async {
+    private func runSendFile(url: URL, sessionID: UUID, deleteTempAfterSend: Bool = false) async {
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
             if scoped {
                 url.stopAccessingSecurityScopedResource()
+            }
+            if deleteTempAfterSend {
+                cleanupTempOutgoingURL(url)
             }
         }
 
@@ -890,7 +933,12 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     private func loadMetadata(for url: URL) async throws -> PreparedFileMetadata {
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey, .isDirectoryKey])
+        if values.isDirectory == true {
+            throw NSError(domain: "ClientFileTransfer", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Folders can’t be sent directly. Compress it to a ZIP first."
+            ])
+        }
         guard let fileSize = values.fileSize.map(Int64.init) else {
             throw NSError(domain: "ClientFileTransfer", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not read file size"])
         }

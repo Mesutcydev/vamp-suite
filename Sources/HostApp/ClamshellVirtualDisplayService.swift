@@ -112,8 +112,8 @@ final class ClamshellVirtualDisplayService: ObservableObject {
 
         let initDisplaySel = NSSelectorFromString("initWithDescriptor:")
         guard displayClass.instancesRespond(to: initDisplaySel) else { return nil }
-        typealias AllocFn = @convention(c) (AnyClass, Selector) -> AnyObject?
-        typealias InitDisplayFn = @convention(c) (AnyObject, Selector, AnyObject) -> AnyObject?
+        typealias AllocFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+        typealias InitDisplayFn = @convention(c) (UnsafeMutableRawPointer, Selector, AnyObject) -> Unmanaged<AnyObject>?
 
         guard let allocIMP = class_getMethodImplementation(object_getClass(displayClass), NSSelectorFromString("alloc")),
               let initIMP = class_getMethodImplementation(displayClass, initDisplaySel) else {
@@ -122,7 +122,8 @@ final class ClamshellVirtualDisplayService: ObservableObject {
         let allocFn = unsafeBitCast(allocIMP, to: AllocFn.self)
         let initFn = unsafeBitCast(initIMP, to: InitDisplayFn.self)
         guard let rawAllocated = allocFn(displayClass, NSSelectorFromString("alloc")),
-              let displayObj = initFn(rawAllocated, initDisplaySel, descriptor) as? NSObject else {
+              let initialized = initFn(rawAllocated.toOpaque(), initDisplaySel, descriptor),
+              let displayObj = initialized.takeRetainedValue() as? NSObject else {
             return nil
         }
 
@@ -132,7 +133,7 @@ final class ClamshellVirtualDisplayService: ObservableObject {
            displayObj.responds(to: applySel),
            let modeAllocIMP = class_getMethodImplementation(object_getClass(modeClass), NSSelectorFromString("alloc")),
            let modeInitIMP = class_getMethodImplementation(modeClass, initModeSel) {
-            typealias InitModeFn = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> AnyObject?
+            typealias InitModeFn = @convention(c) (UnsafeMutableRawPointer, Selector, UInt32, UInt32, Double) -> Unmanaged<AnyObject>?
             let modeAlloc = unsafeBitCast(modeAllocIMP, to: AllocFn.self)
             let modeInit = unsafeBitCast(modeInitIMP, to: InitModeFn.self)
 
@@ -145,7 +146,7 @@ final class ClamshellVirtualDisplayService: ObservableObject {
             var modes: [AnyObject] = []
             for (w, h, hz) in candidateModes {
                 if let allocated = modeAlloc(modeClass, NSSelectorFromString("alloc")),
-                   let mode = modeInit(allocated, initModeSel, w, h, hz) {
+                   let mode = modeInit(allocated.toOpaque(), initModeSel, w, h, hz)?.takeRetainedValue() {
                     modes.append(mode)
                 }
             }

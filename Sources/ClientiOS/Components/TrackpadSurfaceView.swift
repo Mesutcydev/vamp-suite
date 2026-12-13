@@ -183,6 +183,10 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
         var callbacks: Callbacks
         private var lastPan: CGPoint = .zero
         private var lastTwoFinger: CGPoint = .zero
+        private var didFireThreeFingerSwipe = false
+        private weak var singlePanGR: UIPanGestureRecognizer?
+        private weak var twoFingerPanGR: UIPanGestureRecognizer?
+        private weak var threeFingerPanGR: UIPanGestureRecognizer?
 
         init(_ callbacks: Callbacks) { self.callbacks = callbacks }
 
@@ -212,27 +216,27 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
             pan.minimumNumberOfTouches = 1
             pan.maximumNumberOfTouches = 1
             pan.delegate = self
+            singlePanGR = pan
 
             let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
             twoFingerPan.minimumNumberOfTouches = 2
             twoFingerPan.maximumNumberOfTouches = 2
             twoFingerPan.delegate = self
+            twoFingerPanGR = twoFingerPan
+
+            let threeFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleThreeFingerPan(_:)))
+            threeFingerPan.minimumNumberOfTouches = 3
+            threeFingerPan.maximumNumberOfTouches = 3
+            threeFingerPan.delegate = self
+            threeFingerPanGR = threeFingerPan
+            threeFingerTap.require(toFail: threeFingerPan)
 
             let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
             longPress.minimumPressDuration = 0.5
             longPress.numberOfTouchesRequired = 1
             longPress.delegate = self
 
-            let swipeDirections: [UISwipeGestureRecognizer.Direction] = [.up, .down, .left, .right]
-            let threeSwipes: [UISwipeGestureRecognizer] = swipeDirections.map { dir in
-                let sw = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-                sw.numberOfTouchesRequired = 3
-                sw.direction = dir
-                sw.delegate = self
-                return sw
-            }
-
-            for recognizer in ([singleTap, doubleTap, twoFingerTap, threeFingerTap, pan, twoFingerPan, longPress] + threeSwipes) {
+            for recognizer in [singleTap, doubleTap, twoFingerTap, threeFingerTap, pan, twoFingerPan, threeFingerPan, longPress] {
                 view.addGestureRecognizer(recognizer)
             }
         }
@@ -303,14 +307,38 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
             if g.state == .began { callbacks.onDragLockToggle() }
         }
 
-        @objc private func handleThreeFingerSwipe(_ g: UISwipeGestureRecognizer) {
-            if g.state == .ended { callbacks.onThreeFingerSwipe(g.direction) }
+        @objc private func handleThreeFingerPan(_ g: UIPanGestureRecognizer) {
+            guard let view = g.view else { return }
+            switch g.state {
+            case .began:
+                didFireThreeFingerSwipe = false
+                if let p = singlePanGR, p.state == .began || p.state == .changed {
+                    p.isEnabled = false; p.isEnabled = true
+                }
+                if let s = twoFingerPanGR, s.state == .began || s.state == .changed {
+                    s.isEnabled = false; s.isEnabled = true
+                }
+            case .changed:
+                guard !didFireThreeFingerSwipe else { return }
+                let t = g.translation(in: view)
+                guard hypot(t.x, t.y) >= 34 else { return }
+                didFireThreeFingerSwipe = true
+                let direction: UISwipeGestureRecognizer.Direction = abs(t.x) > abs(t.y)
+                    ? (t.x < 0 ? .left : .right)
+                    : (t.y < 0 ? .up : .down)
+                callbacks.onThreeFingerSwipe(direction)
+            default:
+                didFireThreeFingerSwipe = false
+            }
         }
 
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
+            if gestureRecognizer === threeFingerPanGR || other === threeFingerPanGR {
+                return true
+            }
             // Keep the one-finger move and two-finger scroll from firing together.
             if gestureRecognizer is UIPanGestureRecognizer && other is UIPanGestureRecognizer {
                 return false

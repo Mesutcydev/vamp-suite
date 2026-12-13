@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(PhotosUI) && os(iOS)
+import PhotosUI
+#endif
 
 private extension View {
     @ViewBuilder
@@ -99,12 +102,18 @@ struct MirrorFullscreenStreamView: View {
     @State private var showsManualUnlockField = false
     @State private var didAutoPromptBiometricUnlock = false
     @State private var hasSavedUnlockPassword = false
+    @State private var unlockWatchdogTask: Task<Void, Never>?
     @State private var screenshotStatus = ""
     @State private var showScreenAITools = false
     @StateObject private var terminalSession = ClientTerminalSessionManager()
     @StateObject private var clipboardSync = ClientClipboardSyncManager()
     @StateObject private var fileTransfer: ClientFileTransferManager
     @State private var isFileDropTargeted = false
+#if canImport(PhotosUI) && os(iOS)
+    @State private var isPhotoPickerPresented = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+#endif
+    @State private var transferAutoDismissTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let screenshotService = SessionScreenshotService()
     /// "classic" (default) keeps this view's existing fullscreen UI; "modern" uses the portrait trackpad layout.
@@ -287,7 +296,7 @@ struct MirrorFullscreenStreamView: View {
             }
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
-                    if !isControlsHidden && !isFullScreenTrackpadOnly && sessionCoordinator.hostLockState != .lockedOrLoginWindow,
+                    if !isControlsHidden && !isFullScreenTrackpadOnly && streamingUITheme != "modern" && sessionCoordinator.hostLockState != .lockedOrLoginWindow,
                        let onSwitchMac, switchableMacs.count > 1 {
                         ControlMacSwitcherPill(
                             currentName: sessionCoordinator.connectedHostName ?? "Mac",
@@ -340,9 +349,10 @@ struct MirrorFullscreenStreamView: View {
                                 .font(.system(size: 40, weight: .light))
                                 .foregroundStyle(ControlDesign.primary)
                             Text("Drop to send to \(sessionCoordinator.connectedHostName ?? "Mac")")
-                                .font(.headline.monospaced())
+                                .font(.headline)
                                 .foregroundStyle(.white)
                         }
+                        .fontDesign(.default)
                         .padding(28)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                         .overlay {
@@ -357,6 +367,9 @@ struct MirrorFullscreenStreamView: View {
             .dropDestination(for: URL.self) { urls, _ in
                 guard effectiveSessionMode != .viewOnly, let first = urls.first else { return false }
                 AppHaptics.selection()
+                if urls.count > 1 {
+                    showTransientStatus(String(localized: "Sending first file (one file at a time)"))
+                }
                 fileTransfer.sendFile(url: first)
                 return true
             } isTargeted: { targeted in
@@ -475,6 +488,8 @@ struct MirrorFullscreenStreamView: View {
         }
         .onChangeCompat(of: sessionCoordinator.hostLockState) { newState in
             if newState == .unlockedActiveSession {
+                unlockWatchdogTask?.cancel()
+                unlockWatchdogTask = nil
                 pendingUnlockPasswordToSave = nil
                 unlockPasswordText = ""
                 isUnlockSubmitting = false
@@ -503,6 +518,8 @@ struct MirrorFullscreenStreamView: View {
             if effectiveSessionMode == .viewOnly {
                 activeDeckMode = nil
                 deckDragOffset = 0
+                isFullScreenTrackpadOnly = false
+                isSimulatorTouchMode = false
                 #if os(iOS)
                 if dictation.isRecording { dictation.cancel() }
                 #endif
@@ -513,6 +530,8 @@ struct MirrorFullscreenStreamView: View {
             if effectiveSessionMode == .viewOnly {
                 activeDeckMode = nil
                 deckDragOffset = 0
+                isFullScreenTrackpadOnly = false
+                isSimulatorTouchMode = false
                 #if os(iOS)
                 if dictation.isRecording { dictation.cancel() }
                 #endif
@@ -602,6 +621,10 @@ struct MirrorFullscreenStreamView: View {
                 terminalSession.deactivate()
             }
             clipboardSync.deactivate()
+            unlockWatchdogTask?.cancel()
+            unlockWatchdogTask = nil
+            transferAutoDismissTask?.cancel()
+            transferAutoDismissTask = nil
             fileTransfer.stopObserving()
             sessionCoordinator.onTerminalOutput = nil
             sessionCoordinator.onTerminalReady = nil
@@ -648,6 +671,55 @@ struct MirrorFullscreenStreamView: View {
         ) { result in
             if case .success(let urls) = result, let first = urls.first {
                 fileTransfer.sendFile(url: first)
+            }
+        }
+#if canImport(PhotosUI) && os(iOS)
+        .photosPicker(
+            isPresented: $isPhotoPickerPresented,
+            selection: $selectedPhotoItem,
+            matching: .any(of: [.images, .videos])
+        )
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let item = newItem else { return }
+            selectedPhotoItem = nil
+            Task { @MainActor in
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else {
+                        showTransientStatus(String(localized: "Couldn’t load the selected photo or video."))
+                        return
+                    }
+                    let contentType = item.supportedContentTypes.first
+                    let isVideo = contentType?.conforms(to: .movie) == true || contentType?.conforms(to: .video) == true
+                    let ext = contentType?.preferredFilenameExtension ?? (isVideo ? "mov" : "jpg")
+                    let stamp = Self.mediaTimestampFormatter.string(from: Date())
+                    let prefix = isVideo ? "Video" : "Photo"
+                    fileTransfer.sendData(data, fileName: "\(prefix)-\(stamp).\(ext)")
+                } catch {
+                    showTransientStatus(String(localized: "Couldn’t load the selected media."))
+                }
+            }
+        }
+#endif
+        .onChange(of: fileTransfer.lastMessage) { _, message in
+            guard let message, !message.isEmpty,
+                  fileTransfer.activeTransfer == nil,
+                  fileTransfer.incomingPrompt == nil else { return }
+            showTransientStatus(message)
+            fileTransfer.acknowledgeLastMessage()
+        }
+        .onChange(of: fileTransfer.activeTransfer?.status) { _, status in
+            transferAutoDismissTask?.cancel()
+            transferAutoDismissTask = nil
+            guard case .completed = status, fileTransfer.pendingReceivedFile == nil else { return }
+            transferAutoDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3.5))
+                guard !Task.isCancelled else { return }
+                if fileTransfer.pendingReceivedFile == nil,
+                   case .completed = fileTransfer.activeTransfer?.status {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                        fileTransfer.dismissTransfer()
+                    }
+                }
             }
         }
 #if canImport(UIKit)
@@ -1854,7 +1926,10 @@ struct MirrorFullscreenStreamView: View {
             AppHaptics.selection()
             isUnlockSubmitting = true
             sessionCoordinator.sendUnlockPassword(password)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            unlockWatchdogTask?.cancel()
+            unlockWatchdogTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
                 isUnlockSubmitting = false
                 unlockDidNotTake = sessionCoordinator.hostLockState == .lockedOrLoginWindow
             }
@@ -1898,7 +1973,10 @@ struct MirrorFullscreenStreamView: View {
         isUnlockSubmitting = true
         unlockPasswordText = ""
         sessionCoordinator.sendUnlockPassword(password)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+        unlockWatchdogTask?.cancel()
+        unlockWatchdogTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
             isUnlockSubmitting = false
             let stillLocked = sessionCoordinator.hostLockState == .lockedOrLoginWindow
             unlockDidNotTake = stillLocked
@@ -2312,10 +2390,16 @@ struct MirrorFullscreenStreamView: View {
                         AppHaptics.selection()
                         fileTransfer.isImporterPresented = true
                     }
+#if canImport(PhotosUI) && os(iOS)
+                    Button("Send Photo or Video…", systemImage: "photo.on.rectangle") {
+                        AppHaptics.selection()
+                        isPhotoPickerPresented = true
+                    }
+#endif
                     Button("Paste from iPhone (⌘V)", systemImage: "doc.on.clipboard.fill") {
                         pastePhoneClipboardToMac()
                     }
-                    #if !VAMP_APP_STORE
+                    #if !VAMP_APP_STORE || VAMP_CONTROL_APP
                     Button("Send clipboard to Mac", systemImage: "doc.on.clipboard") { clipboardSync.pushToHost() }
                     Button("Get clipboard from Mac", systemImage: "arrow.down.doc") { clipboardSync.requestFromHost() }
                     #endif
@@ -2381,110 +2465,246 @@ struct MirrorFullscreenStreamView: View {
         }
     }
 
+    private static let mediaTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
+    private func showTransientStatus(_ message: String, duration: TimeInterval = 3.0) {
+        screenshotStatus = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            if screenshotStatus == message { screenshotStatus = "" }
+        }
+    }
+
+    private func fileTransferPhaseLabel(_ transfer: ClientFileTransferManager.TransferState) -> String {
+        let hostName = sessionCoordinator.connectedHostName ?? "Mac"
+        switch transfer.status {
+        case .preparing:
+            return String(localized: "Preparing file…")
+        case .waitingForMac:
+            return String(localized: "Waiting for \(hostName) to accept…")
+        case .sending:
+            let sent = ByteCountFormatter.string(fromByteCount: transfer.transferredBytes, countStyle: .file)
+            let total = ByteCountFormatter.string(fromByteCount: transfer.totalBytes, countStyle: .file)
+            return String(localized: "Sending · \(sent) / \(total)")
+        case .receiving:
+            let received = ByteCountFormatter.string(fromByteCount: transfer.transferredBytes, countStyle: .file)
+            let total = ByteCountFormatter.string(fromByteCount: transfer.totalBytes, countStyle: .file)
+            return String(localized: "Receiving · \(received) / \(total)")
+        case .completed(let detail):
+            return detail.isEmpty ? String(localized: "Completed") : detail
+        case .canceled:
+            return String(localized: "Canceled")
+        case .failed(let reason):
+            return reason
+        }
+    }
+
     @ViewBuilder
     private var fileTransferBanner: some View {
         if let prompt = fileTransfer.incomingPrompt {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.down.doc.fill")
-                    .foregroundStyle(ControlDesign.primary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(prompt.fileName)
-                        .font(.caption.weight(.semibold).monospaced())
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text("Incoming file (\(ByteCountFormatter.string(fromByteCount: prompt.fileSize, countStyle: .file)))")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                Button("Accept") {
-                    AppHaptics.selection()
-                    fileTransfer.acceptIncomingTransfer()
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 30)
-                .background(.white, in: Capsule())
+            let hostName = sessionCoordinator.connectedHostName ?? "Mac"
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ControlDesign.primary.opacity(0.18))
+                        Image(systemName: "arrow.down.doc.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(ControlDesign.primary)
+                    }
+                    .frame(width: 34, height: 34)
 
-                Button {
-                    AppHaptics.selection()
-                    fileTransfer.rejectIncomingTransfer()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 30, height: 30)
-                        .background(Color.white.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.78), in: Capsule())
-            .controlGlass(radius: 24)
-            .transition(.opacity)
-        } else if let transfer = fileTransfer.activeTransfer {
-            HStack(spacing: 10) {
-                Image(systemName: transfer.direction == .toMac ? "arrow.up.doc.fill" : "arrow.down.doc.fill")
-                    .foregroundStyle(ControlDesign.primary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(transfer.fileName)
-                        .font(.caption.weight(.semibold).monospaced())
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    switch transfer.status {
-                    case .preparing, .waitingForMac, .sending, .receiving:
-                        ProgressView(value: transfer.progress)
-                            .tint(ControlDesign.primary)
-                            .frame(width: 120)
-                    case .completed(let detail):
-                        Text(detail.isEmpty ? "Completed" : detail)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(ControlDesign.available)
-                    case .canceled:
-                        Text("Canceled")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.white.opacity(0.7))
-                    case .failed(let reason):
-                        Text(reason)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(ControlDesign.caution)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(prompt.fileName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("From \(hostName) · \(ByteCountFormatter.string(fromByteCount: prompt.fileSize, countStyle: .file))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.72))
                             .lineLimit(1)
                     }
+                    Spacer(minLength: 0)
                 }
-                if fileTransfer.pendingReceivedFile != nil {
-                    Button("Save") {
-                        fileTransfer.retrySavingReceivedFile()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 28)
-                    .background(.white, in: Capsule())
-                }
-                switch transfer.status {
-                case .preparing, .waitingForMac, .sending, .receiving:
-                    Button("Cancel") { fileTransfer.cancelActiveTransfer() }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                case .completed, .canceled, .failed:
+
+                HStack(spacing: 8) {
                     Button {
-                        fileTransfer.dismissTransfer()
+                        AppHaptics.selection()
+                        fileTransfer.rejectIncomingTransfer()
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 28, height: 28)
-                            .background(Color.white.opacity(0.14), in: Circle())
+                        Text("Decline")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        AppHaptics.selection()
+                        fileTransfer.acceptIncomingTransfer()
+                    } label: {
+                        Text("Accept")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(ControlDesign.primary, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.78), in: Capsule())
-            .controlGlass(radius: 24)
-            .transition(.opacity)
+            .padding(14)
+            .frame(maxWidth: 340)
+            .background(
+                RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
+                    .fill(Color.black.opacity(0.84))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+            .fontDesign(.default)
+            .padding(.horizontal, 16)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        } else if let transfer = fileTransfer.activeTransfer {
+            let isProgressActive: Bool = {
+                switch transfer.status {
+                case .preparing, .waitingForMac, .sending, .receiving: return true
+                case .completed, .canceled, .failed: return false
+                }
+            }()
+            let isIndeterminate: Bool = {
+                switch transfer.status {
+                case .preparing, .waitingForMac: return true
+                default: return false
+                }
+            }()
+            let badgeIcon: String = {
+                switch transfer.status {
+                case .completed: return "checkmark.circle.fill"
+                case .failed: return "exclamationmark.triangle.fill"
+                default: return transfer.direction == .toMac ? "arrow.up.doc.fill" : "arrow.down.doc.fill"
+                }
+            }()
+            let badgeTint: Color = {
+                switch transfer.status {
+                case .completed: return ControlDesign.available
+                case .failed: return ControlDesign.caution
+                case .canceled: return .white.opacity(0.65)
+                default: return ControlDesign.primary
+                }
+            }()
+            let subtitleTint: Color = {
+                switch transfer.status {
+                case .completed: return ControlDesign.available
+                case .failed: return ControlDesign.caution
+                default: return .white.opacity(0.72)
+                }
+            }()
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(badgeTint.opacity(0.18))
+                        Image(systemName: badgeIcon)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(badgeTint)
+                    }
+                    .frame(width: 34, height: 34)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(transfer.fileName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(fileTransferPhaseLabel(transfer))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(subtitleTint)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+
+                    if isProgressActive {
+                        if isIndeterminate {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white.opacity(0.85))
+                        } else {
+                            Text("\(Int((transfer.progress * 100).rounded()))%")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.88))
+                        }
+                        Button {
+                            AppHaptics.selection()
+                            fileTransfer.cancelActiveTransfer()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 28, height: 28)
+                                .background(Color.white.opacity(0.12), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Cancel transfer")
+                    } else {
+                        if fileTransfer.pendingReceivedFile != nil {
+                            Button {
+                                AppHaptics.selection()
+                                fileTransfer.retrySavingReceivedFile()
+                            } label: {
+                                Text("Save")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 28)
+                                    .background(ControlDesign.primary, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Button {
+                            AppHaptics.selection()
+                            fileTransfer.dismissTransfer()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 28, height: 28)
+                                .background(Color.white.opacity(0.12), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss")
+                    }
+                }
+
+                if case .sending = transfer.status {
+                    ProgressView(value: transfer.progress)
+                        .tint(ControlDesign.primary)
+                } else if case .receiving = transfer.status {
+                    ProgressView(value: transfer.progress)
+                        .tint(ControlDesign.primary)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: 340)
+            .background(
+                RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
+                    .fill(Color.black.opacity(0.84))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+            .fontDesign(.default)
+            .padding(.horizontal, 16)
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
@@ -2549,7 +2769,7 @@ struct MirrorFullscreenStreamView: View {
             return
         }
         AppHaptics.selection()
-        #if !VAMP_APP_STORE
+        #if !VAMP_APP_STORE || VAMP_CONTROL_APP
         if clipboardSync.pushTextToHost(text) {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(70))

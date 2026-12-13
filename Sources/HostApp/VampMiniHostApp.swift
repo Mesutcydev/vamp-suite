@@ -105,6 +105,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     private var popover: NSPopover?
     private var phaseObserver: AnyCancellable?
     private var trustPromptObserver: AnyCancellable?
+    private var filePromptObserver: AnyCancellable?
     private var permissionObserver: AnyCancellable?
     private let updater = VampSyncUpdater()
     private weak var statusDotView: VampSyncMenuBarStatusDotView?
@@ -194,7 +195,20 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         trustPromptObserver = environment.$pendingTrustPrompt
             .receive(on: RunLoop.main)
             .sink { [weak self] prompt in
-                self?.popover?.behavior = prompt == nil ? .transient : .semitransient
+                let hasPendingPrompt = (prompt != nil) || (self?.environment?.fileTransferStore.pendingPrompt != nil)
+                self?.popover?.behavior = hasPendingPrompt ? .semitransient : .transient
+                self?.updateStatusItem()
+                guard prompt != nil else { return }
+                DispatchQueue.main.async { [weak self] in
+                    self?.showTrustPromptPopover()
+                }
+            }
+
+        filePromptObserver = environment.fileTransferStore.$pendingPrompt
+            .receive(on: RunLoop.main)
+            .sink { [weak self] prompt in
+                let hasPendingPrompt = (prompt != nil) || (self?.environment?.pendingTrustPrompt != nil)
+                self?.popover?.behavior = hasPendingPrompt ? .semitransient : .transient
                 self?.updateStatusItem()
                 guard prompt != nil else { return }
                 DispatchQueue.main.async { [weak self] in
@@ -234,7 +248,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         // problem worth flagging in the menu bar, not only inside the closed panel.
         if environment.sessionCoordinator.phase == .error || !environment.permissionsViewModel.blockers.isEmpty {
             dotState = .problem
-        } else if environment.pendingTrustPrompt != nil {
+        } else if environment.pendingTrustPrompt != nil || environment.fileTransferStore.pendingPrompt != nil {
             dotState = .approval
         } else if environment.sessionCoordinator.phase == .streaming {
             dotState = .streaming
@@ -672,6 +686,9 @@ private struct VampSyncCompanionPopover: View {
     let updater: VampSyncUpdater
     @ObservedObject private var permissionsViewModel: HostPermissionsViewModel
     @ObservedObject private var sessionCoordinator: HostSessionCoordinator
+    @ObservedObject private var fileTransferStore: HostFileTransferStore
+    @ObservedObject private var fileTransferSettings: HostFileTransferSettingsStore
+    @ObservedObject private var outgoingFileTransfer: HostOutgoingFileTransferController
     let onClose: () -> Void
 
     @State private var page: VampSyncPanelPage = .home
@@ -689,6 +706,7 @@ private struct VampSyncCompanionPopover: View {
     @State private var framesPerSecond: Int?
     @State private var contentHeight: CGFloat = 0
     @State private var networkHovering = false
+    @State private var dismissedIncomingHistoryID: UUID?
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("vampSyncAppearance") private var appearance = VampSyncAppearance.system
     @AppStorage("host.remoteUnlock.enabled") private var remoteUnlockEnabled = false
@@ -713,6 +731,9 @@ private struct VampSyncCompanionPopover: View {
         self.onClose = onClose
         _permissionsViewModel = ObservedObject(wrappedValue: environment.permissionsViewModel)
         _sessionCoordinator = ObservedObject(wrappedValue: environment.sessionCoordinator)
+        _fileTransferStore = ObservedObject(wrappedValue: environment.fileTransferStore)
+        _fileTransferSettings = ObservedObject(wrappedValue: environment.fileTransferSettings)
+        _outgoingFileTransfer = ObservedObject(wrappedValue: environment.outgoingFileTransferController)
     }
 
     var body: some View {
@@ -745,8 +766,12 @@ private struct VampSyncCompanionPopover: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await permissionsViewModel.refresh(requestOSPromptIfNeeded: false) }
         }
-        .onChange(of: environment.pendingTrustPrompt?.id) { _ in
+        .onChange(of: environment.pendingTrustPrompt?.id) { promptID in
+            if promptID != nil { page = .home }
             Task { await refreshPeers() }
+        }
+        .onChange(of: fileTransferStore.pendingPrompt?.id) { promptID in
+            if promptID != nil { page = .home }
         }
         .confirmationDialog(
             pendingHostAction == .restart ? "Restart Vamp Sync?" : "Stop hosting?",
@@ -812,12 +837,21 @@ private struct VampSyncCompanionPopover: View {
             )
             VampSyncMenuDivider()
             infoRows
+        } else if let filePrompt = fileTransferStore.pendingPrompt {
+            VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: "Incoming file", tone: .attention) {
+                headerLogo
+            }
+            VampSyncMenuDivider()
+            incomingFileApprovalSection(filePrompt)
+            VampSyncMenuDivider()
+            infoRows
         } else {
             VampSyncMenuHeader(title: VampProductIdentity.syncName, statusLabel: statusLabel, tone: statusTone) {
                 headerLogo
             }
             VampSyncMenuDivider()
             if state != .ready { statusRow }
+            fileTransferStatusSection
             infoRows
             VampSyncMenuDivider()
             if isRuntimeActive { pairSection }
@@ -845,6 +879,146 @@ private struct VampSyncCompanionPopover: View {
         networkRow
         VampSyncMenuRow(label: "Paired devices", value: pairedDevicesValue, accessory: .push) {
             page = .devices
+        }
+        if isClientAttached && !environment.runtimePolicy.isSandboxedDistribution && fileTransferSettings.isEnabled {
+            VampSyncMenuRow(label: "Send file…", value: "to device") {
+                Task { @MainActor in
+                    await environment.sendFileToConnectedClient()
+                }
+            }
+        }
+    }
+
+    private func incomingFileApprovalSection(_ prompt: HostIncomingTransferPrompt) -> some View {
+        let palette = VampSyncMenuPalette(colorScheme: colorScheme)
+        let sizeText = ByteCountFormatter.string(fromByteCount: prompt.fileSize, countStyle: .file)
+        return VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(prompt.fileName)
+                    .font(VampSyncMenuFont.text(14).weight(.medium))
+                    .foregroundStyle(palette.primary)
+                    .lineLimit(2)
+                Text("\(sizeText) · Save to \(prompt.destinationDescription)")
+                    .font(VampSyncMenuFont.text(12))
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button("Accept") {
+                    environment.resolveFileTransferPrompt(approved: true)
+                }
+                .buttonStyle(VampSyncMenuButtonStyle(fill: palette.actionFill, ink: palette.actionInk))
+                Button("Decline") {
+                    environment.resolveFileTransferPrompt(approved: false)
+                }
+                .buttonStyle(VampSyncMenuButtonStyle(fill: palette.rowHover, ink: palette.primary))
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.vertical, VampSyncMenuMetrics.rowPaddingV + 2)
+        .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+    }
+
+    @ViewBuilder private var fileTransferStatusSection: some View {
+        let palette = VampSyncMenuPalette(colorScheme: colorScheme)
+        if let outgoing = outgoingFileTransfer.activeTransfer {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Sending \(outgoing.fileName)")
+                        .font(VampSyncMenuFont.text(13).weight(.medium))
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                    switch outgoing.status {
+                    case .preparing:
+                        Text("Preparing file…")
+                            .font(VampSyncMenuFont.text(12))
+                            .foregroundStyle(palette.secondary)
+                    case .waitingForClient:
+                        Text("Waiting for device to accept…")
+                            .font(VampSyncMenuFont.text(12))
+                            .foregroundStyle(palette.secondary)
+                    case .sending:
+                        let pct = Int((outgoing.progress * 100).rounded())
+                        Text("\(pct)% · \(ByteCountFormatter.string(fromByteCount: outgoing.transferredBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: outgoing.totalBytes, countStyle: .file))")
+                            .font(VampSyncMenuFont.text(12))
+                            .foregroundStyle(palette.secondary)
+                    case .completed(let detail):
+                        Text(detail.isEmpty ? "Sent" : detail)
+                            .font(VampSyncMenuFont.text(12))
+                            .foregroundStyle(palette.secondary)
+                    case .canceled:
+                        Text("Canceled")
+                            .font(VampSyncMenuFont.text(12))
+                            .foregroundStyle(palette.secondary)
+                    case .failed(let reason):
+                        Text(reason)
+                            .font(VampSyncMenuFont.text(12))
+                            .foregroundStyle(palette.attentionInk)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 8)
+                switch outgoing.status {
+                case .preparing, .waitingForClient, .sending:
+                    Button("Cancel") {
+                        if let sessionID = sessionCoordinator.activeSessionID {
+                            outgoingFileTransfer.cancelActiveTransfer(sessionID: sessionID)
+                        }
+                    }
+                        .buttonStyle(VampSyncMenuButtonStyle(fill: palette.rowHover, ink: palette.primary))
+                case .completed, .canceled, .failed:
+                    Button("Done") { outgoingFileTransfer.dismissTransfer() }
+                        .buttonStyle(VampSyncMenuButtonStyle(fill: palette.rowHover, ink: palette.primary))
+                }
+            }
+            .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+            .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+            VampSyncMenuDivider()
+        } else if let incoming = fileTransferStore.activeTransferSummary {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(incoming.fileName)
+                        .font(VampSyncMenuFont.text(13).weight(.medium))
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                    let pct = incoming.totalBytes > 0
+                        ? Int((Double(incoming.transferredBytes) / Double(incoming.totalBytes) * 100).rounded())
+                        : 0
+                    Text(incoming.detail ?? "Receiving · \(pct)%")
+                        .font(VampSyncMenuFont.text(12))
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+            }
+            .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+            .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+            VampSyncMenuDivider()
+        } else if let recent = fileTransferStore.history.first,
+                  recent.status == .completed,
+                  recent.savedFileURL != nil,
+                  recent.id != dismissedIncomingHistoryID,
+                  Date().timeIntervalSince(recent.updatedAt) < 120 {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(recent.fileName)
+                        .font(VampSyncMenuFont.text(13).weight(.medium))
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                    Text("Saved to \(recent.destinationDescription)")
+                        .font(VampSyncMenuFont.text(12))
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button("Show") { fileTransferStore.reveal(recent) }
+                    .buttonStyle(VampSyncMenuButtonStyle(fill: palette.rowHover, ink: palette.primary))
+                Button("Done") { dismissedIncomingHistoryID = recent.id }
+                    .buttonStyle(VampSyncMenuButtonStyle(fill: palette.rowHover, ink: palette.primary))
+            }
+            .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+            .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+            VampSyncMenuDivider()
         }
     }
 
@@ -1136,7 +1310,7 @@ private struct VampSyncCompanionPopover: View {
                 VampSyncMenuDivider()
                 accessToggleRow(
                     title: "Remote Unlock",
-                    detail: "Let a paired device unlock this Mac with your login password. Passwords are never stored.",
+                    detail: "Let a paired device unlock this Mac with your login password. Passwords are never stored on this Mac.",
                     isOn: $remoteUnlockEnabled
                 )
             }
@@ -1151,6 +1325,32 @@ private struct VampSyncCompanionPopover: View {
                         set: { environment.setClamshellVirtualDisplayEnabled($0) }
                     )
                 )
+            }
+
+            if !environment.runtimePolicy.isSandboxedDistribution {
+                VampSyncMenuDivider()
+                accessToggleRow(
+                    title: "File Transfer",
+                    detail: "Allow paired devices to send and receive files during a session.",
+                    isOn: $fileTransferSettings.isEnabled
+                )
+                if fileTransferSettings.isEnabled {
+                    VampSyncMenuDivider()
+                    accessToggleRow(
+                        title: "Confirm Incoming Files",
+                        detail: "Ask before saving a file from a paired device. Turn off to save directly.",
+                        isOn: $fileTransferSettings.requireConfirmation
+                    )
+                    VampSyncMenuDivider()
+                    VampSyncMenuRow(
+                        label: "Save folder",
+                        value: fileTransferSettings.effectiveSaveLocationDisplayName
+                    ) {
+                        Task { @MainActor in
+                            await fileTransferSettings.chooseSaveLocation()
+                        }
+                    }
+                }
             }
         }
     }

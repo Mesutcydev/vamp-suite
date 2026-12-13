@@ -540,6 +540,11 @@ struct ControlHomeView: View {
                             return
                         } else if pendingAction == .lockScreen {
                             notice = String(localized: "Locked \(hostName).")
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(500))
+                                closeSession()
+                            }
+                            return
                         }
                     } else {
                         notice = String(localized: "\(hostName) is in View Only mode and can’t run remote power commands.")
@@ -555,6 +560,7 @@ struct ControlHomeView: View {
                 AppHaptics.selection()
             case .error:
                 connectingHost = nil
+                pendingPostConnectShortcut = nil
                 let message = coordinator.blockedState?.message ?? coordinator.errorMessage
                     ?? String(localized: "Couldn’t reach your Mac. Check that Vamp Sync is open and try again.")
                 notice = message.replacingOccurrences(of: "Vamp Host", with: "Vamp Sync")
@@ -1349,6 +1355,7 @@ struct ControlHomeView: View {
 
     private func cancelConnection() {
         connectionTask?.cancel()
+        pendingPostConnectShortcut = nil
         companion.cancelConnectionAttempt()
         notice = nil
         if connectingHost != nil || coordinator.pendingHostConfirmation != nil {
