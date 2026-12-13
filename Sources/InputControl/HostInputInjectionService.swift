@@ -76,6 +76,11 @@ public final class HostInputInjectionService: InputInjectionServiceProtocol, @un
             throw InputInjectionError.accessibilityNotGranted
         }
 
+        if shortcut.action == .sleepMac {
+            try triggerHostSleep()
+            return
+        }
+
         let (keyCode, baseModifiers) = shortcutKeyMapping(shortcut.action)
         let combinedModifiers = KeyboardModifierFlags(
             rawValue: baseModifiers.rawValue | shortcut.modifiers.rawValue
@@ -83,6 +88,20 @@ public final class HostInputInjectionService: InputInjectionServiceProtocol, @un
 
         try bridge.postKeyEvent(keyCode: keyCode, action: .down, modifiers: combinedModifiers)
         try bridge.postKeyEvent(keyCode: keyCode, action: .up, modifiers: combinedModifiers)
+    }
+
+    private func triggerHostSleep() throws {
+        #if os(macOS)
+        guard ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil else {
+            throw InputInjectionError.invalidCommand("Sleep is unavailable in sandboxed Store builds")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["sleepnow"]
+        try process.run()
+        #else
+        throw InputInjectionError.invalidCommand("Sleep is only supported on macOS")
+        #endif
     }
 
     // MARK: - Command Execution
@@ -126,8 +145,13 @@ public final class HostInputInjectionService: InputInjectionServiceProtocol, @un
         case .redo:        return (6,   [.command, .shift])       // Cmd+Shift+Z
         case .spotlight:   return (49,  .command)                 // Cmd+Space
         case .appSwitcher: return (48,  .command)                 // Cmd+Tab
-        case .showDesktop: return (103, [])                       // F11
-        case .lockScreen:  return (12,  [.command, .control])     // Cmd+Ctrl+Q
+        case .showDesktop:    return (103, [])                       // F11
+        case .lockScreen:     return (12,  [.command, .control])     // Cmd+Ctrl+Q
+        case .missionControl: return (126, [.control])               // Ctrl+Up
+        case .appExpose:      return (125, [.control])               // Ctrl+Down
+        case .spaceLeft:      return (123, [.control])               // Ctrl+Left
+        case .spaceRight:     return (124, [.control])               // Ctrl+Right
+        case .sleepMac:       return (12,  [.command, .control])     // Handled via pmset sleepnow
         }
     }
 }

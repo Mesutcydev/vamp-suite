@@ -210,6 +210,15 @@ public enum SSHTunnelKeyStore {
         map.removeValue(forKey: key)
         UserDefaults.standard.set(map, forKey: hostPinsDefaultsKey)
     }
+
+    public static func allPinnedFingerprints() -> [(hostPort: String, fingerprint: String)] {
+        let map = (UserDefaults.standard.dictionary(forKey: hostPinsDefaultsKey) as? [String: String]) ?? [:]
+        return map.sorted { $0.key < $1.key }.map { (hostPort: $0.key, fingerprint: $0.value) }
+    }
+
+    public static func clearAllPinnedFingerprints() {
+        UserDefaults.standard.removeObject(forKey: hostPinsDefaultsKey)
+    }
 }
 
 // MARK: - SSH Binary Wire Helpers (RFC 4251)

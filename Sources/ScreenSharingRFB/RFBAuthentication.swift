@@ -42,19 +42,37 @@ public struct RFBCredentials: Sendable, Equatable {
 public enum RFBAuthError: LocalizedError, Equatable, Sendable {
     case noSupportedSecurityType(offered: [UInt8])
     case usernameRequiredForMacAuth
+    case vncPasswordNotEnabledOnMac
     case passwordRequired
     case malformedARDParameters
     case cryptoFailure(Int32)
     case randomGenerationFailed
     case authenticationRejected(String?)
 
+    private static func securityTypeLabel(_ raw: UInt8) -> String {
+        switch raw {
+        case 1: return "None"
+        case 2: return "VNC Password"
+        case 16: return "Tight"
+        case 18: return "TLS"
+        case 19: return "VeNCrypt"
+        case 30: return "Apple ARD"
+        case 33: return "Apple DH"
+        case 35: return "Apple SRP"
+        case 36: return "Kerberos"
+        default: return "Type \(raw)"
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .noSupportedSecurityType(let offered):
-            let list = offered.map(String.init).joined(separator: ", ")
+            let list = offered.map(Self.securityTypeLabel).joined(separator: ", ")
             return "This Mac offered unsupported Screen Sharing authentication (\(list)). Enable Screen Sharing in System Settings → General → Sharing."
         case .usernameRequiredForMacAuth:
-            return "Enter your Mac’s account username and password to sign in to Screen Sharing."
+            return "Enter your Mac’s short account username and login password to sign in to Screen Sharing."
+        case .vncPasswordNotEnabledOnMac:
+            return "This Mac does not have VNC Password enabled. Switch to Mac Account sign-in, or enable “VNC viewers may control screen with password” in macOS Screen Sharing → ⓘ."
         case .passwordRequired:
             return "Enter a password to sign in to Screen Sharing."
         case .malformedARDParameters:
@@ -67,7 +85,7 @@ public enum RFBAuthError: LocalizedError, Equatable, Sendable {
             if let reason, !reason.isEmpty {
                 return "Sign-in failed: \(reason)"
             }
-            return "Sign-in failed. Check your Mac account username and password (or VNC password) and try again."
+            return "Sign-in failed. Check your Mac short username and login password (or VNC password) and try again."
         }
     }
 }
@@ -134,10 +152,7 @@ public enum RFBAuthentication {
                 return .vncAuth
             }
             if hasARD {
-                if credentials.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    throw RFBAuthError.usernameRequiredForMacAuth
-                }
-                return .appleARD
+                throw RFBAuthError.vncPasswordNotEnabledOnMac
             }
             if hasNone { return .none }
 

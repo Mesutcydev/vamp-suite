@@ -68,6 +68,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: "Copyright © 2026 Vamp contributors."
         NSCameraUsageDescription: "$(VAMP_DISPLAY_NAME) uses the camera to scan private Sync, Assistant, or Companion pairing QR codes."
+        NSFaceIDUsageDescription: "Use Face ID to unlock your paired Mac remotely."
         NSLocalNetworkUsageDescription: "$(VAMP_DISPLAY_NAME) uses your local network to discover and connect to Macs running Sync, Assistant, or Companion."
         # No NSAppTransportSecurity exception. Vamp Assistant is a plain-HTTP peer on port 9575, and
         # URLSession would need NSAllowsArbitraryLoads for a Tailscale 100.x address (nothing narrower

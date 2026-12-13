@@ -64,6 +64,7 @@ targets:
           - "CrashSafeStartupDiagnostics.swift"
           - "DisplayLayoutViewModel.swift"
           - "HostsListViewModel.swift"
+          - "MacUnlockCredentialStore.swift"
           - "Models/Display.swift"
           - "Models/Host.swift"
           - "Models/Session.swift"
@@ -78,8 +79,8 @@ targets:
       - path: Sources/ClientiOS/Localizable.xcstrings
     settings:
       base:
-        MARKETING_VERSION: 2.0.0
-        CURRENT_PROJECT_VERSION: 79
+        MARKETING_VERSION: 2.1.0
+        CURRENT_PROJECT_VERSION: 80
         VAMP_DISTRIBUTION_CHANNEL: website
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.macclient
         PRODUCT_NAME: Vamp Control macOS

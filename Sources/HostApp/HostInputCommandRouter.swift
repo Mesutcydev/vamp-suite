@@ -296,6 +296,8 @@ final class HostInputCommandRouter: @unchecked Sendable {
                     self.traceHandler?("router.envelope.received")
                     #endif
                     await self.handleInputEnvelope(envelope)
+                case .shortcutCommand:
+                    await self.handleShortcutEnvelope(envelope)
                 case .ping:
                     await self.handlePingEnvelope(envelope)
                 case .chatMessage:
@@ -500,6 +502,58 @@ final class HostInputCommandRouter: @unchecked Sendable {
         } catch {
             rejectCommand(reason: "Injection failed: \(error.localizedDescription)")
             logger.warning("Input injection failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleShortcutEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard envelope.hasAcceptableTimestamp else {
+            rejectCommand(reason: "Timestamp out of acceptable window")
+            return
+        }
+        guard validateControlEnvelopeAuth(envelope) else {
+            rejectCommand(reason: "Control channel authentication required")
+            return
+        }
+
+        let shortcutMessage: ShortcutCommandMessage
+        do {
+            shortcutMessage = try envelope.decodeShortcutCommand()
+        } catch {
+            rejectCommand(reason: "Shortcut decode failed: \(error.localizedDescription)")
+            return
+        }
+
+        let rejection = InputCommandValidation.validateRouting(
+            commandSessionID: shortcutMessage.sessionID,
+            activeSessionID: activeSessionID,
+            isRouterEnabled: isEnabled,
+            connectionState: webRTCSessionManager.connectionState
+        )
+        if let rejection {
+            rejectCommand(reason: "\(rejection)")
+            return
+        }
+
+        if modeProvider.currentMode.blocksRemoteInput {
+            rejectCommand(reason: "Remote shortcut blocked by view-only mode")
+            return
+        }
+
+        // Allow sleepMac even if the screen is already locked; all other shortcuts respect lock-screen guard.
+        if shortcutMessage.command.action != .sleepMac {
+            let currentLockState = lockStateProvider()
+            if currentLockState.blocksRemoteInput {
+                rejectCommand(reason: "Mac is locked: \(currentLockState.rawValue)")
+                return
+            }
+        }
+
+        do {
+            try await inputService.perform(shortcutMessage.command)
+            incrementProcessedCount()
+        } catch {
+            rejectCommand(reason: "Shortcut failed: \(error.localizedDescription)")
+            logger.warning("Shortcut execution failed: \(error.localizedDescription)")
         }
     }
 

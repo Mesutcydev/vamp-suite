@@ -4,6 +4,7 @@ import CoreMedia
 import CoreGraphics
 import Foundation
 import IOKit.pwr_mgt
+import ImageIO
 import ScreenCaptureKit
 import SharedModels
 import os
@@ -415,6 +416,24 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
             logger.warning("Screen buffer without readable frame status — forwarding as complete")
         }
         handleFrame(sampleBuffer, displayID: displayID)
+    }
+
+    /// Diagnostic for the macOS 27.3 beta 3 zero-frame regression: while
+    /// ScreenCaptureKit reports a live stream but delivers nothing, check
+    /// whether the legacy CoreGraphics capture path still sees pixels.
+    /// Writes /tmp/vampsync-legacy-capture.png when it does.
+    public func legacyCaptureProbe() {
+        let displayID = CGMainDisplayID()
+        guard let image = CGDisplayCreateImage(displayID) else {
+            logger.error("Legacy CG capture probe: CGDisplayCreateImage returned nil")
+            return
+        }
+        logger.warning("Legacy CG capture probe: image \(image.width)x\(image.height) bytesPerRow=\(image.bytesPerRow)")
+        let url = URL(fileURLWithPath: "/tmp/vampsync-legacy-capture.png") as CFURL
+        if let destination = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, image, nil)
+            CGImageDestinationFinalize(destination)
+        }
     }
 
     func handleAudioBuffer(_ sampleBuffer: CMSampleBuffer) {

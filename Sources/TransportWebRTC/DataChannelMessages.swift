@@ -8,6 +8,7 @@ import SharedProtocol
 public enum DataChannelMessageKind: String, Codable, Hashable, Sendable {
     case controlAuth
     case inputCommand
+    case shortcutCommand
     case ping
     case pong
     case hostStatus
@@ -87,7 +88,7 @@ public enum DataChannelMessageKind: String, Codable, Hashable, Sendable {
     /// or operate a PTY must be MACed after the session handshake.
     public var requiresControlChannelAuthentication: Bool {
         switch self {
-        case .inputCommand, .chatMessage, .qualityAdjust, .fileTransfer,
+        case .inputCommand, .shortcutCommand, .chatMessage, .qualityAdjust, .fileTransfer,
              .displaySwitch, .setActiveDisplays, .requestKeyframe,
              .unlockPassword, .clipboardSync, .clipboardRequest,
              .terminalOpen, .terminalReady, .terminalInput, .terminalOutput,
@@ -145,6 +146,14 @@ extension DataChannelEnvelope {
     public static func inputCommand(_ message: InputCommandMessage) throws -> DataChannelEnvelope {
         DataChannelEnvelope(
             kind: .inputCommand,
+            sessionID: message.sessionID,
+            payload: try makeEncoder().encode(message)
+        )
+    }
+
+    public static func shortcutCommand(_ message: ShortcutCommandMessage) throws -> DataChannelEnvelope {
+        DataChannelEnvelope(
+            kind: .shortcutCommand,
             sessionID: message.sessionID,
             payload: try makeEncoder().encode(message)
         )
@@ -500,6 +509,10 @@ extension DataChannelEnvelope {
 
     public func decodeControlAuth() throws -> ControlChannelAuthMessage {
         try Self.makeDecoder().decode(ControlChannelAuthMessage.self, from: payload)
+    }
+
+    public func decodeShortcutCommand() throws -> ShortcutCommandMessage {
+        try Self.makeDecoder().decode(ShortcutCommandMessage.self, from: payload)
     }
 
     public func decodePing() throws -> PingMessage {

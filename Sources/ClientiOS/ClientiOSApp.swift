@@ -86,6 +86,13 @@ struct ClientiOSApp: App {
             .animation(.easeInOut(duration: 0.2), value: appLock.isLocked)
             // SF Pro for reading; monospace only where it carries meaning (labels, codes, the shell screen).
             .task {
+                #if SCREENSHOTS && canImport(UIKit)
+                if let renderDir = UserDefaults.standard.string(forKey: "VampRenderStoreMedia"), !renderDir.isEmpty {
+                    launchIsVisible = false
+                    await ControlStoreMediaRenderer.renderAll(to: URL(fileURLWithPath: renderDir))
+                    return
+                }
+                #endif
                 CrashSafeStartupDiagnostics.mark("app.scene.task.started")
                 if appLock.isLocked { launchIsVisible = false }
                 if !observersInstalled {

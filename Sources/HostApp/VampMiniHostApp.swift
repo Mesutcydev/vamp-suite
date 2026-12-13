@@ -1140,6 +1140,18 @@ private struct VampSyncCompanionPopover: View {
                     isOn: $remoteUnlockEnabled
                 )
             }
+
+            if ClamshellVirtualDisplayService.isSupported {
+                VampSyncMenuDivider()
+                accessToggleRow(
+                    title: "Lid-Closed Virtual Display",
+                    detail: "Creates a 1080p HiDPI virtual display and keeps this Mac awake so you can close the lid and keep streaming.",
+                    isOn: Binding(
+                        get: { environment.clamshellVirtualDisplayEnabled },
+                        set: { environment.setClamshellVirtualDisplayEnabled($0) }
+                    )
+                )
+            }
         }
     }
 

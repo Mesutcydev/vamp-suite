@@ -148,11 +148,14 @@ final class ScreenSharingRFBTests: XCTestCase {
         XCTAssertEqual(try RFBAuthentication.selectSecurityType(offered: [30, 2], credentials: vncCreds), .vncAuth)
 
         XCTAssertThrowsError(try RFBAuthentication.selectSecurityType(offered: [30], credentials: vncCreds)) { error in
-            XCTAssertEqual(error as? RFBAuthError, .usernameRequiredForMacAuth)
+            XCTAssertEqual(error as? RFBAuthError, .vncPasswordNotEnabledOnMac)
         }
         XCTAssertThrowsError(try RFBAuthentication.selectSecurityType(offered: [35, 36], credentials: macCreds)) { error in
             XCTAssertEqual(error as? RFBAuthError, .noSupportedSecurityType(offered: [35, 36]))
+            XCTAssertTrue(error.localizedDescription.contains("Apple SRP"))
         }
+        XCTAssertNil(SavedScreenSharingHost.parseAddress("Studio Mac"))
+        XCTAssertEqual(SavedScreenSharingHost.parseAddress("vnc://studio-mac.local")?.hostname, "studio-mac.local")
     }
 
     // MARK: - Framebuffer & Decoders (Raw, CopyRect, ZRLE, Zlib)
@@ -246,6 +249,25 @@ final class ScreenSharingRFBTests: XCTestCase {
 
         XCTAssertEqual(RFBKeySymMapper.keySym(for: UnicodeScalar("A")), 0x41)
         XCTAssertEqual(RFBKeySymMapper.keySym(for: UnicodeScalar("€")), 0x0100_20AC)
+
+        // Every Mac virtual keyCode emitted by Vamp Control's 5-row keyboard (ABC, 123, Fn)
+        // and utility-bar shortcuts must resolve cleanly in RFBKeySymMapper.
+        let deckKeyCodes: [UInt16] = [
+            // Row 1 numbers & grave
+            50, 18, 19, 20, 21, 23, 22, 26, 28, 25, 29,
+            // Letters a-z
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 31, 32, 34, 35, 37, 38, 40, 45, 46,
+            // ANSI punctuation
+            27, 24, 33, 30, 42, 41, 39, 43, 47, 44,
+            // Control, whitespace, navigation, arrows
+            36, 48, 49, 51, 53, 115, 116, 117, 119, 121, 123, 124, 125, 126,
+            // Function keys F1-F12
+            122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111
+        ]
+        for code in deckKeyCodes {
+            XCTAssertNotNil(RFBKeySymMapper.keySym(forMacKeyCode: code, shifted: false), "Unshifted keyCode \(code) missing")
+            XCTAssertNotNil(RFBKeySymMapper.keySym(forMacKeyCode: code, shifted: true), "Shifted keyCode \(code) missing")
+        }
     }
 
     func testScreenSharingAddressParsing() {

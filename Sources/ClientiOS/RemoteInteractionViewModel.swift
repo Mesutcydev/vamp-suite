@@ -341,6 +341,26 @@ final class RemoteInteractionViewModel: ObservableObject {
         }
     }
 
+    /// Direct click-and-drag for iOS Simulator Touch Mode (1-finger swipe = hold left mouse & drag).
+    func beginDirectTouchDrag(at viewPoint: DesktopPoint) {
+        guard gestureAllowed(), let interpreter else { return }
+        if let cmd = interpreter.dragLockBegin(at: viewPoint) {
+            sendDiscrete(cmd)
+        }
+        interactionState = .dragging
+    }
+
+    func endDirectTouchDrag(at viewPoint: DesktopPoint) {
+        flushPending()
+        guard let interpreter else { return }
+        if let cmd = interpreter.dragLockEnd(at: viewPoint) {
+            sendDiscrete(cmd)
+        }
+        if !isDragLocked {
+            interactionState = .ready
+        }
+    }
+
     // MARK: - Text & Key
 
     func sendText(_ text: String) {

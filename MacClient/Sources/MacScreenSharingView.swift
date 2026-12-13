@@ -9,28 +9,40 @@ final class MacScreenSharingSessionModel: ObservableObject {
     @Published private(set) var activeHost: SavedScreenSharingHost?
     @Published private(set) var tunnelStatus: String?
     @Published private(set) var tunnelError: String?
+    @Published var clipboardToast: String?
     let rfbSession = RFBClientSession()
     let library = ScreenSharingLibraryViewModel()
 
     private var tunnelForwarder: SSHTunnelForwarder?
+    private var lastPassword: String = ""
+    private var didMarkConnected = false
 
     var isConnectedOrConnecting: Bool {
         activeHost != nil
+    }
+
+    var currentPassword: String {
+        lastPassword
     }
 
     func connect(host: SavedScreenSharingHost, password: String) {
         disconnect()
         let saved = library.saveHost(host, password: password)
         activeHost = saved
+        lastPassword = password
+        didMarkConnected = false
         tunnelError = nil
         tunnelStatus = nil
 
         let target = library.resolvedConnectTarget(for: saved)
         let credentials = RFBCredentials(authMode: saved.authMode, username: saved.username, password: password)
 
-        rfbSession.onRemoteClipboard = { text in
+        rfbSession.onRemoteClipboard = { [weak self] text in
+            let enabled = UserDefaults.standard.object(forKey: "client.clipboard.enabled") as? Bool ?? true
+            guard enabled else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
+            self?.showClipboardToast("Copied from remote Mac")
         }
 
         if let tunnel = saved.sshTunnel, tunnel.enabled {
@@ -49,7 +61,6 @@ final class MacScreenSharingSessionModel: ObservableObject {
                         credentials: credentials,
                         viewOnly: saved.viewOnly
                     )
-                    self.library.markConnected(saved.id)
                 } catch {
                     self.tunnelStatus = nil
                     self.tunnelError = error.localizedDescription
@@ -64,7 +75,27 @@ final class MacScreenSharingSessionModel: ObservableObject {
                 credentials: credentials,
                 viewOnly: saved.viewOnly
             )
-            library.markConnected(saved.id)
+        }
+    }
+
+    func retry() {
+        guard let host = activeHost else { return }
+        connect(host: host, password: lastPassword)
+    }
+
+    func markConnectedIfNeeded() {
+        guard !didMarkConnected, let id = activeHost?.id else { return }
+        didMarkConnected = true
+        library.markConnected(id)
+    }
+
+    func showClipboardToast(_ message: String) {
+        clipboardToast = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            if self?.clipboardToast == message {
+                self?.clipboardToast = nil
+            }
         }
     }
 
@@ -74,6 +105,8 @@ final class MacScreenSharingSessionModel: ObservableObject {
         tunnelForwarder = nil
         tunnelStatus = nil
         tunnelError = nil
+        clipboardToast = nil
+        didMarkConnected = false
         activeHost = nil
     }
 }
@@ -227,6 +260,7 @@ struct MacRFBCanvasView: NSViewRepresentable {
 struct MacScreenSharingRemoteView: View {
     @ObservedObject var model: MacScreenSharingSessionModel
     @ObservedObject private var session: RFBClientSession
+    @State private var showsEditSheet = false
 
     init(model: MacScreenSharingSessionModel) {
         self.model = model
@@ -243,6 +277,32 @@ struct MacScreenSharingRemoteView: View {
                 statusOverlay
             }
         }
+        .overlay(alignment: .top) {
+            if let toast = model.clipboardToast {
+                Text(toast)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.78), in: Capsule())
+                    .padding(.top, 12)
+                    .transition(.opacity)
+            }
+        }
+        .onChange(of: session.state) { newState in
+            if case .connected = newState {
+                model.markConnectedIfNeeded()
+            }
+        }
+        .sheet(isPresented: $showsEditSheet) {
+            MacScreenSharingConnectSheet(
+                model: model,
+                editingHost: model.activeHost,
+                initialPassword: model.currentPassword,
+                allowsNewSession: { true },
+                onSessionBlocked: {}
+            )
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -250,6 +310,7 @@ struct MacScreenSharingRemoteView: View {
                 } label: {
                     Label("Disconnect", systemImage: "chevron.left")
                 }
+                .help("Disconnect from Screen Sharing")
             }
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 8) {
@@ -265,22 +326,121 @@ struct MacScreenSharingRemoteView: View {
             if session.screens.count > 1 {
                 ToolbarItem(placement: .automatic) {
                     Menu("Displays") {
-                        Button("All Displays") { session.selectScreen(nil) }
+                        Button {
+                            session.selectScreen(nil)
+                        } label: {
+                            HStack {
+                                Text("All Displays")
+                                if session.selectedScreenID == nil { Image(systemName: "checkmark") }
+                            }
+                        }
                         ForEach(Array(session.screens.enumerated()), id: \.element.id) { idx, screen in
-                            Button("Display \(idx + 1)") { session.selectScreen(screen.id) }
+                            Button {
+                                session.selectScreen(screen.id)
+                            } label: {
+                                HStack {
+                                    Text("Display \(idx + 1)")
+                                    if session.selectedScreenID == screen.id { Image(systemName: "checkmark") }
+                                }
+                            }
                         }
                     }
                 }
             }
             ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    let biometry = MacUnlockCredentialStore.currentBiometry
+                    if !model.currentPassword.isEmpty && model.activeHost?.authMode == .macAccount {
+                        Button("Unlock Mac with \(biometry.displayName)") {
+                            Task { @MainActor in
+                                do {
+                                    try await MacUnlockCredentialStore.authenticateDeviceOwner(
+                                        reason: "Unlock \(model.activeHost?.displayName ?? "your Mac")"
+                                    )
+                                    session.sendText(model.currentPassword)
+                                    try? await Task.sleep(for: .milliseconds(60))
+                                    session.sendKeyCombo(keySym: RFBKeySymMapper.returnKey)
+                                    model.showClipboardToast("Sent unlock via \(biometry.displayName)")
+                                } catch MacUnlockCredentialStore.AuthError.cancelled {
+                                    // Dismissed.
+                                } catch {
+                                    model.showClipboardToast(error.localizedDescription)
+                                }
+                            }
+                        }
+                        Divider()
+                    }
+                    Button("Mission Control") {
+                        session.sendKeyCombo(keySym: RFBKeySymMapper.upArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                    }
+                    Button("Previous Desktop (⌃←)") {
+                        session.sendKeyCombo(keySym: RFBKeySymMapper.leftArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                    }
+                    Button("Next Desktop (⌃→)") {
+                        session.sendKeyCombo(keySym: RFBKeySymMapper.rightArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                    }
+                    Button("Spotlight") {
+                        session.sendKeyCombo(keySym: 0x20, modifiers: [RFBKeySymMapper.commandLeft])
+                    }
+                    Button("Switch Apps (⌘Tab)") {
+                        session.sendKeyCombo(keySym: RFBKeySymMapper.tab, modifiers: [RFBKeySymMapper.commandLeft])
+                    }
+                    Button("Paste Clipboard (⌘V)") {
+                        if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                            session.sendClipboard(text)
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(70))
+                                session.sendKeyCombo(keySym: 0x76, modifiers: [RFBKeySymMapper.commandLeft])
+                                model.showClipboardToast("Pasted clipboard to remote Mac")
+                            }
+                        } else {
+                            model.showClipboardToast("Clipboard is empty")
+                        }
+                    }
+                    Divider()
+                    Button("Lock Remote Mac") {
+                        session.sendKeyCombo(keySym: 0x71, modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft])
+                    }
+                    Button("Sleep Remote Display") {
+                        session.sendKeyCombo(keySym: 0x71, modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft])
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
+                            session.sendKeyCombo(keySym: RFBKeySymMapper.escape)
+                            model.showClipboardToast("Locked & slept remote display")
+                        }
+                    }
+                } label: {
+                    Label("Shortcuts", systemImage: "command")
+                }
+                .help("Send macOS shortcuts to the remote Mac")
+                .disabled(session.isViewOnly)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Picker("Responsiveness", selection: $session.qualityMode) {
+                        Text("Fastest (Uncapped)").tag(RFBQualityMode.sharp)
+                        Text("Balanced").tag(RFBQualityMode.balanced)
+                        Text("Data Saver (~15 fps)").tag(RFBQualityMode.lowBandwidth)
+                    }
+                } label: {
+                    Label("Quality", systemImage: "gauge.with.dots.needle.67percent")
+                }
+                .help("Adjust Screen Sharing update responsiveness")
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button {
-                    if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                    if session.isViewOnly {
+                        model.showClipboardToast("View Only is enabled")
+                    } else if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
                         session.sendClipboard(text)
+                        model.showClipboardToast("Sent clipboard to remote Mac")
+                    } else {
+                        model.showClipboardToast("Clipboard is empty")
                     }
                 } label: {
                     Label("Send Clipboard", systemImage: "doc.on.clipboard")
                 }
-                .help("Send this Mac's clipboard to the remote Mac")
+                .help("Send this Mac’s clipboard to the remote Mac")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -289,6 +449,7 @@ struct MacScreenSharingRemoteView: View {
                     Label(session.isViewOnly ? "View Only" : "Control Active",
                           systemImage: session.isViewOnly ? "eye" : "cursorarrow.click")
                 }
+                .help(session.isViewOnly ? "Click to enable remote control" : "Click to switch to View Only")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -296,8 +457,26 @@ struct MacScreenSharingRemoteView: View {
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
+                .help("Request a full screen refresh")
             }
         }
+    }
+
+    private func errorTip(for message: String, isSSH: Bool) -> String {
+        let lower = message.lowercased()
+        if isSSH {
+            if lower.contains("sign-in") || lower.contains("authentication") {
+                return "Tip: Confirm Remote Login is enabled on the Mac and Vamp Control’s public key is in ~/.ssh/authorized_keys (or switch to SSH Password)."
+            }
+            return "Tip: Make sure Remote Login is on in System Settings → General → Sharing, or skip SSH on Wi-Fi / Tailscale."
+        }
+        if lower.contains("sign-in") || lower.contains("username") || lower.contains("password") {
+            return "Tip: Use your Mac’s short account username (run `whoami` in Terminal, not your Apple ID email) and verify your user is allowed under Screen Sharing → ⓘ."
+        }
+        if lower.contains("refused") || lower.contains("5900") {
+            return "Tip: Open System Settings → General → Sharing on the remote Mac and turn on Screen Sharing (turn off Remote Management if it’s enabled)."
+        }
+        return "Tip: Make sure the remote Mac is awake on the same Wi-Fi or Tailscale network, and Screen Sharing is turned on."
     }
 
     private var statusOverlay: some View {
@@ -307,20 +486,48 @@ struct MacScreenSharingRemoteView: View {
                     .font(.system(size: 36, weight: .light))
                     .foregroundStyle(.orange)
                 Text("SSH Tunnel Failed").font(.headline)
-                Text(error).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-                Button("Back to Macs") { model.disconnect() }
+                Text(error).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
+                Text(errorTip(for: error, isSSH: true))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 440)
+                HStack(spacing: 10) {
+                    Button("Edit Connection") { showsEditSheet = true }
+                        .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+                    Button("Try Again") { model.retry() }
+                        .buttonStyle(MacCapsuleButtonStyle(kind: .primary))
+                    Button("Back to Macs") { model.disconnect() }
+                        .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
+                        .keyboardShortcut(.cancelAction)
+                }
             } else if case .failed(let message) = session.state {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 36, weight: .light))
                     .foregroundStyle(.orange)
                 Text("Couldn’t connect to \(model.activeHost?.displayName ?? "Mac")").font(.headline)
-                Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-                Button("Back to Macs") { model.disconnect() }
+                Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
+                Text(errorTip(for: message, isSSH: false))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 440)
+                HStack(spacing: 10) {
+                    Button("Edit Credentials") { showsEditSheet = true }
+                        .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+                    Button("Try Again") { model.retry() }
+                        .buttonStyle(MacCapsuleButtonStyle(kind: .primary))
+                    Button("Back to Macs") { model.disconnect() }
+                        .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
+                        .keyboardShortcut(.cancelAction)
+                }
             } else {
                 ProgressView()
                 Text(model.tunnelStatus ?? (session.state == .authenticating ? "Signing in to Screen Sharing…" : "Connecting to Screen Sharing…"))
                     .font(.headline)
                 Button("Cancel") { model.disconnect() }
+                    .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .padding(28)
@@ -330,6 +537,8 @@ struct MacScreenSharingRemoteView: View {
 /// Sheet in Vamp Control macOS for connecting to built-in macOS Screen Sharing / VNC Macs.
 struct MacScreenSharingConnectSheet: View {
     @ObservedObject var model: MacScreenSharingSessionModel
+    @ObservedObject private var library: ScreenSharingLibraryViewModel
+    let editingHost: SavedScreenSharingHost?
     let allowsNewSession: () -> Bool
     let onSessionBlocked: () -> Void
 
@@ -341,18 +550,99 @@ struct MacScreenSharingConnectSheet: View {
     @State private var username = ""
     @State private var password = ""
     @State private var rememberPassword = true
+    @State private var viewOnly = false
     @State private var useSSHTunnel = false
     @State private var sshHost = ""
     @State private var sshPort = "22"
     @State private var sshUsername = ""
+    @State private var sshUseKeyAuth = true
+    @State private var sshPassword = ""
     @State private var copiedSSHKey = false
+    @State private var showsSetupGuide = false
     @State private var errorMessage: String?
 
+    init(
+        model: MacScreenSharingSessionModel,
+        initialAddress: String = "",
+        editingHost: SavedScreenSharingHost? = nil,
+        initialPassword: String? = nil,
+        allowsNewSession: @escaping () -> Bool,
+        onSessionBlocked: @escaping () -> Void
+    ) {
+        self.model = model
+        self._library = ObservedObject(wrappedValue: model.library)
+        self.editingHost = editingHost
+        self.allowsNewSession = allowsNewSession
+        self.onSessionBlocked = onSessionBlocked
+        if let editingHost {
+            let formatted = editingHost.port == 5900 ? editingHost.hostname : "\(editingHost.hostname):\(editingHost.port)"
+            _address = State(initialValue: formatted)
+            _displayName = State(initialValue: editingHost.displayName)
+            _bonjourServiceName = State(initialValue: editingHost.bonjourServiceName)
+            _authMode = State(initialValue: editingHost.authMode)
+            _username = State(initialValue: editingHost.username)
+            _password = State(initialValue: initialPassword ?? model.library.savedPassword(for: editingHost.id) ?? "")
+            _rememberPassword = State(initialValue: editingHost.remembersPassword)
+            _viewOnly = State(initialValue: editingHost.viewOnly)
+            _useSSHTunnel = State(initialValue: editingHost.sshTunnel?.enabled == true)
+            _sshHost = State(initialValue: editingHost.sshTunnel?.sshHost ?? "")
+            _sshPort = State(initialValue: String(editingHost.sshTunnel?.sshPort ?? 22))
+            _sshUsername = State(initialValue: editingHost.sshTunnel?.sshUsername ?? "")
+            _sshUseKeyAuth = State(initialValue: editingHost.sshTunnel?.usePublicKeyAuth ?? true)
+            _sshPassword = State(initialValue: SSHTunnelKeyStore.loadSSHPassword(for: editingHost.id) ?? "")
+        } else {
+            _address = State(initialValue: initialAddress)
+        }
+    }
+
+    private var parsedSSHPort: UInt16? {
+        let trimmed = sshPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return 22 }
+        guard let port = UInt16(trimmed), port > 0 else { return nil }
+        return port
+    }
+
+    private var effectiveSSHUser: String {
+        let explicit = sshUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty { return explicit }
+        return authMode == .macAccount ? username.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
+    private var canConnect: Bool {
+        guard SavedScreenSharingHost.parseAddress(address) != nil else { return false }
+        switch authMode {
+        case .macAccount:
+            guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty else { return false }
+        case .vncPassword:
+            guard !password.isEmpty else { return false }
+        case .none:
+            break
+        }
+        if useSSHTunnel {
+            let trimmedHost = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedHost.isEmpty && SavedScreenSharingHost.parseAddress(trimmedHost) == nil { return false }
+            guard parsedSSHPort != nil, !effectiveSSHUser.isEmpty else { return false }
+            if !sshUseKeyAuth && sshPassword.isEmpty { return false }
+        }
+        return true
+    }
+
+    private var authHint: String {
+        switch authMode {
+        case .macAccount:
+            return "Recommended for macOS: use your Mac’s short username (run `whoami` in Terminal — not your Apple ID email) and regular Mac login password."
+        case .vncPassword:
+            return "Only if you enabled “VNC viewers may control screen with password” in macOS Screen Sharing → ⓘ (or for Linux/Raspberry Pi VNC)."
+        case .none:
+            return "Only for passwordless third-party VNC servers on a trusted private network."
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("macOS Screen Sharing")
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(editingHost == nil ? "macOS Screen Sharing" : "Edit Screen Sharing Mac")
                         .font(.title3.weight(.semibold))
                     Text("Connect straight to any Mac with Screen Sharing turned on — no companion app needed.")
                         .font(.caption)
@@ -360,90 +650,179 @@ struct MacScreenSharingConnectSheet: View {
                 }
                 Spacer()
                 Button("Close") { dismiss() }
+                    .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
             }
 
-            if !model.library.savedHosts.isEmpty || !model.library.nearbyHosts.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(model.library.savedHosts) { saved in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Quick-pick saved & nearby Macs
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Nearby & saved Macs")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
                             Button {
-                                if !allowsNewSession() {
-                                    dismiss()
-                                    onSessionBlocked()
-                                    return
-                                }
-                                let pw = model.library.savedPassword(for: saved.id) ?? ""
-                                if !pw.isEmpty || saved.authMode == .none {
-                                    dismiss()
-                                    model.connect(host: saved, password: pw)
-                                } else {
-                                    address = saved.port == 5900 ? saved.hostname : "\(saved.hostname):\(saved.port)"
-                                    displayName = saved.displayName
-                                    username = saved.username
-                                    authMode = saved.authMode
-                                }
+                                library.refresh()
                             } label: {
-                                Label(saved.displayName, systemImage: "display")
+                                Label("Look again", systemImage: "arrow.clockwise")
+                                    .font(.caption)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
                         }
-                        ForEach(model.library.unsavedNearbyHosts) { nearby in
-                            Button {
-                                address = nearby.port == 5900 ? nearby.connectHost : "\(nearby.connectHost):\(nearby.port)"
-                                displayName = nearby.displayName
-                                bonjourServiceName = nearby.displayName
-                            } label: {
-                                Label("\(nearby.displayName) (Nearby)", systemImage: "dot.radiowaves.left.and.right")
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                }
-            }
 
-            Form {
-                TextField("Address (IP, .local, or Tailscale)", text: $address)
-                TextField("Display Name (optional)", text: $displayName)
-                Picker("Authentication", selection: $authMode) {
-                    Text("Mac Account").tag(RFBAuthMode.macAccount)
-                    Text("VNC Password").tag(RFBAuthMode.vncPassword)
-                    Text("None").tag(RFBAuthMode.none)
-                }
-                if authMode == .macAccount {
-                    TextField("Mac Username", text: $username)
-                }
-                if authMode != .none {
-                    SecureField(authMode == .macAccount ? "Mac Password" : "VNC Password", text: $password)
-                    Toggle("Save password in Keychain", isOn: $rememberPassword)
-                }
-                Toggle("Connect over SSH Tunnel (Ed25519)", isOn: $useSSHTunnel)
-                if useSSHTunnel {
-                    TextField("SSH Host (blank = Mac address)", text: $sshHost)
-                    TextField("SSH Username", text: $sshUsername)
-                    TextField("SSH Port", text: $sshPort)
-                    Button(copiedSSHKey ? "Public Key Copied ✓" : "Copy Vamp Control Public Key") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(SSHTunnelKeyStore.authorizedKeysLine(), forType: .string)
-                        copiedSSHKey = true
+                        if !library.savedHosts.isEmpty || !library.unsavedNearbyHosts.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(library.savedHosts) { saved in
+                                        Button {
+                                            if !allowsNewSession() {
+                                                dismiss()
+                                                onSessionBlocked()
+                                                return
+                                            }
+                                            let pw = library.savedPassword(for: saved.id) ?? ""
+                                            if !pw.isEmpty || saved.authMode == .none {
+                                                dismiss()
+                                                model.connect(host: saved, password: pw)
+                                            } else {
+                                                populate(from: saved)
+                                            }
+                                        } label: {
+                                            Label(saved.displayName, systemImage: "display")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .contextMenu {
+                                            Button("Edit Details") { populate(from: saved) }
+                                            Button("Forget Mac", role: .destructive) { library.forgetHost(saved.id) }
+                                        }
+                                    }
+                                    ForEach(library.unsavedNearbyHosts) { nearby in
+                                        Button {
+                                            address = nearby.port == 5900 ? nearby.connectHost : "\(nearby.connectHost):\(nearby.port)"
+                                            displayName = nearby.displayName
+                                            bonjourServiceName = nearby.displayName
+                                            errorMessage = nil
+                                        } label: {
+                                            Label("\(nearby.displayName) (Nearby)", systemImage: "dot.radiowaves.left.and.right")
+                                        }
+                                        .buttonStyle(.bordered)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("No Screen Sharing Macs detected on this Wi-Fi yet. Turn on Screen Sharing on your Mac or enter its IP / Tailscale address below.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+
+                    // Expandable 3-step setup guide & tips
+                    DisclosureGroup("3-step Mac setup & tips (no Mac app needed)", isExpanded: $showsSetupGuide) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("1. On the remote Mac, open System Settings → General → Sharing and turn on Screen Sharing.")
+                            Text("2. Click ⓘ and confirm “Allow access for” includes your Mac account (if Remote Management is on, turn it off first).")
+                            Text("3. Copy the vnc:// address shown in Screen Sharing → ⓘ (or use a Tailscale 100.x IP), and sign in with your Mac short username (`whoami` in Terminal, or Finder → Go → Home ⇧⌘H).")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(10)
+                    .macCard(radius: 10)
+
+                    Form {
+                        TextField("Address (IP, .local, vnc://, or Tailscale)", text: $address)
+                        TextField("Display Name (optional)", text: $displayName)
+                        Picker("Authentication", selection: $authMode) {
+                            Text("Mac Account").tag(RFBAuthMode.macAccount)
+                            Text("VNC Password").tag(RFBAuthMode.vncPassword)
+                            Text("None").tag(RFBAuthMode.none)
+                        }
+                        Text(authHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if authMode == .macAccount {
+                            TextField("Mac Short Username (e.g. alex)", text: $username)
+                        }
+                        if authMode != .none {
+                            SecureField(authMode == .macAccount ? "Mac Login Password" : "VNC Password", text: $password)
+                            Toggle("Save password in Keychain", isOn: $rememberPassword)
+                        }
+                        Toggle("View only", isOn: $viewOnly)
+
+                        Toggle("Connect over SSH Tunnel (optional)", isOn: $useSSHTunnel)
+                        if useSSHTunnel {
+                            Text("Skip on home Wi-Fi or Tailscale. Only needed if port 5900 is blocked.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("SSH Host (blank = Mac address)", text: $sshHost)
+                            TextField("SSH Username", text: $sshUsername)
+                            TextField("SSH Port", text: $sshPort)
+                            Picker("SSH Auth", selection: $sshUseKeyAuth) {
+                                Text("Ed25519 Key").tag(true)
+                                Text("SSH Password").tag(false)
+                            }
+                            if sshUseKeyAuth {
+                                Button(copiedSSHKey ? "Public Key Copied ✓" : "Copy Vamp Control Public Key") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(SSHTunnelKeyStore.authorizedKeysLine(), forType: .string)
+                                    copiedSSHKey = true
+                                }
+                                Text("Enable Remote Login on the Mac and paste this key into ~/.ssh/authorized_keys.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                SecureField("SSH Password", text: $sshPassword)
+                            }
+                        }
+                    }
+                    .formStyle(.grouped)
                 }
             }
-            .formStyle(.grouped)
+            .frame(maxHeight: 460)
 
             if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
             }
 
             HStack {
+                Text("Direct private RFB · passwords stay in Keychain")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Button("Connect") { submit() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(MacCapsuleButtonStyle(kind: .primary))
+                    .disabled(!canConnect)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 480)
-        .onAppear { model.library.start() }
+        .frame(width: 520)
+        .background(MacBrand.pageBackdrop)
+        .onAppear {
+            library.start()
+            library.refresh()
+        }
+    }
+
+    private func populate(from saved: SavedScreenSharingHost) {
+        address = saved.port == 5900 ? saved.hostname : "\(saved.hostname):\(saved.port)"
+        displayName = saved.displayName
+        bonjourServiceName = saved.bonjourServiceName
+        authMode = saved.authMode
+        username = saved.username
+        password = library.savedPassword(for: saved.id) ?? ""
+        rememberPassword = saved.remembersPassword
+        viewOnly = saved.viewOnly
+        useSSHTunnel = saved.sshTunnel?.enabled == true
+        sshHost = saved.sshTunnel?.sshHost ?? ""
+        sshPort = String(saved.sshTunnel?.sshPort ?? 22)
+        sshUsername = saved.sshTunnel?.sshUsername ?? ""
+        sshUseKeyAuth = saved.sshTunnel?.usePublicKeyAuth ?? true
+        sshPassword = SSHTunnelKeyStore.loadSSHPassword(for: saved.id) ?? ""
     }
 
     private func submit() {
@@ -453,34 +832,77 @@ struct MacScreenSharingConnectSheet: View {
             return
         }
         guard let parsed = SavedScreenSharingHost.parseAddress(address) else {
-            errorMessage = "Enter a valid IP address, .local name, or Tailscale host."
+            errorMessage = "Enter a valid IP address, .local name, vnc://, or Tailscale host."
+            return
+        }
+        if authMode == .macAccount && username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            errorMessage = "Enter your Mac’s short account username (run `whoami` in Terminal if unsure)."
+            return
+        }
+        if authMode != .none && password.isEmpty {
+            errorMessage = authMode == .macAccount ? "Enter your Mac login password." : "Enter your VNC password."
             return
         }
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? parsed.hostname
             : displayName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let tunnel: SSHTunnelConfiguration? = useSSHTunnel ? SSHTunnelConfiguration(
-            enabled: true,
-            sshHost: sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? parsed.hostname : sshHost.trimmingCharacters(in: .whitespacesAndNewlines),
-            sshPort: UInt16(sshPort) ?? 22,
-            sshUsername: sshUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? username.trimmingCharacters(in: .whitespacesAndNewlines) : sshUsername.trimmingCharacters(in: .whitespacesAndNewlines),
-            usePublicKeyAuth: true,
-            remoteTargetHost: "127.0.0.1",
-            remoteTargetPort: parsed.port
-        ) : nil
+        let tunnel: SSHTunnelConfiguration?
+        if useSSHTunnel {
+            let trimmedSSH = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedSSHHost: String
+            if trimmedSSH.isEmpty {
+                resolvedSSHHost = parsed.hostname
+            } else if let parsedSSH = SavedScreenSharingHost.parseAddress(trimmedSSH) {
+                resolvedSSHHost = parsedSSH.hostname
+            } else {
+                errorMessage = "Enter a valid SSH host address."
+                return
+            }
+            guard let resolvedSSHPort = parsedSSHPort else {
+                errorMessage = "Enter a valid SSH port (1–65535)."
+                return
+            }
+            guard !effectiveSSHUser.isEmpty else {
+                errorMessage = "Enter your SSH username."
+                return
+            }
+            if !sshUseKeyAuth && sshPassword.isEmpty {
+                errorMessage = "Enter your SSH password or switch to Ed25519 Key."
+                return
+            }
+            tunnel = SSHTunnelConfiguration(
+                enabled: true,
+                sshHost: resolvedSSHHost,
+                sshPort: resolvedSSHPort,
+                sshUsername: effectiveSSHUser,
+                usePublicKeyAuth: sshUseKeyAuth,
+                remoteTargetHost: "127.0.0.1",
+                remoteTargetPort: parsed.port
+            )
+        } else {
+            tunnel = nil
+        }
 
         let host = SavedScreenSharingHost(
+            id: editingHost?.id ?? UUID(),
             displayName: name,
             hostname: parsed.hostname,
             port: parsed.port,
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: authMode == .macAccount ? username.trimmingCharacters(in: .whitespacesAndNewlines) : "",
             authMode: authMode,
-            remembersPassword: rememberPassword,
+            remembersPassword: authMode == .none ? false : rememberPassword,
             bonjourServiceName: bonjourServiceName,
+            viewOnly: viewOnly,
             sshTunnel: tunnel
         )
+        let saved = library.saveHost(host, password: authMode == .none ? "" : password)
+        if useSSHTunnel && !sshUseKeyAuth && !sshPassword.isEmpty {
+            SSHTunnelKeyStore.saveSSHPassword(sshPassword, for: saved.id)
+        } else if !useSSHTunnel || sshUseKeyAuth {
+            SSHTunnelKeyStore.deleteSSHPassword(for: saved.id)
+        }
         dismiss()
-        model.connect(host: host, password: password)
+        model.connect(host: saved, password: authMode == .none ? "" : password)
     }
 }

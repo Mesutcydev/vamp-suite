@@ -15,6 +15,8 @@ final class ControlDeepLinkRouter: ObservableObject {
         case connectByName(String)
         case screenSharingEndpoint(hostname: String, port: UInt16, username: String?, displayName: String?)
         case syncAddress(String)
+        case sleepComputer(String?)
+        case lockComputer(String?)
     }
 
     @Published private(set) var pendingRequest: Request?
@@ -86,6 +88,14 @@ final class ControlDeepLinkRouter: ObservableObject {
                 return false
             }
             submit(.syncAddress(address))
+            return true
+
+        case "sleep":
+            submit(.sleepComputer(Self.sanitize(query["name"])))
+            return true
+
+        case "lock":
+            submit(.lockComputer(Self.sanitize(query["name"])))
             return true
 
         default:

@@ -79,7 +79,19 @@ struct TrackpadSurfaceView: View {
                 onMiddleClick: { interactionVM.sendPointerButton(.middle, action: .click) },
                 onScroll: { dx, dy in interactionVM.sendScrollInput(deltaX: dx, deltaY: dy) },
                 onDragLockToggle: { interactionVM.toggleDragLock(at: DesktopPoint(x: 0, y: 0)) },
-                onTouchActive: { active in isTouching = active }
+                onTouchActive: { active in isTouching = active },
+                onThreeFingerSwipe: { direction in
+                    AppHaptics.selection()
+                    let keyCode: UInt16 = switch direction {
+                    case .up: 126     // Mission Control (⌃↑)
+                    case .down: 125   // App Exposé (⌃↓)
+                    case .left: 124   // Next Desktop (⌃→)
+                    case .right: 123  // Previous Desktop (⌃←)
+                    default: 126
+                    }
+                    interactionVM.sendKey(keyCode: keyCode, action: .down, modifiers: [.control])
+                    interactionVM.sendKey(keyCode: keyCode, action: .up, modifiers: [.control])
+                }
             )
             #endif
         }
@@ -120,6 +132,7 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
     var onScroll: (Double, Double) -> Void
     var onDragLockToggle: () -> Void
     var onTouchActive: (Bool) -> Void
+    var onThreeFingerSwipe: (UISwipeGestureRecognizer.Direction) -> Void
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
@@ -149,7 +162,8 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
             onMiddleClick: onMiddleClick,
             onScroll: onScroll,
             onDragLockToggle: onDragLockToggle,
-            onTouchActive: onTouchActive
+            onTouchActive: onTouchActive,
+            onThreeFingerSwipe: onThreeFingerSwipe
         )
     }
 
@@ -163,6 +177,7 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
             var onScroll: (Double, Double) -> Void
             var onDragLockToggle: () -> Void
             var onTouchActive: (Bool) -> Void
+            var onThreeFingerSwipe: (UISwipeGestureRecognizer.Direction) -> Void
         }
 
         var callbacks: Callbacks
@@ -208,7 +223,16 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
             longPress.numberOfTouchesRequired = 1
             longPress.delegate = self
 
-            for recognizer in [singleTap, doubleTap, twoFingerTap, threeFingerTap, pan, twoFingerPan, longPress] {
+            let swipeDirections: [UISwipeGestureRecognizer.Direction] = [.up, .down, .left, .right]
+            let threeSwipes: [UISwipeGestureRecognizer] = swipeDirections.map { dir in
+                let sw = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
+                sw.numberOfTouchesRequired = 3
+                sw.direction = dir
+                sw.delegate = self
+                return sw
+            }
+
+            for recognizer in ([singleTap, doubleTap, twoFingerTap, threeFingerTap, pan, twoFingerPan, longPress] + threeSwipes) {
                 view.addGestureRecognizer(recognizer)
             }
         }
@@ -277,6 +301,10 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
 
         @objc private func handleLongPress(_ g: UILongPressGestureRecognizer) {
             if g.state == .began { callbacks.onDragLockToggle() }
+        }
+
+        @objc private func handleThreeFingerSwipe(_ g: UISwipeGestureRecognizer) {
+            if g.state == .ended { callbacks.onThreeFingerSwipe(g.direction) }
         }
 
         func gestureRecognizer(

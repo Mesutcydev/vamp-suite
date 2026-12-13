@@ -1272,6 +1272,8 @@ final class HostSessionCoordinator: ObservableObject {
                 allowsHighResolution: captureAllowsHighResolution,
                 dynamicRange: captureDynamicRange
             )
+            encoderPipeline.forceKeyframe()
+            startAdaptiveStreamingControl(for: qualityPreset)
             try await waitForFirstFrame(timeoutSeconds: startupFirstFrameTimeoutSeconds)
             return
         } catch {
@@ -1281,6 +1283,7 @@ final class HostSessionCoordinator: ObservableObject {
 
         logger.warning("Capture started but produced no frames — restarting capture once")
         connectionDebugger.mark("capture produced no frames — restarting capture once")
+        (captureEngine as? ScreenCaptureEngine)?.legacyCaptureProbe()
         await captureEngine.stopCapture()
         try await captureEngine.startCapture(
             displayID: displayID,

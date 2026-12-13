@@ -191,7 +191,9 @@ struct ControlSettingsView: View {
                     .buttonStyle(ControlRowPressStyle())
                 }
 
-                if StreamingUnlockStore.isEnforced {
+                // Store builds show the Pro section; TestFlight betas too, so the
+                // internal password unlock (paywall entry) can be reached there.
+                if StreamingUnlockStore.isEnforced || StreamingUnlockStore.allowsSecretUnlock {
                     ControlConfigSection(command: "config pro", label: "Vamp Pro",
                                          note: "15 minutes a day are free. Vamp Pro is one payment, with no subscription.") {
                         Button { showsPaywall = true } label: {

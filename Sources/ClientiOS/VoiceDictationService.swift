@@ -21,19 +21,32 @@ final class VoiceDictationService: ObservableObject {
     private let audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    private var isStarting = false
+    private var activeSessionToken = UUID()
 
     func toggle() {
-        if isRecording { stop() } else { Task { await start() } }
+        if isRecording {
+            stop()
+        } else if !isStarting {
+            Task { await start() }
+        }
     }
 
     func start() async {
-        guard !isRecording else { return }
+        guard !isRecording && !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+
         guard await Self.authorize() else {
-            errorMessage = "Allow Microphone and Speech Recognition in Settings to dictate."
+            errorMessage = String(localized: "Allow Microphone and Speech Recognition in Settings to dictate.")
             return
         }
         guard let recognizer, recognizer.isAvailable else {
-            errorMessage = "Speech recognition isn’t available right now."
+            errorMessage = String(localized: "Speech recognition isn’t available right now.")
+            return
+        }
+        guard recognizer.supportsOnDeviceRecognition else {
+            errorMessage = String(localized: "On-device dictation isn’t downloaded for this language yet.")
             return
         }
         do {
@@ -45,9 +58,10 @@ final class VoiceDictationService: ObservableObject {
             self.request = request
 
             let input = audioEngine.inputNode
+            input.removeTap(onBus: 0)
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
-                errorMessage = "Microphone input isn’t available right now."
+                errorMessage = String(localized: "Microphone input isn’t available right now.")
                 teardown()
                 return
             }
@@ -57,20 +71,25 @@ final class VoiceDictationService: ObservableObject {
             audioEngine.prepare()
             try audioEngine.start()
 
+            let token = UUID()
+            activeSessionToken = token
             transcript = ""
             errorMessage = nil
             isRecording = true
             task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                // The recognition callback fires on an arbitrary queue; hop to the main actor
-                // before touching @Published state on this @MainActor service.
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.isRecording, self.activeSessionToken == token else { return }
                     if let result { self.transcript = result.bestTranscription.formattedString }
                     if result?.isFinal == true {
                         let finalText = self.transcript
                         self.teardown()
                         if !finalText.isEmpty { self.onText?(finalText) }
-                    } else if error != nil {
+                    } else if let error {
+                        let nsErr = error as NSError
+                        // Ignore expected cancellation codes (e.g. user tapped Stop/Cancel).
+                        if nsErr.code != 216 && nsErr.code != 203 {
+                            self.errorMessage = error.localizedDescription
+                        }
                         self.teardown()
                     }
                 }
@@ -90,13 +109,21 @@ final class VoiceDictationService: ObservableObject {
         if !final.isEmpty { onText?(final) }
     }
 
+    /// Cancel recording and discard the partial transcript without typing it into the Mac.
+    func cancel() {
+        guard isRecording else { return }
+        teardown()
+    }
+
     private func teardown() {
+        activeSessionToken = UUID()
         audioEngine.inputNode.removeTap(onBus: 0)
         if audioEngine.isRunning { audioEngine.stop() }
         request?.endAudio()
         task?.cancel()
         request = nil
         task = nil
+        transcript = ""
         isRecording = false
         SessionAudioPolicy.shared.release(.dictation)
     }

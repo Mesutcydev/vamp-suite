@@ -668,7 +668,9 @@ struct AppStreamBrowserView: View {
                 if !keyboardActive && !annotationStore.isVisible {
                     if controlsHidden {
                         AppStreamChromeRevealButton(
-                            bottomInset: max(proxy.safeAreaInsets.bottom, AppStreamChromeBar.bottomFloor)
+                            bottomInset: max(proxy.safeAreaInsets.bottom, AppStreamChromeBar.bottomFloor),
+                            leadingInset: proxy.safeAreaInsets.leading,
+                            trailingInset: proxy.safeAreaInsets.trailing
                         ) {
                             withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
                                 controlsHidden = false
@@ -676,7 +678,8 @@ struct AppStreamBrowserView: View {
                         }
                     } else {
                         streamChromePill
-                            .padding(.horizontal, AppStreamChromeBar.edgeInset)
+                            .padding(.leading, max(proxy.safeAreaInsets.leading, AppStreamChromeBar.edgeInset))
+                            .padding(.trailing, max(proxy.safeAreaInsets.trailing, AppStreamChromeBar.edgeInset))
                             .padding(
                                 .bottom,
                                 max(proxy.safeAreaInsets.bottom, AppStreamChromeBar.bottomFloor)
@@ -1099,8 +1102,33 @@ private struct AppStreamLockedStateView: View {
 
     @State private var password = ""
     @State private var isSubmitting = false
+    @State private var rememberForBiometric = true
+    @State private var pendingPasswordToSave: String?
+    @State private var hasSavedPassword = false
+    @State private var showsManualEntry = false
+    @State private var authError: String?
+    @State private var didAutoPrompt = false
+
+    private var unlockHostKey: String? {
+        if let fp = sessionCoordinator.connectedHostFingerprint, !fp.isEmpty {
+            return "sync:\(fp)"
+        }
+        if let id = sessionCoordinator.lastEndpoint?.id {
+            return "sync:\(id.uuidString)"
+        }
+        if let name = sessionCoordinator.connectedHostName, !name.isEmpty {
+            return "sync:\(name)"
+        }
+        return nil
+    }
 
     var body: some View {
+        let biometry = MacUnlockCredentialStore.currentBiometry
+        let canBiometric = sessionCoordinator.canOfferRemoteUnlock
+            && hasSavedPassword
+            && !showsManualEntry
+            && MacUnlockCredentialStore.canAuthenticateDeviceOwner
+
         ScrollView {
             VStack(spacing: 16) {
                 Image(systemName: "lock.fill")
@@ -1111,13 +1139,52 @@ private struct AppStreamLockedStateView: View {
                     .font(.largeTitle.weight(.medium))
                     .foregroundStyle(PR.fg)
 
-                Text(sessionCoordinator.canOfferRemoteUnlock ? "Enter your Mac login password to unlock remotely." : "Unlock your Mac in person to view its app windows here.")
+                Text(sessionCoordinator.canOfferRemoteUnlock
+                     ? (canBiometric ? "Unlock \(sessionCoordinator.connectedHostName ?? "your Mac") with \(biometry.displayName)." : "Enter your Mac login password to unlock remotely.")
+                     : "Unlock your Mac in person to view its app windows here.")
                     .font(.subheadline)
                     .foregroundStyle(StreamDesign.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 340)
 
-                if sessionCoordinator.canOfferRemoteUnlock {
+                if canBiometric {
+                    StreamPrimaryButton(
+                        title: isSubmitting ? "Unlocking…" : "Unlock with \(biometry.displayName)",
+                        symbol: biometry.symbolName,
+                        isDisabled: isSubmitting
+                    ) {
+                        Task { await submitBiometricUnlock() }
+                    }
+                    .frame(maxWidth: 340)
+
+                    if let authError {
+                        Text(authError)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 340)
+                    }
+
+                    HStack(spacing: 16) {
+                        Button("Enter Password") {
+                            authError = nil
+                            showsManualEntry = true
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(StreamDesign.accent)
+
+                        Button("Forget Saved") {
+                            if let key = unlockHostKey {
+                                MacUnlockCredentialStore.deletePassword(for: key)
+                            }
+                            hasSavedPassword = false
+                            showsManualEntry = true
+                            authError = nil
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(StreamDesign.secondary)
+                    }
+                } else if sessionCoordinator.canOfferRemoteUnlock {
                     SecureField("Password", text: $password)
                         .textContentType(.password)
                         .textInputAutocapitalization(.never)
@@ -1131,6 +1198,15 @@ private struct AppStreamLockedStateView: View {
                         .frame(maxWidth: 340)
                         .onSubmit(submitUnlock)
                         .accessibilityLabel("Mac login password")
+
+                    if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                        Toggle(isOn: $rememberForBiometric) {
+                            Label("Save for \(biometry.displayName) Unlock", systemImage: biometry.symbolName)
+                                .font(.footnote)
+                                .foregroundStyle(StreamDesign.secondary)
+                        }
+                        .frame(maxWidth: 340)
+                    }
 
                     StreamPrimaryButton(title: isSubmitting ? "Unlocking…" : "Unlock Mac", symbol: "lock.open", isDisabled: password.isEmpty || isSubmitting, action: submitUnlock)
                         .frame(maxWidth: 340)
@@ -1151,6 +1227,61 @@ private struct AppStreamLockedStateView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .scrollDismissesKeyboard(.interactively)
+        .task(id: unlockHostKey) {
+            if let key = unlockHostKey {
+                hasSavedPassword = MacUnlockCredentialStore.hasSavedPassword(for: key)
+            } else {
+                hasSavedPassword = false
+            }
+            if sessionCoordinator.canOfferRemoteUnlock,
+               hasSavedPassword,
+               !showsManualEntry,
+               !didAutoPrompt,
+               MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                didAutoPrompt = true
+                await submitBiometricUnlock()
+            }
+        }
+        .onDisappear {
+            pendingPasswordToSave = nil
+            didAutoPrompt = false
+        }
+        .onChange(of: sessionCoordinator.hostLockState) { _, newState in
+            if newState == .unlockedActiveSession {
+                if let toSave = pendingPasswordToSave, let key = unlockHostKey {
+                    _ = MacUnlockCredentialStore.savePassword(toSave, for: key)
+                    hasSavedPassword = true
+                }
+                pendingPasswordToSave = nil
+                password = ""
+                isSubmitting = false
+                authError = nil
+                didAutoPrompt = false
+            }
+        }
+    }
+
+    @MainActor
+    private func submitBiometricUnlock() async {
+        guard sessionCoordinator.canOfferRemoteUnlock,
+              let key = unlockHostKey,
+              !isSubmitting else { return }
+        authError = nil
+        do {
+            let stored = try await MacUnlockCredentialStore.authenticateAndLoadPassword(
+                for: key,
+                macName: sessionCoordinator.connectedHostName ?? "your Mac"
+            )
+            isSubmitting = true
+            sessionCoordinator.sendUnlockPassword(stored)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                isSubmitting = false
+            }
+        } catch MacUnlockCredentialStore.AuthError.cancelled {
+            // Leave the button ready.
+        } catch {
+            authError = error.localizedDescription
+        }
     }
 
     private func submitUnlock() {
@@ -1158,12 +1289,16 @@ private struct AppStreamLockedStateView: View {
         isSubmitting = true
         let submittedPassword = password
         password = ""
+        pendingPasswordToSave = rememberForBiometric ? submittedPassword : nil
         sessionCoordinator.sendUnlockPassword(submittedPassword)
 
         // A failed password intentionally produces no detailed authentication response. Re-enable
         // the form after a short delay so another attempt is possible while the Mac remains locked.
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             isSubmitting = false
+            if sessionCoordinator.hostLockState == .lockedOrLoginWindow {
+                pendingPasswordToSave = nil
+            }
         }
     }
 }

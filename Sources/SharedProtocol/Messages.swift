@@ -238,6 +238,16 @@ public struct InputCommandMessage: Codable, Hashable, Sendable {
     }
 }
 
+public struct ShortcutCommandMessage: Codable, Hashable, Sendable {
+    public var sessionID: UUID
+    public var command: ShortcutCommand
+
+    public init(sessionID: UUID, command: ShortcutCommand) {
+        self.sessionID = sessionID
+        self.command = command
+    }
+}
+
 public struct PermissionStatusMessage: Codable, Hashable, Sendable {
     public var permissions: [PermissionState]
 

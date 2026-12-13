@@ -118,6 +118,7 @@ import UIKit
 enum ControlDeckSurfaceMode: Equatable, Hashable {
     case trackpad
     case keyboard
+    case keyboardAndTrackpad
     case systemKeyboard
 }
 
@@ -164,6 +165,9 @@ struct ControlDeckShortcut: Identifiable, Hashable {
         ControlDeckShortcut(id: "cmd-a", label: "⌘A", accessibilityName: "Select All", keyCode: 0, modifiers: [.command]),
         ControlDeckShortcut(id: "cmd-space", label: "⌘␣", accessibilityName: "Spotlight", keyCode: 49, modifiers: [.command]),
         ControlDeckShortcut(id: "cmd-tab", label: "⌘⇥", accessibilityName: "Switch Apps", keyCode: 48, modifiers: [.command]),
+        ControlDeckShortcut(id: "mission-control", label: "⌃↑", accessibilityName: "Mission Control", keyCode: 126, modifiers: [.control]),
+        ControlDeckShortcut(id: "space-left", label: "⌃←", accessibilityName: "Previous Desktop", keyCode: 123, modifiers: [.control]),
+        ControlDeckShortcut(id: "space-right", label: "⌃→", accessibilityName: "Next Desktop", keyCode: 124, modifiers: [.control]),
         ControlDeckShortcut(id: "cmd-s", label: "⌘S", accessibilityName: "Save", keyCode: 1, modifiers: [.command]),
         ControlDeckShortcut(id: "cmd-w", label: "⌘W", accessibilityName: "Close Window", keyCode: 13, modifiers: [.command]),
         ControlDeckShortcut(id: "cmd-shift-3", label: "⌘⇧3", accessibilityName: "Screenshot", keyCode: 20, modifiers: [.command, .shift]),
@@ -178,7 +182,10 @@ struct ControlDeckShortcut: Identifiable, Hashable {
         ControlDeckShortcut(id: "cmd-v", label: "⌘V", accessibilityName: "Paste", keyCode: 9, modifiers: [.command]),
         ControlDeckShortcut(id: "cmd-z", label: "⌘Z", accessibilityName: "Undo", keyCode: 6, modifiers: [.command]),
         ControlDeckShortcut(id: "cmd-space", label: "⌘␣", accessibilityName: "Spotlight", keyCode: 49, modifiers: [.command]),
-        ControlDeckShortcut(id: "cmd-tab", label: "⌘⇥", accessibilityName: "Switch Apps", keyCode: 48, modifiers: [.command])
+        ControlDeckShortcut(id: "cmd-tab", label: "⌘⇥", accessibilityName: "Switch Apps", keyCode: 48, modifiers: [.command]),
+        ControlDeckShortcut(id: "mission-control", label: "⌃↑", accessibilityName: "Mission Control", keyCode: 126, modifiers: [.control]),
+        ControlDeckShortcut(id: "space-left", label: "⌃←", accessibilityName: "Previous Desktop", keyCode: 123, modifiers: [.control]),
+        ControlDeckShortcut(id: "space-right", label: "⌃→", accessibilityName: "Next Desktop", keyCode: 124, modifiers: [.control])
     ]
 }
 
@@ -593,6 +600,9 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     @State private var modifierState: ControlModifierLatchState
     @State private var dragOffsetY: CGFloat = 0
     @State private var isDraggingDeck: Bool = false
+    // Typing echo: characters sent to the Mac while the deck covers the desktop.
+    @State private var typedEcho: String = ""
+    @State private var echoExpiryTask: Task<Void, Never>?
 
     static func estimatedSheetHeight(
         mode: ControlDeckSurfaceMode,
@@ -600,24 +610,31 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         preferredTrackpadHeight: CGFloat? = nil,
         maxSheetHeight: CGFloat? = nil
     ) -> CGFloat {
-        let baseRowHeight: CGFloat = isCompactHeight ? 35 : 46
+        let baseRowHeight: CGFloat = isCompactHeight ? 32 : 40
         let rowHeight: CGFloat = {
             guard let maxSheetHeight else { return baseRowHeight }
             let computed = ((maxSheetHeight - 86) - 26) / 5
-            return min(baseRowHeight, max(28, computed.rounded(.down)))
+            return min(baseRowHeight, max(26, computed.rounded(.down)))
         }()
         let keyboardWell: CGFloat = rowHeight * 5 + 4 * 4 + 10
+        // Keyboard modes also carry the typing-echo strip (24pt strip + 4pt spacing)
+        // so the remote typing area stays visible while the deck is open.
+        let echoStrip: CGFloat = (mode == .keyboard || mode == .keyboardAndTrackpad || (mode == .systemKeyboard && !isCompactHeight)) ? 28 : 0
         let wellHeight: CGFloat
         switch mode {
         case .systemKeyboard:
             // Ultra-compact slim status strip in portrait (42pt), bar-only in landscape (0pt)
             // so the Mac desktop stays unobstructed above the native iOS keyboard.
-            wellHeight = isCompactHeight ? 0 : 42
+            wellHeight = (isCompactHeight ? 0 : 42) + echoStrip
         case .trackpad:
             let raw = preferredTrackpadHeight ?? keyboardWell
             wellHeight = maxSheetHeight.map { min(raw, max(120, $0 - 86)) } ?? raw
         case .keyboard:
-            wellHeight = keyboardWell
+            wellHeight = keyboardWell + echoStrip
+        case .keyboardAndTrackpad:
+            let padHeight: CGFloat = isCompactHeight ? 84 : 114
+            let raw = keyboardWell + echoStrip + padHeight + 6
+            wellHeight = maxSheetHeight.map { min(raw, max(keyboardWell + 72, $0 - 86)) } ?? raw
         }
         // grabber (20) + utility bar (38) + spacing + vertical padding
         let chromeHeight: CGFloat = (mode == .systemKeyboard && isCompactHeight) ? 74 : 86
@@ -690,10 +707,20 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     }
 
     private var keyRowHeight: CGFloat {
-        let base: CGFloat = isCompactHeight ? 35 : 46
+        let base: CGFloat = isCompactHeight ? 32 : 40
         guard let maxSheetHeight else { return base }
         let computed = ((maxSheetHeight - 86) - 26) / 5
-        return min(base, max(28, computed.rounded(.down)))
+        return min(base, max(26, computed.rounded(.down)))
+    }
+
+    /// The typing-echo strip shows the characters sent to the Mac while the deck covers
+    /// the desktop. Keyboard modes only; the ultra-compact systemKeyboard bar skips it.
+    private var showsTypingEcho: Bool {
+        switch mode {
+        case .keyboard, .keyboardAndTrackpad: return true
+        case .systemKeyboard: return !(style == .sheet && isCompactHeight)
+        case .trackpad: return false
+        }
     }
 
     var body: some View {
@@ -771,21 +798,34 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     @ViewBuilder
     private var innerWell: some View {
         let keyboardWellHeight: CGFloat = keyRowHeight * 5 + 4 * 4 + 10
+        let echoStripHeight: CGFloat = showsTypingEcho ? 28 : 0
         let sheetWellHeight: CGFloat = {
             switch mode {
             case .systemKeyboard:
-                return isCompactHeight ? 1 : 42
+                return (isCompactHeight ? 1 : 42) + echoStripHeight
             case .trackpad:
                 let raw = preferredTrackpadHeight ?? keyboardWellHeight
                 return maxSheetHeight.map { min(raw, max(120, $0 - 86)) } ?? raw
             case .keyboard:
-                return keyboardWellHeight
+                return keyboardWellHeight + echoStripHeight
+            case .keyboardAndTrackpad:
+                let padHeight: CGFloat = isCompactHeight ? 84 : 114
+                let raw = keyboardWellHeight + echoStripHeight + padHeight + 6
+                return maxSheetHeight.map { min(raw, max(keyboardWellHeight + 72, $0 - 86)) } ?? raw
             }
         }()
 
         // IMPORTANT: innerWellBackdrop MUST live in .background (never as a sibling inside ZStack),
         // because SwiftUI Shapes expand greedily to fill all remaining vertical space when unconstrained.
-        Group {
+        VStack(spacing: 0) {
+            if showsTypingEcho {
+                ControlDeckTypingEcho(text: typedEcho)
+                    .frame(height: 24)
+                    .padding(.bottom, 4)
+                    .transition(.opacity)
+                    .padding(.horizontal, 2)
+            }
+            Group {
             switch mode {
             case .keyboard:
                 ControlMacKeyboardGrid(
@@ -795,6 +835,59 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                     onKeySpec: handleKeySpec
                 )
                 .padding(keyboardGridPadding)
+                .transition(.opacity)
+
+            case .keyboardAndTrackpad:
+                VStack(spacing: 6) {
+                    ControlMacKeyboardGrid(
+                        layer: layer,
+                        theme: keyboardTheme,
+                        modifierState: modifierState,
+                        onKeySpec: handleKeySpec
+                    )
+                    .padding(EdgeInsets(
+                        top: keyboardGridPadding.top,
+                        leading: keyboardGridPadding.leading,
+                        bottom: 0,
+                        trailing: keyboardGridPadding.trailing
+                    ))
+
+                    ControlDeckTrackpadWell(
+                        theme: keyboardTheme,
+                        sensitivity: trackpadSensitivity * trackpadSpeed.multiplier,
+                        appliesFullAcceleration: appliesFullTrackpadAcceleration,
+                        isCompact: true,
+                        fillsHeight: true,
+                        fixedHeight: nil,
+                        onMoveDelta: onTrackpadMove,
+                        onLeftClick: onTrackpadLeftClick,
+                        onDoubleClick: onTrackpadDoubleClick,
+                        onRightClick: onTrackpadRightClick,
+                        onMiddleClick: onTrackpadMiddleClick,
+                        onScroll: onTrackpadScroll,
+                        onDragStart: onTrackpadDragStart,
+                        onDragEnd: onTrackpadDragEnd,
+                        onThreeFingerSwipe: { direction in
+                            AppHaptics.selection()
+                            let keyCode: UInt16 = switch direction {
+                            case .up: 126
+                            case .down: 125
+                            case .left: 124
+                            case .right: 123
+                            default: 126
+                            }
+                            onSendKey(keyCode, [.control])
+                        }
+                    )
+                    .frame(minHeight: style == .duoPane ? 96 : 76)
+                    .clipShape(RoundedRectangle(cornerRadius: trackpadCornerRadius, style: .continuous))
+                    .padding(EdgeInsets(
+                        top: 0,
+                        leading: keyboardGridPadding.leading,
+                        bottom: keyboardGridPadding.bottom,
+                        trailing: keyboardGridPadding.trailing
+                    ))
+                }
                 .transition(.opacity)
 
             case .trackpad:
@@ -812,7 +905,18 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                     onMiddleClick: onTrackpadMiddleClick,
                     onScroll: onTrackpadScroll,
                     onDragStart: onTrackpadDragStart,
-                    onDragEnd: onTrackpadDragEnd
+                    onDragEnd: onTrackpadDragEnd,
+                    onThreeFingerSwipe: { direction in
+                        AppHaptics.selection()
+                        let keyCode: UInt16 = switch direction {
+                        case .up: 126     // Mission Control (⌃↑)
+                        case .down: 125   // App Exposé (⌃↓)
+                        case .left: 124   // Next Desktop (⌃→)
+                        case .right: 123  // Previous Desktop (⌃←)
+                        default: 126
+                        }
+                        onSendKey(keyCode, [.control])
+                    }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: trackpadCornerRadius, style: .continuous))
                 .padding(keyboardTheme == .spaceBlack ? 4 : 0)
@@ -827,6 +931,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                     onDeleteBackward: {
                         let mods = modifierState.consumeModifiers(forKeyIsLetter: false)
                         onSendKey(51, mods)
+                        deleteEchoCharacter()
                     },
                     onSwitchToMacKeys: {
                         AppHaptics.selection()
@@ -837,6 +942,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                 .padding(.vertical, (style == .sheet && isCompactHeight) ? 0 : 4)
                 .frame(maxWidth: .infinity, maxHeight: style == .duoPane ? .infinity : nil, alignment: .top)
                 .transition(.opacity)
+            }
             }
         }
         .frame(maxWidth: .infinity)
@@ -876,7 +982,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         case .vampStudio:
             // Sculpted Vamp Studio keycaps sit cleanly on the matte deck with NO wireframe box.
             // Trackpad and iOS keyboard bridge get a subtle architectural recessed well.
-            if mode != .keyboard {
+            if mode != .keyboard && mode != .keyboardAndTrackpad {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color.white.opacity(reduceTransparency ? 0.06 : 0.038))
                     .overlay {
@@ -888,7 +994,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         case .liquidGlass:
             // Clear optical glass keycaps float cleanly on the refractive deck with NO inner box.
             // Trackpad and iOS keyboard bridge get a matching clear-glass inner plate.
-            if mode != .keyboard {
+            if mode != .keyboard && mode != .keyboardAndTrackpad {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(
                         LinearGradient(
@@ -993,17 +1099,30 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         case .modifier(let flag, _, _, _, _):
             modifierState.tapModifier(flag)
 
-        case .character(let keyCode, _, _, let isLetter):
+        case .character(let keyCode, let primary, let secondary, let isLetter):
             let mods = modifierState.consumeModifiers(forKeyIsLetter: isLetter)
             onSendKey(keyCode, mods)
+            // Typing echo: record plain and shift-only characters so the remote
+            // typing area stays readable while the deck covers the desktop.
+            if mods.subtracting(.shift).isEmpty {
+                if isLetter {
+                    appendEcho(mods.contains(.shift) ? primary.uppercased() : primary)
+                } else if mods.contains(.shift), let secondary {
+                    appendEcho(secondary)
+                } else {
+                    appendEcho(primary)
+                }
+            }
 
-        case .directSymbol(let keyCode, _, let shifted):
+        case .directSymbol(let keyCode, let label, let shifted):
             let mods = modifierState.consumeModifiers(forKeyIsLetter: false, implicitShift: shifted)
             onSendKey(keyCode, mods)
+            appendEcho(label)
 
         case .special(let keyCode, _, _, _, _):
             let mods = modifierState.consumeModifiers(forKeyIsLetter: false)
             onSendKey(keyCode, mods)
+            recordSpecialEcho(keyCode)
         }
     }
 
@@ -1012,6 +1131,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         if text == "\n" {
             let mods = modifierState.consumeModifiers(forKeyIsLetter: false)
             onSendKey(36, mods)
+            clearEcho()
             return
         }
         // If the user latched a Mac modifier (e.g. ⌘) before switching to the iOS keyboard,
@@ -1025,6 +1145,46 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
             return
         }
         onSendText(text)
+        appendEcho(text)
+    }
+
+    // MARK: Typing Echo
+
+    private func recordSpecialEcho(_ keyCode: UInt16) {
+        switch keyCode {
+        case 51: deleteEchoCharacter()      // Delete
+        case 36: clearEcho()                // Return
+        case 49: appendEcho(" ")            // Space
+        default: break
+        }
+    }
+
+    private func appendEcho(_ text: String) {
+        guard !text.isEmpty else { return }
+        typedEcho = String((typedEcho + text).suffix(400))
+        scheduleEchoExpiry()
+    }
+
+    private func deleteEchoCharacter() {
+        guard !typedEcho.isEmpty else { return }
+        typedEcho.removeLast()
+        scheduleEchoExpiry()
+    }
+
+    private func clearEcho() {
+        echoExpiryTask?.cancel()
+        echoExpiryTask = nil
+        typedEcho = ""
+    }
+
+    /// The echo fades after a few idle seconds — stale text reads like the Mac didn't get it.
+    private func scheduleEchoExpiry() {
+        echoExpiryTask?.cancel()
+        echoExpiryTask = Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            typedEcho = ""
+        }
     }
 }
 
@@ -1072,6 +1232,54 @@ extension ControlInputDeckView where LeadingBarContent == EmptyView {
             onDismiss: onDismiss,
             leadingBarContent: { EmptyView() }
         )
+    }
+}
+
+// MARK: - Typing Echo Strip
+
+/// Slim mono strip above the keyboard well showing the characters sent to the Mac while
+/// the deck covers the desktop — the remote typing area stays readable even when the keys
+/// hide it. Same glass language as the utility bar: white-alpha capsule, mono caps label,
+/// Vamp-crimson block caret that blinks while the strip is live and fades after idle.
+private struct ControlDeckTypingEcho: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("TYPING")
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .tracking(1.2)
+                .foregroundStyle(.white.opacity(0.42))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    Text(text.isEmpty ? " " : text)
+                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.92))
+                    TimelineView(.periodic(from: .now, by: 0.55)) { context in
+                        Text("▌")
+                            .font(.system(size: 13, weight: .regular, design: .monospaced))
+                            .foregroundStyle(
+                                ControlDesign.primary.opacity(
+                                    Int(context.date.timeIntervalSince1970 / 0.55).isMultiple(of: 2) ? 0.90 : 0.18
+                                )
+                            )
+                    }
+                }
+                .fixedSize()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.055))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(text.isEmpty ? "Typing echo, empty" : "Typed so far: \(text)")
     }
 }
 
@@ -1379,6 +1587,27 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 }
             }
 
+            Section("Deck Layout") {
+                Button {
+                    AppHaptics.selection()
+                    mode = .keyboardAndTrackpad
+                } label: {
+                    Label(
+                        "Keyboard + Trackpad Together",
+                        systemImage: mode == .keyboardAndTrackpad ? "checkmark" : "rectangle.split.1x2"
+                    )
+                }
+                Button {
+                    AppHaptics.selection()
+                    mode = .trackpad
+                } label: {
+                    Label(
+                        "Trackpad Only",
+                        systemImage: mode == .trackpad ? "checkmark" : "hand.point.up.left"
+                    )
+                }
+            }
+
             Section("Keyboard Layers") {
                 ForEach(ControlMacKeyboardLayer.allCases) { candidate in
                     Button {
@@ -1527,13 +1756,17 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         case .vampStudio:
             Button {
                 AppHaptics.selection()
-                mode = (mode == .trackpad) ? .keyboard : .trackpad
+                switch mode {
+                case .trackpad: mode = .keyboard
+                case .keyboard, .systemKeyboard: mode = .keyboardAndTrackpad
+                case .keyboardAndTrackpad: mode = .trackpad
+                }
             } label: {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(ControlDesign.primary)
                         .frame(width: 5.5, height: 5.5)
-                    Text(mode == .trackpad ? "KEYS" : "PAD")
+                    Text(mode == .trackpad ? "KEYS" : (mode == .keyboardAndTrackpad ? "PAD" : "BOTH"))
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .tracking(0.8)
                         .foregroundStyle(.white.opacity(0.94))
@@ -1545,20 +1778,20 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(ControlPressStyle())
-            .accessibilityLabel(mode == .trackpad ? "Switch to Mac keyboard" : "Switch to trackpad")
+            .accessibilityLabel(mode == .trackpad ? "Switch to Mac keyboard" : (mode == .keyboardAndTrackpad ? "Switch to trackpad" : "Show keyboard and trackpad together"))
 
         case .liquidGlass:
-            // Clear-glass segmented [Keyboard | Trackpad] capsule — BOTH segments are independent buttons.
+            // Clear-glass segmented [Keyboard | Split | Trackpad] capsule.
             HStack(spacing: 2) {
                 Button {
                     AppHaptics.selection()
                     mode = .keyboard
                 } label: {
-                    let isKeyboard = mode != .trackpad
+                    let isKeyboard = mode == .keyboard || mode == .systemKeyboard
                     Image(systemName: "keyboard")
                         .font(.system(size: 11.5, weight: isKeyboard ? .semibold : .medium))
                         .foregroundStyle(isKeyboard ? .white : .white.opacity(0.62))
-                        .frame(width: 30, height: 26)
+                        .frame(width: 28, height: 26)
                         .background {
                             if isKeyboard {
                                 Capsule()
@@ -1570,7 +1803,29 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Mac keyboard")
-                .accessibilityAddTraits(mode != .trackpad ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAddTraits((mode == .keyboard || mode == .systemKeyboard) ? [.isButton, .isSelected] : .isButton)
+
+                Button {
+                    AppHaptics.selection()
+                    mode = .keyboardAndTrackpad
+                } label: {
+                    let isBoth = mode == .keyboardAndTrackpad
+                    Image(systemName: "rectangle.split.1x2")
+                        .font(.system(size: 11.0, weight: isBoth ? .semibold : .medium))
+                        .foregroundStyle(isBoth ? .white : .white.opacity(0.62))
+                        .frame(width: 28, height: 26)
+                        .background {
+                            if isBoth {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.20))
+                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.30), lineWidth: 0.5))
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Keyboard and trackpad together")
+                .accessibilityAddTraits(mode == .keyboardAndTrackpad ? [.isButton, .isSelected] : .isButton)
 
                 Button {
                     AppHaptics.selection()
@@ -1580,7 +1835,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     Image(systemName: "hand.point.up.left")
                         .font(.system(size: 11.5, weight: isTrackpad ? .semibold : .medium))
                         .foregroundStyle(isTrackpad ? .white : .white.opacity(0.62))
-                        .frame(width: 30, height: 26)
+                        .frame(width: 28, height: 26)
                         .background {
                             if isTrackpad {
                                 Capsule()
@@ -1601,9 +1856,18 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         case .spaceBlack:
             Button {
                 AppHaptics.selection()
-                mode = (mode == .trackpad) ? .keyboard : .trackpad
+                switch mode {
+                case .trackpad: mode = .keyboard
+                case .keyboard, .systemKeyboard: mode = .keyboardAndTrackpad
+                case .keyboardAndTrackpad: mode = .trackpad
+                }
             } label: {
-                Image(systemName: mode == .trackpad ? "keyboard" : "rectangle.and.hand.point.up.left")
+                let symbol: String = switch mode {
+                case .trackpad: "keyboard"
+                case .keyboard, .systemKeyboard: "rectangle.split.1x2"
+                case .keyboardAndTrackpad: "rectangle.and.hand.point.up.left"
+                }
+                Image(systemName: symbol)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 28)
@@ -1611,7 +1875,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(ControlPressStyle())
-            .accessibilityLabel(mode == .trackpad ? "Switch to Mac keyboard" : "Switch to trackpad")
+            .accessibilityLabel(mode == .trackpad ? "Switch to Mac keyboard" : (mode == .keyboardAndTrackpad ? "Switch to trackpad" : "Show keyboard and trackpad together"))
         }
     }
 
@@ -2275,6 +2539,7 @@ private struct ControlDeckTrackpadWell: View {
     let onScroll: (Double, Double) -> Void
     let onDragStart: () -> Void
     let onDragEnd: () -> Void
+    let onThreeFingerSwipe: (UISwipeGestureRecognizer.Direction) -> Void
 
     @State private var touchPoint: CGPoint?
     @State private var isDragging = false
@@ -2332,7 +2597,7 @@ private struct ControlDeckTrackpadWell: View {
                             .background(ControlDesign.primary.opacity(0.9), in: Capsule())
                             .padding(.bottom, 10)
                     } else if !isCompact && demoTouch == nil {
-                        Text("1-finger move · tap to click · 2-finger scroll & right-click")
+                        Text("1-finger move · 2-finger scroll · 3-finger Mission Control & Spaces")
                             .font(.system(
                                 size: 11.5,
                                 weight: .medium,
@@ -2379,7 +2644,8 @@ private struct ControlDeckTrackpadWell: View {
                     },
                     onTouchLocation: { point in
                         touchPoint = point
-                    }
+                    },
+                    onThreeFingerSwipe: onThreeFingerSwipe
                 )
             }
         }
@@ -2437,6 +2703,7 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
     var onDragStart: () -> Void
     var onDragEnd: () -> Void
     var onTouchLocation: (CGPoint?) -> Void
+    var onThreeFingerSwipe: (UISwipeGestureRecognizer.Direction) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -2495,7 +2762,15 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
 
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
 
-            for gr in [tap, twoTap, threeTap, pan, scroll, longPress, hover] {
+            let swipeDirections: [UISwipeGestureRecognizer.Direction] = [.up, .down, .left, .right]
+            let threeSwipes: [UISwipeGestureRecognizer] = swipeDirections.map { dir in
+                let sw = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
+                sw.numberOfTouchesRequired = 3
+                sw.direction = dir
+                return sw
+            }
+
+            for gr in ([tap, twoTap, threeTap, pan, scroll, longPress, hover] + threeSwipes) {
                 gr.delegate = self
                 view.addGestureRecognizer(gr)
             }
@@ -2516,6 +2791,12 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
         @objc private func handleDoubleTap() { parent.onDoubleClick() }
         @objc private func handleRightTap() { parent.onRightClick() }
         @objc private func handleMiddleTap() { parent.onMiddleClick() }
+
+        @objc private func handleThreeFingerSwipe(_ gr: UISwipeGestureRecognizer) {
+            if gr.state == .ended {
+                parent.onThreeFingerSwipe(gr.direction)
+            }
+        }
 
         @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
             guard let view = gr.view else { return }
@@ -2767,6 +3048,89 @@ private struct ControlLiveSystemKeyInput: UIViewRepresentable {
         func deleteBackward() {
             onDeleteBackward?()
         }
+    }
+}
+
+// MARK: - Full-Screen Trackpad-Only Overlay
+
+/// Dedicated full-bleed Magic Trackpad surface that takes over the entire screen so you can
+/// drive your Mac while looking at its physical monitor or TV. Supports 1-finger pointer,
+/// tap/double-tap click, 2-finger scroll & right-click, 3-finger Mission Control & Spaces,
+/// and long-press drag.
+struct ControlFullScreenTrackpadOverlay: View {
+    let macName: String
+    let sensitivity: Double
+    let appliesFullAcceleration: Bool
+    let onMoveDelta: (Double, Double) -> Void
+    let onLeftClick: () -> Void
+    let onDoubleClick: () -> Void
+    let onRightClick: () -> Void
+    let onMiddleClick: () -> Void
+    let onScroll: (Double, Double) -> Void
+    let onDragStart: () -> Void
+    let onDragEnd: () -> Void
+    let onThreeFingerSwipe: (UISwipeGestureRecognizer.Direction) -> Void
+    let onDismiss: () -> Void
+
+    @AppStorage(ControlKeyboardTheme.storageKey) private var keyboardTheme = ControlKeyboardTheme.vampStudio
+    @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
+
+    var body: some View {
+        ControlDeckTrackpadWell(
+            theme: keyboardTheme,
+            sensitivity: sensitivity * trackpadSpeed.multiplier,
+            appliesFullAcceleration: appliesFullAcceleration,
+            isCompact: false,
+            fillsHeight: true,
+            fixedHeight: nil,
+            onMoveDelta: onMoveDelta,
+            onLeftClick: onLeftClick,
+            onDoubleClick: onDoubleClick,
+            onRightClick: onRightClick,
+            onMiddleClick: onMiddleClick,
+            onScroll: onScroll,
+            onDragStart: onDragStart,
+            onDragEnd: onDragEnd,
+            onThreeFingerSwipe: onThreeFingerSwipe
+        )
+        .clipShape(RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous))
+        .padding(.horizontal, ControlDesign.gap)
+        .padding(.bottom, ControlDesign.gap)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: ControlDesign.gap) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.and.hand.point.up.left")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ControlDesign.primary)
+                    Text(macName)
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    AppHaptics.selection()
+                    onDismiss()
+                } label: {
+                    Label("Exit Trackpad", systemImage: "xmark")
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(ControlPressStyle())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.55), in: Capsule())
+            .controlGlass(radius: 24, interactive: true, emphasis: .control)
+            .padding(.horizontal, ControlDesign.gutter)
+            .padding(.top, 6)
+        }
+        .background(ControlDesign.canvas.ignoresSafeArea())
+        .preferredColorScheme(.dark)
     }
 }
 #endif

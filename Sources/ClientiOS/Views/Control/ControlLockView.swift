@@ -2,13 +2,33 @@ import SwiftUI
 
 struct ControlLockView: View {
     @ObservedObject var lockService: AppLockService
+
+    private var biometrySymbol: String {
+        switch lockService.biometryType {
+        case .faceID: return "faceid"
+        case .touchID: return "touchid"
+        case .opticID: return "opticid"
+        default: return "lock.open"
+        }
+    }
+
+    private var unlockTitle: LocalizedStringKey {
+        if lockService.isAuthenticating { return "Unlocking…" }
+        switch lockService.biometryType {
+        case .faceID: return "Unlock with Face ID"
+        case .touchID: return "Unlock with Touch ID"
+        case .opticID: return "Unlock with Optic ID"
+        default: return "Unlock Control"
+        }
+    }
+
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
                 VStack(spacing: ControlDesign.section) {
                     ControlWordmark().padding(.top, ControlDesign.gutter)
                     Spacer(minLength: ControlDesign.stack)
-                    Image(systemName: "lock.shield")
+                    Image(systemName: lockService.biometryType == .none ? "lock.shield" : biometrySymbol)
                         .font(.system(size: 56, weight: .ultraLight)).foregroundStyle(ControlDesign.accent)
                         .accessibilityHidden(true)
                     VStack(spacing: ControlDesign.gap) {
@@ -23,8 +43,8 @@ struct ControlLockView: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    ControlPrimaryButton(title: lockService.isAuthenticating ? "Unlocking…" : "Unlock Control",
-                                         symbol: "lock.open", isDisabled: lockService.isAuthenticating) {
+                    ControlPrimaryButton(title: unlockTitle,
+                                         symbol: biometrySymbol, isDisabled: lockService.isAuthenticating) {
                         Task { await lockService.authenticate() }
                     }.frame(maxWidth: 320)
                     Spacer(minLength: ControlDesign.stack)

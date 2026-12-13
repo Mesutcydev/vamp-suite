@@ -3,6 +3,7 @@ import SharedModels
 import SharedProtocol
 import SharedUtilities
 import TransportWebRTC
+import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -34,6 +35,8 @@ struct MirrorFullscreenStreamView: View {
     let restoresDesktop: Bool
     /// Back to the caller's home with the session still running. Nil makes "Macs" end the session.
     let onMinimize: (() -> Void)?
+    let switchableMacs: [ControlMacSwitchOption]
+    let onSwitchMac: ((String) -> Void)?
 
     @StateObject private var interactionVM: RemoteInteractionViewModel
     @StateObject private var multiDisplay: MultiDisplayRenderer
@@ -41,11 +44,18 @@ struct MirrorFullscreenStreamView: View {
     @State private var multiActive = false
     @ObservedObject private var sessionCoordinator: ClientSessionCoordinator
     @ObservedObject private var displayLayoutViewModel: DisplayLayoutViewModel
-    @State private var isKeyboardOverlayPresented = false
+    @State private var activeDeckMode: ControlDeckSurfaceMode? = nil
+    @State private var deckDragOffset: CGFloat = 0
+    @State private var duoDeckMode: ControlDeckSurfaceMode = .trackpad
     @State private var isSystemKeyboardVisible = false
+#if os(iOS)
+    @StateObject private var dictation = VoiceDictationService()
+    @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
+#endif
     private var keyboardOverlayBottomPad: CGFloat {
         isSystemKeyboardVisible ? 0 : deviceSafeAreaInsets.bottom
     }
+    private var isDeckOpen: Bool { activeDeckMode != nil }
     @State private var viewportZoom: CGFloat = 1.0
     @State private var viewportOffset: CGSize = .zero
     /// View-only magnification of the modern Pointer-mode preview (the trackpad still drives the
@@ -72,6 +82,10 @@ struct MirrorFullscreenStreamView: View {
     @State private var isControlsHidden = false
     @State private var isBluetoothStatusPresented = false
     @State private var isTerminalModePresented = false
+    @State private var isSimulatorTouchMode = false
+    @State private var simulatorTouchDragActive = false
+    @State private var lastSimulatorTouchPoint: CGPoint = .zero
+    @State private var isFullScreenTrackpadOnly = false
     @State private var showsControlsHelp = false
     @State private var showsFullGuide = false
     @AppStorage(ControlGuidanceKeys.sessionTipSeen) private var sessionTipSeen = false
@@ -79,10 +93,18 @@ struct MirrorFullscreenStreamView: View {
     @State private var isUnlockSubmitting = false
     /// The host never reports an unlock result; set when the Mac is still locked afterwards.
     @State private var unlockDidNotTake = false
+    @State private var rememberUnlockPassword = true
+    @State private var pendingUnlockPasswordToSave: String?
+    @State private var unlockAuthError: String?
+    @State private var showsManualUnlockField = false
+    @State private var didAutoPromptBiometricUnlock = false
+    @State private var hasSavedUnlockPassword = false
     @State private var screenshotStatus = ""
     @State private var showScreenAITools = false
     @StateObject private var terminalSession = ClientTerminalSessionManager()
     @StateObject private var clipboardSync = ClientClipboardSyncManager()
+    @StateObject private var fileTransfer: ClientFileTransferManager
+    @State private var isFileDropTargeted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let screenshotService = SessionScreenshotService()
     /// "classic" (default) keeps this view's existing fullscreen UI; "modern" uses the portrait trackpad layout.
@@ -102,7 +124,9 @@ struct MirrorFullscreenStreamView: View {
         onClose: @escaping () -> Void,
         onOpenApps: (() -> Void)? = nil,
         restoresDesktop: Bool = false,
-        onMinimize: (() -> Void)? = nil
+        onMinimize: (() -> Void)? = nil,
+        switchableMacs: [ControlMacSwitchOption] = [],
+        onSwitchMac: ((String) -> Void)? = nil
     ) {
         self.environment = environment
         self.rendererVM = rendererVM
@@ -112,6 +136,8 @@ struct MirrorFullscreenStreamView: View {
         self.onOpenApps = onOpenApps
         self.restoresDesktop = restoresDesktop
         self.onMinimize = onMinimize
+        self.switchableMacs = switchableMacs
+        self.onSwitchMac = onSwitchMac
         self.sessionCoordinator = environment.sessionCoordinator
         self.displayLayoutViewModel = environment.displayLayoutViewModel
         _interactionVM = StateObject(
@@ -123,6 +149,11 @@ struct MirrorFullscreenStreamView: View {
         _multiDisplay = StateObject(wrappedValue: MultiDisplayRenderer(
             webRTCSessionManager: environment.webRTCSessionManager, primary: rendererVM
         ))
+        _fileTransfer = StateObject(wrappedValue: ClientFileTransferManager(
+            webRTCSessionManager: environment.webRTCSessionManager,
+            sessionCoordinator: environment.sessionCoordinator,
+            clientIdentity: environment.clientIdentity
+        ))
     }
 
     // MARK: - Multi-display (Tier 4a)
@@ -131,7 +162,7 @@ struct MirrorFullscreenStreamView: View {
     // `.overlay(alignment: .bottom)`). Two bottom overlays previously stacked, so this one
     // sat on top of the controls and ate their taps.
     @ViewBuilder private var multiDisplayBar: some View {
-        if displayLayoutViewModel.displays.count > 1 && !isKeyboardOverlayPresented {
+        if displayLayoutViewModel.displays.count > 1 && !isDeckOpen {
             VStack(spacing: 8) {
                 Button(action: toggleMultiDisplay) {
                     Label(multiActive ? "Showing All Displays" : "Show All Displays",
@@ -187,23 +218,107 @@ struct MirrorFullscreenStreamView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let resolvedFold = ControlFold.resolved(hingeFold: fold, in: proxy)
             Group {
-                if let fold, fold.isHalfOpen {
-                    deckStreamContent(viewSize: proxy.size, fold: fold)
+                if let resolvedFold, resolvedFold.isHalfOpen {
+                    deckStreamContent(viewSize: proxy.size, fold: resolvedFold)
                 } else {
-                    classicStreamContent(viewSize: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
+                    classicStreamContent(viewSize: proxy.size, safeAreaInsets: proxy.safeAreaInsets, fold: resolvedFold)
                 }
             }
 #if canImport(UIKit) && !os(macOS)
             .background {
                 ControlHingeReader(fold: $fold)
-                MirrorSafeAreaInsetsReader(insets: $deviceSafeAreaInsets)
+                ControlSafeAreaInsetsReader(insets: $deviceSafeAreaInsets)
             }
 #endif
-            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: fold?.isHalfOpen)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: resolvedFold?.isHalfOpen)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: resolvedFold?.isVertical)
+            .onChange(of: resolvedFold?.isHalfOpen) { wasHalfOpen, halfOpen in
+                if halfOpen == true {
+                    deckLearned = true
+                    duoDeckMode = .trackpad
+                } else if wasHalfOpen == true && resolvedFold == nil {
+                    // Folded shut onto the Duo cover screen: dismiss floating deck and reset zoom
+                    // so the Mac desktop fills the compact cover screen cleanly.
+                    activeDeckMode = nil
+                    deckDragOffset = 0
+                    viewportZoom = 1.0
+                    viewportOffset = .zero
+                }
+            }
+            .overlay {
+                if isFullScreenTrackpadOnly && effectiveSessionMode != .viewOnly {
+                    ControlFullScreenTrackpadOverlay(
+                        macName: sessionCoordinator.connectedHostName ?? "Mac",
+                        sensitivity: bluetoothInput.mouseSensitivity,
+                        appliesFullAcceleration: false,
+                        onMoveDelta: { dx, dy in
+                            interactionVM.sendRelativePointerMove(deltaX: dx, deltaY: dy)
+                            updateLocalCursorRelative(dx: dx, dy: dy)
+                        },
+                        onLeftClick: { interactionVM.sendPointerButton(.left, action: .click) },
+                        onDoubleClick: { interactionVM.sendPointerButton(.left, action: .doubleClick) },
+                        onRightClick: { interactionVM.sendPointerButton(.right, action: .click) },
+                        onMiddleClick: { interactionVM.sendPointerButton(.middle, action: .click) },
+                        onScroll: { dx, dy in interactionVM.sendScrollInput(deltaX: dx * 2.0, deltaY: dy * 2.0) },
+                        onDragStart: { interactionVM.sendPointerButton(.left, action: .down) },
+                        onDragEnd: { interactionVM.sendPointerButton(.left, action: .up) },
+                        onThreeFingerSwipe: { direction in
+                            AppHaptics.selection()
+                            let keyCode: UInt16 = switch direction {
+                            case .up: 126
+                            case .down: 125
+                            case .left: 124
+                            case .right: 123
+                            default: 126
+                            }
+                            interactionVM.sendKey(keyCode: keyCode, action: .down, modifiers: [.control])
+                            interactionVM.sendKey(keyCode: keyCode, action: .up, modifiers: [.control])
+                        },
+                        onDismiss: {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                                isFullScreenTrackpadOnly = false
+                            }
+                        }
+                    )
+                    .transition(.opacity)
+                }
+            }
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
+                    if !isControlsHidden && !isFullScreenTrackpadOnly,
+                       let onSwitchMac, switchableMacs.count > 1 {
+                        ControlMacSwitcherPill(
+                            currentName: sessionCoordinator.connectedHostName ?? "Mac",
+                            options: switchableMacs,
+                            onSelect: onSwitchMac
+                        )
+                    }
                     multiDisplayBar
+                    if isSimulatorTouchMode && !isFullScreenTrackpadOnly {
+                        Button {
+                            AppHaptics.selection()
+                            isSimulatorTouchMode = false
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "hand.draw.fill").font(.caption2.weight(.semibold))
+                                Text("SIMULATOR TOUCH · TAP TO EXIT")
+                                    .font(.caption2.weight(.bold).monospaced())
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(ControlDesign.primary.opacity(0.92), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    fileTransferBanner
+#if os(iOS)
+                    if dictation.isRecording {
+                        dictationBanner
+                    }
+#endif
                     if !screenshotStatus.isEmpty {
                         Text(screenshotStatus)
                             .font(.footnote.weight(.medium))
@@ -215,6 +330,37 @@ struct MirrorFullscreenStreamView: View {
                     }
                 }
                 .padding(.top, max(deviceSafeAreaInsets.top, proxy.safeAreaInsets.top, 12) + 8)
+            }
+            .overlay {
+                if isFileDropTargeted && effectiveSessionMode != .viewOnly {
+                    ZStack {
+                        Color.black.opacity(0.55).ignoresSafeArea()
+                        VStack(spacing: 12) {
+                            Image(systemName: "arrow.up.doc.fill")
+                                .font(.system(size: 40, weight: .light))
+                                .foregroundStyle(ControlDesign.primary)
+                            Text("Drop to send to \(sessionCoordinator.connectedHostName ?? "Mac")")
+                                .font(.headline.monospaced())
+                                .foregroundStyle(.white)
+                        }
+                        .padding(28)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .strokeBorder(ControlDesign.primary, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard effectiveSessionMode != .viewOnly, let first = urls.first else { return false }
+                AppHaptics.selection()
+                fileTransfer.sendFile(url: first)
+                return true
+            } isTargeted: { targeted in
+                isFileDropTargeted = targeted
             }
             .onDisappear { multiDisplay.stopAll() }
             .onAppear {
@@ -278,10 +424,24 @@ struct MirrorFullscreenStreamView: View {
             }
             interactionVM.sessionID = sessionCoordinator.activeSessionID
             interactionVM.sessionMode = effectiveSessionMode
+#if os(iOS)
+            interactionVM.pointerSensitivity = bluetoothInput.mouseSensitivity * trackpadSpeed.multiplier
+#else
             interactionVM.pointerSensitivity = bluetoothInput.mouseSensitivity
+#endif
             interactionVM.updateForConnectionState(sessionCoordinator.phase == .receiving ? .connected : .disconnected)
             bluetoothInput.sink = interactionVM
             bluetoothInput.startObserving()
+#if os(iOS)
+            dictation.onText = { [weak interactionVM = interactionVM] text in
+                guard effectiveSessionMode != .viewOnly else { return }
+                interactionVM?.sendText(text)
+                screenshotStatus = String(localized: "Typed dictated text")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                    if screenshotStatus == String(localized: "Typed dictated text") { screenshotStatus = "" }
+                }
+            }
+#endif
             audioRenderer.start()
             sessionCoordinator.onAudioFrame = { [weak audioRenderer = audioRenderer] msg in audioRenderer?.receive(msg) }
             pictureInPicture.onPauseStateChanged = { [weak rendererVM = rendererVM, weak audioRenderer = audioRenderer] paused in
@@ -304,6 +464,7 @@ struct MirrorFullscreenStreamView: View {
                     sessionCoordinator?.sendClipboardEnvelope(env)
                 })
             }
+            fileTransfer.startObserving()
             sessionCoordinator.onTerminalReady = { [weak terminalSession = terminalSession] msg in terminalSession?.receiveReady(msg) }
             sessionCoordinator.onTerminalOutput = { [weak terminalSession = terminalSession] msg in terminalSession?.receiveOutput(msg) }
             sessionCoordinator.onTerminalClose = { [weak terminalSession = terminalSession] msg in terminalSession?.receiveClose(msg) }
@@ -328,13 +489,36 @@ struct MirrorFullscreenStreamView: View {
         }
         .onChangeCompat(of: sessionCoordinator.sessionMode) { _ in
             interactionVM.sessionMode = effectiveSessionMode
+            if effectiveSessionMode == .viewOnly {
+                activeDeckMode = nil
+                deckDragOffset = 0
+                #if os(iOS)
+                if dictation.isRecording { dictation.cancel() }
+                #endif
+            }
         }
         .onChangeCompat(of: environment.prefersViewOnly) { _ in
             interactionVM.sessionMode = effectiveSessionMode
+            if effectiveSessionMode == .viewOnly {
+                activeDeckMode = nil
+                deckDragOffset = 0
+                #if os(iOS)
+                if dictation.isRecording { dictation.cancel() }
+                #endif
+            }
         }
         .onChangeCompat(of: bluetoothInput.mouseSensitivity) { newValue in
+#if os(iOS)
+            interactionVM.pointerSensitivity = newValue * trackpadSpeed.multiplier
+#else
             interactionVM.pointerSensitivity = newValue
+#endif
         }
+#if os(iOS)
+        .onChange(of: trackpadSpeed) { _, speed in
+            interactionVM.pointerSensitivity = bluetoothInput.mouseSensitivity * speed.multiplier
+        }
+#endif
         .onChangeCompat(of: rendererVM.frameSize) { frameSize in
             // New frame arriving after a display switch — clear the
             // `isSwitchingDisplay` flag so the switcher button re-enables.
@@ -349,6 +533,8 @@ struct MirrorFullscreenStreamView: View {
         }
         .onChange(of: pictureInPicture.isActive) { _, active in
             if active {
+                activeDeckMode = nil
+                deckDragOffset = 0
                 if viewportZoom > 1.01 || viewportOffset != .zero {
                     viewportZoom = 1.0
                     viewportOffset = .zero
@@ -372,8 +558,20 @@ struct MirrorFullscreenStreamView: View {
                 if screenshotStatus == message { screenshotStatus = "" }
             }
         }
+#if os(iOS)
+        .onChange(of: dictation.errorMessage) { _, message in
+            guard let message, !message.isEmpty else { return }
+            screenshotStatus = message
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                if screenshotStatus == message { screenshotStatus = "" }
+            }
+        }
+#endif
         .onDisappear {
-            isKeyboardOverlayPresented = false
+            activeDeckMode = nil
+#if os(iOS)
+            if dictation.isRecording { dictation.cancel() }
+#endif
             isStatsVisible = true
             isControlsHidden = false
             bluetoothInput.stopObserving()
@@ -393,6 +591,7 @@ struct MirrorFullscreenStreamView: View {
                 terminalSession.deactivate()
             }
             clipboardSync.deactivate()
+            fileTransfer.stopObserving()
             sessionCoordinator.onTerminalOutput = nil
             sessionCoordinator.onTerminalReady = nil
             sessionCoordinator.onTerminalClose = nil
@@ -429,8 +628,26 @@ struct MirrorFullscreenStreamView: View {
         .sheet(isPresented: $showsFullGuide) {
             ControlGuideView(initialTopic: .controls)
                 .preferredColorScheme(.dark)
-                .presentationSizing(.page)
+                .controlPresentationSizing(.page)
         }
+        .fileImporter(
+            isPresented: $fileTransfer.isImporterPresented,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let first = urls.first {
+                fileTransfer.sendFile(url: first)
+            }
+        }
+#if canImport(UIKit)
+        .sheet(isPresented: $fileTransfer.isReceivedFileSavePresented) {
+            if let pending = fileTransfer.pendingReceivedFile {
+                ReceivedFileSaveSheet(fileURL: pending.url) { result in
+                    fileTransfer.handleReceivedFileSaveResult(result)
+                }
+            }
+        }
+#endif
 #if canImport(UIKit) && !os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             withAnimation(.easeOut(duration: 0.22)) {
@@ -446,7 +663,8 @@ struct MirrorFullscreenStreamView: View {
     }
 
     private var shouldPauseBluetoothKeyboard: Bool {
-        isKeyboardOverlayPresented
+        activeDeckMode == .systemKeyboard
+            || duoDeckMode == .systemKeyboard
             || isTerminalModePresented
             || showScreenAITools
             || isBluetoothStatusPresented
@@ -474,86 +692,263 @@ struct MirrorFullscreenStreamView: View {
     /// the real insets here instead of trusting the zeroed proxy values.
     @State private var deviceSafeAreaInsets = EdgeInsets()
 
-    // MARK: - Classic content (verbatim — unchanged behavior)
+    // MARK: - Classic content (with unified docked Mac Keyboard ↔ Trackpad deck)
+
+    private func updateVideoGeometry(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        interactionVM.updateViewSize(DesktopSize(width: size.width, height: size.height))
+        if let rect = interactionVM.cursorContentRect {
+            cursorModel.setSurface(size: size, contentRect: rect)
+        }
+    }
+
+    private func portraitDeckGeometry(
+        viewSize: CGSize,
+        effectiveTop: CGFloat,
+        effectiveBottom: CGFloat,
+        canShowDeck: Bool
+    ) -> (trackpadWellHeight: CGFloat?, desktopOffsetY: CGFloat, desktopScale: CGFloat) {
+        let isPortrait = (viewSize.height + (isSystemKeyboardVisible ? 300 : 0)) >= viewSize.width
+        guard canShowDeck,
+              isPortrait,
+              let mode = activeDeckMode
+        else {
+            return (nil, 0, 1.0)
+        }
+
+        let aspect: CGFloat = {
+            if let fs = rendererVM.frameSize, fs.width > 0, fs.height > 0 {
+                return min(max(CGFloat(fs.height) / CGFloat(fs.width), 0.35), 2.5)
+            }
+            return 10.0 / 16.0
+        }()
+        let fittedH = min(viewSize.height, viewSize.width * aspect)
+        let bottomPad: CGFloat = (mode == .systemKeyboard && isSystemKeyboardVisible)
+            ? 4
+            : max(effectiveBottom, 8)
+        let topClearance = max(effectiveTop, 16) + 52
+
+        let availableBelowDesktop = viewSize.height - bottomPad - (topClearance + fittedH + 14)
+        let adaptiveTrackpadWell = min(max(210, availableBelowDesktop - 86), 320)
+        if interactionVM.displayMode == .fillScreen {
+            // Fill Screen intentionally crops edge-to-edge; keep full-bleed scale & framing.
+            return (mode == .systemKeyboard ? nil : adaptiveTrackpadWell, 0, 1.0)
+        }
+        let deckTotalH = ControlInputDeckView<EmptyView>.estimatedSheetHeight(
+            mode: mode,
+            isCompactHeight: viewSize.height < 520,
+            preferredTrackpadHeight: adaptiveTrackpadWell
+        )
+
+        let deckTopY = viewSize.height - bottomPad - deckTotalH
+        let availableAboveDeck = max(deckTopY - 10 - topClearance, 140)
+        let openScale = min(1.0, availableAboveDeck / max(fittedH, 1))
+        let scaledH = fittedH * openScale
+
+        let desiredCenterY = (deckTopY - 10) - scaledH / 2
+        let minCenterY = topClearance + scaledH / 2
+        let targetCenterY = openScale < 0.999
+            ? (topClearance + availableAboveDeck / 2)
+            : max(minCenterY, desiredCenterY)
+        let openOffsetY = targetCenterY - (viewSize.height / 2)
+
+        let dragProgress = min(max(deckDragOffset / max(deckTotalH, 120), 0), 1)
+        let liveOffsetY = openOffsetY * (1 - dragProgress)
+        let liveScale = openScale + (1.0 - openScale) * dragProgress
+        return (mode == .systemKeyboard ? nil : adaptiveTrackpadWell, liveOffsetY, liveScale)
+    }
 
     @ViewBuilder
-    private func classicStreamContent(viewSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
+    private func classicStreamContent(viewSize: CGSize, safeAreaInsets: EdgeInsets, fold: ControlFold?) -> some View {
+        let effectiveTop = max(safeAreaInsets.top, deviceSafeAreaInsets.top)
+        let effectiveBottom = max(safeAreaInsets.bottom, deviceSafeAreaInsets.bottom)
+        let effectiveLeading = max(safeAreaInsets.leading, deviceSafeAreaInsets.leading)
+        let effectiveTrailing = max(safeAreaInsets.trailing, deviceSafeAreaInsets.trailing)
+        let canShowDeck = effectiveSessionMode != .viewOnly
+            && sessionCoordinator.hostLockState != .lockedOrLoginWindow
+            && !pictureInPicture.isActive
+        let isDeckVisible = canShowDeck && activeDeckMode != nil
+        let deckMetrics = portraitDeckGeometry(
+            viewSize: viewSize,
+            effectiveTop: effectiveTop,
+            effectiveBottom: effectiveBottom,
+            canShowDeck: canShowDeck
+        )
+
+#if canImport(UIKit) && !os(macOS)
+        // Single permanently mounted ZStack: videoLayer NEVER changes structural identity when
+        // opening, switching, dragging, or dismissing the input deck — zero video flutter.
         ZStack {
             Color.black.ignoresSafeArea()
 
             videoLayer(viewSize: viewSize)
+                .scaleEffect(deckMetrics.desktopScale, anchor: .center)
+                .offset(y: deckMetrics.desktopOffsetY)
+                .animation(
+                    (reduceMotion || deckDragOffset > 0.5) ? nil : .spring(response: 0.34, dampingFraction: 0.90),
+                    value: deckMetrics.desktopOffsetY
+                )
+                .animation(
+                    (reduceMotion || deckDragOffset > 0.5) ? nil : .spring(response: 0.34, dampingFraction: 0.90),
+                    value: deckMetrics.desktopScale
+                )
+                .onAppear { updateVideoGeometry(viewSize) }
+                .onChangeCompat(of: viewSize) { updateVideoGeometry($0) }
 
             if sessionCoordinator.hostLockState == .lockedOrLoginWindow {
                 hostLockedOverlay
             }
         }
+        .defersSystemGestures(on: .bottom)
+        .overlay(alignment: .top) {
+            if isDeckVisible && !isControlsHidden {
+                HStack(spacing: 8) {
+                    Button {
+                        AppHaptics.selection()
+                        (onMinimize ?? onClose)()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                                .font(.caption.weight(.bold))
+                            Text(onMinimize != nil ? "Macs" : "End")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(ControlDesign.endInk)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(ControlDesign.endFill, in: Capsule())
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                    }
+                    .buttonStyle(ControlPressStyle())
+                    .accessibilityLabel(onMinimize != nil ? "Back to Macs" : "Disconnect")
+
+                    Spacer(minLength: 8)
+
+                    mirrorMoreMenu {
+                        Image(systemName: "ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Color.black.opacity(0.52), in: Circle())
+                            .controlGlass(radius: 17, interactive: true, emphasis: .control)
+                    }
+                    .accessibilityLabel("More options")
+                }
+                .environment(\.colorScheme, .dark)
+                .padding(.top, max(effectiveTop, 12) + 6)
+                .padding(.leading, max(effectiveLeading, 14))
+                .padding(.trailing, max(effectiveTrailing, 14))
+                .transition(.opacity)
+            }
+        }
         .overlay(alignment: fold?.isVertical == true ? .bottomTrailing : .bottom) {
-            if !isKeyboardOverlayPresented
+            if !isDeckVisible
                 && !annotationStore.isVisible
                 && sessionCoordinator.hostLockState != .lockedOrLoginWindow {
-                let effectiveBottom = max(safeAreaInsets.bottom, deviceSafeAreaInsets.bottom)
                 if let fold, fold.isVertical {
                     // Open flat like a book: the controls stay on the right page, off the crease.
-                    fullscreenBottomChrome(bottomInset: effectiveBottom)
-                        .frame(width: max(viewSize.width - fold.crease - ControlFold.gutter - deviceSafeAreaInsets.trailing, 0))
-                        .padding(.trailing, deviceSafeAreaInsets.trailing)
+                    fullscreenBottomChrome(bottomInset: effectiveBottom, leadingInset: 0, trailingInset: effectiveTrailing)
+                        .frame(width: max(viewSize.width - fold.secondaryStart - effectiveTrailing, 0))
+                        .padding(.trailing, effectiveTrailing)
                 } else {
-                    fullscreenBottomChrome(bottomInset: effectiveBottom)
+                    fullscreenBottomChrome(bottomInset: effectiveBottom, leadingInset: effectiveLeading, trailingInset: effectiveTrailing)
                 }
             }
         }
+        .overlay(alignment: fold?.isVertical == true ? .bottomTrailing : .bottom) {
+            if canShowDeck, let deckBinding = activeDeckBinding {
+                let isFlatBook = fold?.isVertical == true
+                let deckMaxWidth: CGFloat = isFlatBook
+                    ? min(560, max(viewSize.width - (fold?.secondaryStart ?? 0) - effectiveTrailing - 16, 300))
+                    : 560
+                let maxLandscapeHeight: CGFloat? = viewSize.height < 520 ? viewSize.height * 0.64 : nil
+                mirrorInputDeck(
+                    style: .sheet,
+                    mode: deckBinding,
+                    isCompactHeight: viewSize.height < 520,
+                    maxSheetHeight: maxLandscapeHeight,
+                    preferredTrackpadHeight: deckMetrics.trackpadWellHeight
+                )
+                .frame(maxWidth: deckMaxWidth)
+                .padding(.leading, isFlatBook ? 8 : max(effectiveLeading, 8))
+                .padding(.trailing, max(effectiveTrailing, 8))
+                .padding(.bottom, (activeDeckMode == .systemKeyboard && isSystemKeyboardVisible) ? 4 : max(effectiveBottom, 8))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90), value: isDeckVisible)
+#else
+        ZStack {
+            Color.black.ignoresSafeArea()
+            videoLayer(viewSize: viewSize)
+            if sessionCoordinator.hostLockState == .lockedOrLoginWindow {
+                hostLockedOverlay
+            }
+        }
         .overlay(alignment: .bottom) {
-            if isKeyboardOverlayPresented && sessionCoordinator.hostLockState != .lockedOrLoginWindow {
+            if !isDeckOpen && !annotationStore.isVisible && sessionCoordinator.hostLockState != .lockedOrLoginWindow {
+                fullscreenBottomChrome(bottomInset: effectiveBottom)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if isDeckOpen && sessionCoordinator.hostLockState != .lockedOrLoginWindow {
                 KeyboardOverlayView(
                     interactionVM: interactionVM,
-                    onDismiss: { isKeyboardOverlayPresented = false }
+                    onDismiss: { activeDeckMode = nil }
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .padding(.bottom, keyboardOverlayBottomPad)
             }
         }
+#endif
     }
 
-    // MARK: - Half-folded Duo deck
+    // MARK: - Half-folded Duo deck (Laptop & Book poses)
 
-    /// A half-folded Duo is a small laptop. The Mac's screen takes the far side of the crease
-    /// (above it when held like a laptop, the left page when held like a book) and the near side,
-    /// under the thumbs, is a trackpad with the session controls. View Only sessions take no
-    /// input, so their near side says so instead of offering a trackpad that would do nothing.
+    /// A half-folded iPhone Duo is a mini MacBook: when turned horizontally into laptop pose
+    /// (horizontal fold), the upper screen holds the Mac display and the entire lower screen
+    /// becomes a trackpad with a 1-tap swap to the 5-row Mac hardware keyboard.
     @ViewBuilder
     private func deckStreamContent(viewSize: CGSize, fold: ControlFold) -> some View {
-        let gutter = ControlFold.gutter
-        let insets = EdgeInsets(top: max(deviceSafeAreaInsets.top, 12), leading: max(deviceSafeAreaInsets.leading, 12),
-                                bottom: max(deviceSafeAreaInsets.bottom, 10), trailing: max(deviceSafeAreaInsets.trailing, 12))
-        let layout = fold.isVertical ? AnyLayout(HStackLayout(spacing: gutter * 2))
-                                     : AnyLayout(VStackLayout(spacing: gutter * 2))
+        let isVertical = fold.isVertical
+        let primarySpan = max(fold.primaryEnd, 160)
+        let secondarySpan = max((isVertical ? viewSize.width : viewSize.height) - fold.secondaryStart, 180)
+        let layout = isVertical ? AnyLayout(HStackLayout(spacing: 0))
+                                : AnyLayout(VStackLayout(spacing: 0))
         ZStack {
             Color.black.ignoresSafeArea()
             layout {
                 deckVideo
-                    .frame(width: fold.isVertical ? max(fold.crease - gutter - insets.leading, 0) : nil,
-                           height: fold.isVertical ? nil : max(fold.crease - gutter - insets.top, 0))
+                    .frame(
+                        width: isVertical ? primarySpan : viewSize.width,
+                        height: isVertical ? viewSize.height : primarySpan
+                    )
+                    .clipped()
+
+                Spacer()
+                    .frame(
+                        width: isVertical ? fold.bandThickness : nil,
+                        height: isVertical ? nil : fold.bandThickness
+                    )
+
                 deck
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, isVertical ? max(deviceSafeAreaInsets.top, 10) : 6)
+                    .padding(.leading, isVertical ? 8 : max(deviceSafeAreaInsets.leading, 10))
+                    .padding(.trailing, max(deviceSafeAreaInsets.trailing, 10))
+                    .padding(.bottom, max(deviceSafeAreaInsets.bottom, 10))
+                    .frame(
+                        width: isVertical ? secondarySpan : viewSize.width,
+                        height: isVertical ? viewSize.height : secondarySpan
+                    )
+                    .background(Color(white: 0.06))
             }
-            .padding(insets)
 
             if sessionCoordinator.hostLockState == .lockedOrLoginWindow {
                 hostLockedOverlay
             }
         }
         .environment(\.colorScheme, .dark)
-        .overlay(alignment: .bottom) {
-            if isKeyboardOverlayPresented {
-                KeyboardOverlayView(
-                    interactionVM: interactionVM,
-                    onDismiss: { isKeyboardOverlayPresented = false }
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .padding(.bottom, keyboardOverlayBottomPad)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: isKeyboardOverlayPresented)
         .onAppear { deckLearned = true }
     }
 
@@ -571,8 +966,12 @@ struct MirrorFullscreenStreamView: View {
             VideoFrameRendererView(pixelBuffer: rendererVM.latestPixelBuffer, displayMode: .fitDisplay,
                                    renderer: rendererVM, pictureInPicture: pictureInPicture)
                 .frame(width: geo.size.width, height: geo.size.height)
-                .onAppear { cursorModel.setSurface(size: geo.size, contentRect: rect) }
+                .onAppear {
+                    updateVideoGeometry(geo.size)
+                    cursorModel.setSurface(size: geo.size, contentRect: rect)
+                }
                 .onChange(of: rect) { _, newRect in
+                    updateVideoGeometry(geo.size)
                     cursorModel.setSurface(size: geo.size, contentRect: newRect)
                 }
                 .overlay {
@@ -594,45 +993,38 @@ struct MirrorFullscreenStreamView: View {
         }
     }
 
-    /// The near side of the deck: stats when asked for, the trackpad, then the usual controls.
+    /// The near side of the Duo deck: stats when asked for, then the unified Trackpad ↔ Mac
+    /// Keyboard deck filling the entire lower/trailing screen cleanly.
     private var deck: some View {
-        VStack(spacing: 12) {
-            if environment.showsStatsOverlay {
+        VStack(spacing: 8) {
+            if environment.showsStatsOverlay && isStatsVisible {
                 HStack {
                     Spacer()
                     MirrorHUD(isDismissible: true, fps: statsVM.fpsText, latency: statsVM.latencyText,
-                              bandwidth: statsVM.bitrateText, onClose: { environment.showsStatsOverlay = false })
+                              bandwidth: statsVM.bitrateText, onClose: { isStatsVisible = false })
                 }
             }
             if effectiveSessionMode == .viewOnly {
                 deckViewOnlyNote
-            } else if !isKeyboardOverlayPresented {
+                if !annotationStore.isVisible {
+                    chromePill
+                }
+            } else {
+#if canImport(UIKit) && !os(macOS)
+                mirrorInputDeck(
+                    style: .duoPane,
+                    mode: $duoDeckMode,
+                    isCompactHeight: false
+                )
+                .allowsHitTesting(!pictureInPicture.isActive)
+                .opacity(pictureInPicture.isActive ? 0.35 : 1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+#else
                 TrackpadSurfaceView(interactionVM: interactionVM, onRelativeMove: { dx, dy in
                     updateLocalCursorRelative(dx: dx, dy: dy)
                 })
-                .allowsHitTesting(!pictureInPicture.isActive)
-                .opacity(pictureInPicture.isActive ? 0.35 : 1)
-                .transition(.opacity)
-            } else {
-                Spacer(minLength: 0)
-            }
-            if !isKeyboardOverlayPresented && !annotationStore.isVisible {
-                #if !SCREENSHOTS
-                if !sessionTipSeen {
-                    ControlSessionQuickTipBanner(
-                        isViewOnly: effectiveSessionMode == .viewOnly,
-                        onOpenControls: {
-                            withAnimation(reduceMotion ? nil : .snappy) { sessionTipSeen = true }
-                            showsControlsHelp = true
-                        },
-                        onDismiss: {
-                            withAnimation(reduceMotion ? nil : .snappy) { sessionTipSeen = true }
-                        }
-                    )
-                }
-                #endif
-
                 chromePill
+#endif
             }
         }
         .sheet(isPresented: $isBluetoothStatusPresented) {
@@ -677,7 +1069,7 @@ struct MirrorFullscreenStreamView: View {
             // verbatim for the classic path.
             if modernInputMode == .gestures {
                 videoLayer(viewSize: viewSize)
-                    .allowsHitTesting(!isKeyboardOverlayPresented)
+                    .allowsHitTesting(!isDeckOpen)
                     .animation(.interactiveSpring(response: 0.15, dampingFraction: 0.9), value: viewportZoom)
                     .animation(.interactiveSpring(response: 0.15, dampingFraction: 0.9), value: viewportOffset)
             }
@@ -716,16 +1108,16 @@ struct MirrorFullscreenStreamView: View {
         // The stream chrome reads as a dark "control deck" regardless of the system light/white mode.
         .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) {
-            if isKeyboardOverlayPresented {
+            if isDeckOpen {
                 KeyboardOverlayView(
                     interactionVM: interactionVM,
-                    onDismiss: { isKeyboardOverlayPresented = false }
+                    onDismiss: { activeDeckMode = nil }
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .padding(.bottom, keyboardOverlayBottomPad)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: isKeyboardOverlayPresented)
+        .animation(.easeInOut(duration: 0.2), value: isDeckOpen)
         .animation(.easeInOut(duration: 0.2), value: modernInputMode)
     }
 
@@ -747,7 +1139,7 @@ struct MirrorFullscreenStreamView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
 
-                if !isKeyboardOverlayPresented {
+                if !isDeckOpen {
                     TrackpadSurfaceView(
                         interactionVM: interactionVM,
                         onRelativeMove: { dx, dy in
@@ -761,7 +1153,7 @@ struct MirrorFullscreenStreamView: View {
                 Spacer(minLength: 0)
             }
 
-            if !isKeyboardOverlayPresented {
+            if !isDeckOpen {
                 modernBottomBar()
                     .padding(.horizontal, 14)
                     .padding(.bottom, max(max(safeAreaInsets.bottom, deviceSafeAreaInsets.bottom), 10))
@@ -777,8 +1169,8 @@ struct MirrorFullscreenStreamView: View {
     private func modernLandscapeChrome(viewSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
         let topPad = max(max(safeAreaInsets.top, deviceSafeAreaInsets.top), 8)
         let bottomPad = max(max(safeAreaInsets.bottom, deviceSafeAreaInsets.bottom), 10)
-        let leadingPad = max(safeAreaInsets.leading, 16)
-        let trailingPad = max(safeAreaInsets.trailing, 16)
+        let leadingPad = max(max(safeAreaInsets.leading, deviceSafeAreaInsets.leading), 16)
+        let trailingPad = max(max(safeAreaInsets.trailing, deviceSafeAreaInsets.trailing), 16)
         ZStack {
             if modernInputMode == .pointer {
                 // Fill the whole region (minus safe areas) and let the floating pill / bottom bar /
@@ -804,7 +1196,7 @@ struct MirrorFullscreenStreamView: View {
             }
 
             // Floating trackpad panel (Pointer only), bottom-trailing, above the bottom bar.
-            if modernInputMode == .pointer, !isKeyboardOverlayPresented {
+            if modernInputMode == .pointer, !isDeckOpen {
                 VStack {
                     Spacer()
                     HStack {
@@ -824,7 +1216,7 @@ struct MirrorFullscreenStreamView: View {
             }
 
             // Floating bottom bar.
-            if !isKeyboardOverlayPresented {
+            if !isDeckOpen {
                 VStack {
                     Spacer()
                     modernBottomBar()
@@ -951,19 +1343,19 @@ struct MirrorFullscreenStreamView: View {
     private func modernTopPill() -> some View {
         HStack(spacing: 4) {
             modernModeButton(icon: "keyboard", label: "Keyboard",
-                             active: isKeyboardOverlayPresented) {
-                isKeyboardOverlayPresented.toggle()
+                             active: isDeckOpen) {
+                activeDeckMode = isDeckOpen ? nil : .keyboard
             }
             modernModeButton(icon: "cursorarrow", label: "Pointer",
-                             active: modernInputMode == .pointer && !isKeyboardOverlayPresented) {
-                isKeyboardOverlayPresented = false
+                             active: modernInputMode == .pointer && !isDeckOpen) {
+                activeDeckMode = nil
                 // Don't carry a zoom from one mode into the other (different clamp models).
                 resetModernZoom()
                 modernInputMode = .pointer
             }
             modernModeButton(icon: "hand.draw", label: "Gestures",
-                             active: modernInputMode == .gestures && !isKeyboardOverlayPresented) {
-                isKeyboardOverlayPresented = false
+                             active: modernInputMode == .gestures && !isDeckOpen) {
+                activeDeckMode = nil
                 resetModernZoom()
                 modernInputMode = .gestures
             }
@@ -1147,80 +1539,265 @@ struct MirrorFullscreenStreamView: View {
         environment.prefersViewOnly || sessionCoordinator.sessionMode == .viewOnly ? .viewOnly : .fullControl
     }
 
+    private var unlockHostKey: String? {
+        if let fp = sessionCoordinator.connectedHostFingerprint, !fp.isEmpty {
+            return "sync:\(fp)"
+        }
+        if let id = sessionCoordinator.lastEndpoint?.id {
+            return "sync:\(id.uuidString)"
+        }
+        if let name = sessionCoordinator.connectedHostName, !name.isEmpty {
+            return "sync:\(name)"
+        }
+        return nil
+    }
+
     private var hostLockedOverlay: some View {
         let canUnlock = sessionCoordinator.canOfferRemoteUnlock && effectiveSessionMode != .viewOnly
+        let biometry = MacUnlockCredentialStore.currentBiometry
+        let macName = sessionCoordinator.connectedHostName ?? "Your Mac"
+        let showBiometricCard = canUnlock && hasSavedUnlockPassword && !showsManualUnlockField && MacUnlockCredentialStore.canAuthenticateDeviceOwner
         return ZStack {
-            Color.black.opacity(0.76).ignoresSafeArea()
+            Color.black.opacity(0.78).ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 16) {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 44))
+                        .font(.system(size: 34, weight: .light))
+                        .foregroundStyle(ControlDesign.primary)
+                    Text("Unlock your Mac")
+                        .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("Mac is locked")
-                        .font(.system(size: 20, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.white)
-                    Text(canUnlock
-                         ? "Enter your Mac login password to unlock remotely."
-                         : "Unlock your Mac directly to resume this session.")
-                        .font(.system(size: 14, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 280)
-                    if canUnlock {
-                        SecureField("Password", text: $unlockPasswordText)
-                            .font(.system(size: 15))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                            .foregroundStyle(.white)
+                    HStack(spacing: 8) {
+                        Image(systemName: "laptopcomputer")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ControlDesign.primary)
+                        Text(macName)
+                            .font(.caption.weight(.semibold).monospaced())
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .controlGlass(radius: 18, emphasis: .control)
+
+                    if !canUnlock {
+                        Text("Unlock your Mac directly to resume this session.")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .multilineTextAlignment(.center)
                             .frame(maxWidth: 280)
-                            .onSubmit { submitUnlock() }
-                        if unlockDidNotTake && !isUnlockSubmitting {
-                            Text("The Mac is still locked. Check the password and try again.")
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.orange)
+                    } else if showBiometricCard {
+                        Button {
+                            Task { await submitBiometricUnlock() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: biometry.symbolName)
+                                    .font(.body.weight(.semibold))
+                                Text(isUnlockSubmitting ? "Unlocking…" : "Unlock with \(biometry.displayName)")
+                                    .font(.body.weight(.semibold))
+                            }
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: 280, minHeight: ControlDesign.buttonHeight)
+                            .background(.white, in: Capsule())
+                        }
+                        .buttonStyle(ControlPressStyle())
+                        .disabled(isUnlockSubmitting)
+
+                        if let unlockAuthError {
+                            Text(unlockAuthError)
+                                .font(.footnote)
+                                .foregroundStyle(ControlDesign.caution)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: 280)
                         }
+                        if unlockDidNotTake && !isUnlockSubmitting {
+                            Text("The Mac is still locked. Your saved password may have changed.")
+                                .font(.footnote)
+                                .foregroundStyle(ControlDesign.caution)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 280)
+                        }
+
+                        HStack(spacing: 16) {
+                            Button("Enter Password") {
+                                unlockAuthError = nil
+                                showsManualUnlockField = true
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(minHeight: 36)
+
+                            Button("Forget Saved") {
+                                if let key = unlockHostKey {
+                                    MacUnlockCredentialStore.deletePassword(for: key)
+                                }
+                                hasSavedUnlockPassword = false
+                                showsManualUnlockField = true
+                                unlockAuthError = nil
+                            }
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .frame(minHeight: 36)
+                        }
+                    } else {
+                        Text("Enter your Mac login password to unlock remotely.")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.76))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 280)
+
+                        SecureField("Password", text: $unlockPasswordText)
+                            .font(.body)
+                            .textContentType(.password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.go)
+                            .privacySensitive()
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: 280)
+                            .onSubmit { submitUnlock() }
+
+                        if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                            Toggle(isOn: $rememberUnlockPassword) {
+                                Label("Save for \(biometry.displayName) Unlock", systemImage: biometry.symbolName)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.86))
+                            }
+                            .toggleStyle(.switch)
+                            .tint(ControlDesign.accent)
+                            .frame(maxWidth: 280)
+                        }
+
+                        if unlockDidNotTake && !isUnlockSubmitting {
+                            Text("The Mac is still locked. Check the password and try again.")
+                                .font(.footnote)
+                                .foregroundStyle(ControlDesign.caution)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 280)
+                        }
+
+                        if hasSavedUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                            Button {
+                                showsManualUnlockField = false
+                                Task { await submitBiometricUnlock() }
+                            } label: {
+                                Label("Use \(biometry.displayName) instead", systemImage: biometry.symbolName)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.88))
+                            }
+                            .frame(minHeight: 36)
+                        }
                     }
+
                     HStack(spacing: 12) {
-                        if canUnlock {
+                        if canUnlock && !showBiometricCard {
                             Button("Unlock") { submitUnlock() }
-                                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 20)
+                                .padding(.horizontal, 22)
                                 .frame(minHeight: 44)
                                 .background(
-                                    Color.accentColor.opacity(unlockPasswordText.isEmpty || isUnlockSubmitting ? 0.4 : 1.0),
+                                    ControlDesign.accent.opacity(unlockPasswordText.isEmpty || isUnlockSubmitting ? 0.4 : 1.0),
                                     in: Capsule()
                                 )
+                                .buttonStyle(ControlPressStyle())
                                 .disabled(unlockPasswordText.isEmpty || isUnlockSubmitting)
                         }
                         Button("Refresh") { sessionCoordinator.sendConnectionProbe() }
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20)
                             .frame(minHeight: 44)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .controlGlass(radius: 22, interactive: true, emphasis: .control)
+                            .buttonStyle(ControlPressStyle())
                     }
                     Button(onMinimize != nil ? "Back to Macs" : "Disconnect") {
                         (onMinimize ?? onClose)()
                     }
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.74))
                     .frame(minHeight: 44)
                 }
-                .padding(32)
-                .frame(maxWidth: .infinity, minHeight: 320)
+                .padding(28)
+                .frame(maxWidth: 340)
+                .controlGlass(radius: ControlDesign.radius, emphasis: .elevated)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 32)
+                .frame(maxWidth: .infinity, minHeight: 360)
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .task(id: unlockHostKey) {
+            refreshSavedUnlockState()
+            if canUnlock,
+               hasSavedUnlockPassword,
+               !showsManualUnlockField,
+               !didAutoPromptBiometricUnlock,
+               MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                didAutoPromptBiometricUnlock = true
+                await submitBiometricUnlock()
+            }
+        }
+        .onDisappear {
+            pendingUnlockPasswordToSave = nil
+            didAutoPromptBiometricUnlock = false
+        }
         .onChangeCompat(of: sessionCoordinator.hostLockState) { newState in
             if newState == .unlockedActiveSession {
+                if let toSave = pendingUnlockPasswordToSave, let key = unlockHostKey {
+                    _ = MacUnlockCredentialStore.savePassword(toSave, for: key)
+                    hasSavedUnlockPassword = true
+                }
+                pendingUnlockPasswordToSave = nil
                 unlockPasswordText = ""
                 isUnlockSubmitting = false
                 unlockDidNotTake = false
+                unlockAuthError = nil
+                showsManualUnlockField = false
+                didAutoPromptBiometricUnlock = false
             }
+        }
+    }
+
+    private func refreshSavedUnlockState() {
+        if let key = unlockHostKey {
+            hasSavedUnlockPassword = MacUnlockCredentialStore.hasSavedPassword(for: key)
+        } else {
+            hasSavedUnlockPassword = false
+        }
+    }
+
+    @MainActor
+    private func submitBiometricUnlock() async {
+        guard sessionCoordinator.canOfferRemoteUnlock,
+              effectiveSessionMode != .viewOnly,
+              let key = unlockHostKey,
+              !isUnlockSubmitting else { return }
+        unlockAuthError = nil
+        unlockDidNotTake = false
+        do {
+            let password = try await MacUnlockCredentialStore.authenticateAndLoadPassword(
+                for: key,
+                macName: sessionCoordinator.connectedHostName ?? "your Mac"
+            )
+            AppHaptics.selection()
+            isUnlockSubmitting = true
+            sessionCoordinator.sendUnlockPassword(password)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                isUnlockSubmitting = false
+                unlockDidNotTake = sessionCoordinator.hostLockState == .lockedOrLoginWindow
+            }
+        } catch MacUnlockCredentialStore.AuthError.cancelled {
+            // User dismissed Face ID — leave button ready.
+        } catch {
+            unlockAuthError = error.localizedDescription
         }
     }
 
@@ -1231,12 +1808,18 @@ struct MirrorFullscreenStreamView: View {
               !isUnlockSubmitting else { return }
         isUnlockSubmitting = true
         unlockDidNotTake = false
+        unlockAuthError = nil
         let password = unlockPasswordText
         unlockPasswordText = ""
+        pendingUnlockPasswordToSave = rememberUnlockPassword ? password : nil
         sessionCoordinator.sendUnlockPassword(password)
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             isUnlockSubmitting = false
-            unlockDidNotTake = sessionCoordinator.hostLockState == .lockedOrLoginWindow
+            let stillLocked = sessionCoordinator.hostLockState == .lockedOrLoginWindow
+            unlockDidNotTake = stillLocked
+            if stillLocked {
+                pendingUnlockPasswordToSave = nil
+            }
         }
     }
 
@@ -1290,13 +1873,25 @@ struct MirrorFullscreenStreamView: View {
                 },
                 onDragChanged: { delta, loc in
                     cursorModel.place(at: loc)
+                    if isSimulatorTouchMode {
+                        lastSimulatorTouchPoint = loc
+                        if !simulatorTouchDragActive {
+                            simulatorTouchDragActive = true
+                            interactionVM.beginDirectTouchDrag(at: DesktopPoint(x: loc.x, y: loc.y))
+                        }
+                    }
                     interactionVM.handleDragChanged(
                         translation: DesktopPoint(x: delta.width, y: delta.height),
                         currentViewPoint: DesktopPoint(x: loc.x, y: loc.y)
                     )
                 },
                 onDragEnded: {
-                    interactionVM.handleDragEnded()
+                    if simulatorTouchDragActive {
+                        simulatorTouchDragActive = false
+                        interactionVM.endDirectTouchDrag(at: DesktopPoint(x: lastSimulatorTouchPoint.x, y: lastSimulatorTouchPoint.y))
+                    } else {
+                        interactionVM.handleDragEnded()
+                    }
                 },
                 onScroll: { dx, dy in
                     interactionVM.handleScroll(deltaX: dx, deltaY: dy)
@@ -1395,9 +1990,13 @@ struct MirrorFullscreenStreamView: View {
     }
 
     @ViewBuilder
-    private func fullscreenBottomChrome(bottomInset: CGFloat) -> some View {
+    private func fullscreenBottomChrome(
+        bottomInset: CGFloat,
+        leadingInset: CGFloat = 0,
+        trailingInset: CGFloat = 0
+    ) -> some View {
         if isControlsHidden {
-            // Minimal reveal hint: small eye pill anchored to bottom-trailing
+            // Minimal reveal hint: small eye pill anchored to bottom-trailing, always clear of notches & Duo vertical bars.
             HStack {
                 Spacer()
                 Button {
@@ -1415,7 +2014,8 @@ struct MirrorFullscreenStreamView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Show controls")
             }
-            .padding(.horizontal, 18)
+            .padding(.leading, max(leadingInset, 18))
+            .padding(.trailing, max(trailingInset, 18))
             .padding(.bottom, max(bottomInset, 0) + 14)
         } else {
             VStack(spacing: 10) {
@@ -1451,7 +2051,8 @@ struct MirrorFullscreenStreamView: View {
 
                 chromePill
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, max(leadingInset, 14))
+            .padding(.trailing, max(trailingInset, 14))
             .padding(.bottom, max(bottomInset, 0) + 12)
             .sheet(isPresented: $isBluetoothStatusPresented) {
                 BluetoothInputStatusView(
@@ -1462,19 +2063,191 @@ struct MirrorFullscreenStreamView: View {
         }
     }
 
-    /// Everyday controls stay visible; occasional actions use the native menu.
-    private var chromePill: some View {
-        HStack(spacing: 8) {
-            ControlSessionButton(title: "Macs", symbol: "chevron.left", action: onMinimize ?? onClose)
-
-            if displayVMRequiresKeyboard && effectiveSessionMode != .viewOnly {
-                ControlSessionButton(title: "Keyboard", symbol: isKeyboardOverlayPresented ? "keyboard.chevron.compact.down" : "keyboard",
-                                     isActive: isKeyboardOverlayPresented) {
-                    AppHaptics.selection()
-                    isKeyboardOverlayPresented.toggle()
+    @ViewBuilder
+    private var chromePillMiddleControls: some View {
+        if displayVMRequiresKeyboard && effectiveSessionMode != .viewOnly {
+            ControlSessionButton(title: "Trackpad", symbol: "rectangle.and.hand.point.up.left",
+                                 isActive: activeDeckMode == .trackpad) {
+                AppHaptics.selection()
+                deckDragOffset = 0
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
+                    activeDeckMode = (activeDeckMode == .trackpad) ? nil : .trackpad
                 }
             }
 
+            ControlSessionButton(title: "Keyboard", symbol: isDeckOpen ? "keyboard.chevron.compact.down" : "keyboard",
+                                 isActive: activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard) {
+                AppHaptics.selection()
+                deckDragOffset = 0
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
+                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard) ? nil : .keyboard
+                }
+            }
+        }
+
+        if displayLayoutViewModel.displays.count > 1 {
+            Menu {
+                ForEach(displayLayoutViewModel.displays) { display in
+                    Button {
+                        requestDisplaySwitch(to: display.id)
+                    } label: {
+                        if displayLayoutViewModel.selectedDisplayID == display.id {
+                            Label(display.name, systemImage: "checkmark")
+                        } else {
+                            Text(display.name)
+                        }
+                    }
+                    .disabled(displayLayoutViewModel.selectedDisplayID == display.id)
+                }
+                Button(multiActive ? "Show one display" : "Show all displays", systemImage: "rectangle.on.rectangle", action: toggleMultiDisplay)
+            } label: {
+                ControlSessionLabel(title: "Displays", symbol: "display.2")
+            }
+            .disabled(displayLayoutViewModel.isSwitchingDisplay)
+        }
+
+        if let onOpenApps, sessionCoordinator.negotiatedCapabilities?.supportsAppStreaming == true {
+            ControlSessionButton(title: "Apps", symbol: "macwindow") {
+                AppHaptics.selection()
+                onOpenApps()
+            }
+        }
+    }
+
+    /// Everyday controls stay visible; occasional actions use the native menu.
+    /// On narrow windows (< ~370 pt), middle controls scroll horizontally while Macs & More stay pinned.
+    private var chromePill: some View {
+        let macsButton = ControlSessionButton(title: "Macs", symbol: "chevron.left", action: onMinimize ?? onClose)
+        let moreButton = mirrorMoreMenu {
+            ControlSessionLabel(title: "More", symbol: "ellipsis")
+        }
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                macsButton.frame(minWidth: 52)
+                chromePillMiddleControls.frame(minWidth: 56)
+                moreButton.frame(minWidth: 52)
+            }
+
+            HStack(spacing: 6) {
+                macsButton.frame(width: 54)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        chromePillMiddleControls.frame(width: 60)
+                    }
+                }
+                moreButton.frame(width: 54)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: 460)
+        .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .controlGlass(radius: 30)
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
+    }
+
+    private func mirrorMoreMenu<LabelContent: View>(
+        @ViewBuilder label: () -> LabelContent
+    ) -> some View {
+        Menu {
+            if let onSwitchMac, switchableMacs.count > 1 {
+                Menu {
+                    ForEach(switchableMacs) { option in
+                        Button {
+                            guard !option.isCurrent else { return }
+                            AppHaptics.selection()
+                            onSwitchMac(option.id)
+                        } label: {
+                            if option.isCurrent {
+                                Label("\(option.name) · \(option.subtitle)", systemImage: "checkmark")
+                            } else {
+                                Label("\(option.name) · \(option.subtitle)", systemImage: option.symbol)
+                            }
+                        }
+                        .disabled(option.isCurrent)
+                    }
+                } label: { Label("Switch Mac", systemImage: "laptopcomputer.and.iphone") }
+            }
+            Menu {
+                displayModeButton(.fitDisplay, label: "Fit Display", systemImage: "rectangle.arrowtriangle.2.inward")
+                displayModeButton(.fillScreen, label: "Fill Screen", systemImage: "rectangle.arrowtriangle.2.outward")
+                Button("Reset zoom", systemImage: "1.magnifyingglass") {
+                    viewportZoom = 1
+                    viewportOffset = .zero
+                }
+                Button("Take screenshot", systemImage: "camera", action: captureScreenshot)
+            } label: { Label("Picture", systemImage: "photo.on.rectangle") }
+            if RemotePictureInPictureController.isSupported {
+                Button(
+                    pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
+                    systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
+                ) {
+                    AppHaptics.selection()
+                    pictureInPicture.toggle()
+                }
+                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+            }
+            if effectiveSessionMode != .viewOnly {
+                Menu {
+                    Button("Terminal", systemImage: "terminal") { isTerminalModePresented = true }
+                    Button(isFullScreenTrackpadOnly ? "Exit Full-Screen Trackpad" : "Full-Screen Trackpad", systemImage: "rectangle.and.hand.point.up.left") {
+                        AppHaptics.selection()
+                        activeDeckMode = nil
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                            isFullScreenTrackpadOnly.toggle()
+                        }
+                    }
+                    Button(isSimulatorTouchMode ? "Exit Simulator Touch Mode" : "iOS Simulator Touch Mode", systemImage: "hand.draw") {
+                        AppHaptics.selection()
+                        isSimulatorTouchMode.toggle()
+                        screenshotStatus = isSimulatorTouchMode
+                            ? String(localized: "Simulator Touch on · 1-finger drag swipes directly")
+                            : String(localized: "Simulator Touch off")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { screenshotStatus = "" }
+                    }
+                    Button("Mission Control", systemImage: "macwindow.on.rectangle") {
+                        interactionVM.sendKey(keyCode: 126, action: .down, modifiers: [.control])
+                        interactionVM.sendKey(keyCode: 126, action: .up, modifiers: [.control])
+                    }
+                    Button("Previous Desktop", systemImage: "chevron.left.2") {
+                        interactionVM.sendKey(keyCode: 123, action: .down, modifiers: [.control])
+                        interactionVM.sendKey(keyCode: 123, action: .up, modifiers: [.control])
+                    }
+                    Button("Next Desktop", systemImage: "chevron.right.2") {
+                        interactionVM.sendKey(keyCode: 124, action: .down, modifiers: [.control])
+                        interactionVM.sendKey(keyCode: 124, action: .up, modifiers: [.control])
+                    }
+                    Button(annotationStore.isVisible ? "Hide annotation" : "Annotate", systemImage: "pencil.tip") {
+                        annotationStore.isVisible.toggle()
+                    }
+                    Button("Send File to Mac…", systemImage: "arrow.up.doc") {
+                        AppHaptics.selection()
+                        fileTransfer.isImporterPresented = true
+                    }
+                    Button("Paste from iPhone (⌘V)", systemImage: "doc.on.clipboard.fill") {
+                        pastePhoneClipboardToMac()
+                    }
+                    #if !VAMP_APP_STORE
+                    Button("Send clipboard to Mac", systemImage: "doc.on.clipboard") { clipboardSync.pushToHost() }
+                    Button("Get clipboard from Mac", systemImage: "arrow.down.doc") { clipboardSync.requestFromHost() }
+                    #endif
+                    Divider()
+                    Button("Lock Mac", systemImage: "lock") {
+                        AppHaptics.selection()
+                        _ = sessionCoordinator.sendShortcut(.lockScreen)
+                    }
+                    Button("Put Mac to Sleep", systemImage: "moon.zzz") {
+                        AppHaptics.selection()
+                        if sessionCoordinator.sendShortcut(.sleepMac) {
+                            screenshotStatus = String(localized: "Putting Mac to sleep…")
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                onClose()
+                            }
+                        }
+                    }
+                } label: { Label("Tools", systemImage: "wrench.and.screwdriver") }
+            }
             if displayLayoutViewModel.displays.count > 1 {
                 Menu {
                     ForEach(displayLayoutViewModel.displays) { display in
@@ -1490,81 +2263,319 @@ struct MirrorFullscreenStreamView: View {
                         .disabled(displayLayoutViewModel.selectedDisplayID == display.id)
                     }
                     Button(multiActive ? "Show one display" : "Show all displays", systemImage: "rectangle.on.rectangle", action: toggleMultiDisplay)
-                } label: {
-                    ControlSessionLabel(title: "Displays", symbol: "display.2")
-                }
-                .disabled(displayLayoutViewModel.isSwitchingDisplay)
+                } label: { Label("Displays", systemImage: "display.2") }
             }
-
             if let onOpenApps, sessionCoordinator.negotiatedCapabilities?.supportsAppStreaming == true {
-                ControlSessionButton(title: "Apps", symbol: "macwindow") {
+                Button("Apps", systemImage: "macwindow") {
                     AppHaptics.selection()
                     onOpenApps()
                 }
             }
+            Button("Mouse & keyboard", systemImage: "magicmouse") { isBluetoothStatusPresented = true }
+            Button(audioRenderer.isMuted ? "Unmute audio" : "Mute audio", systemImage: "speaker.wave.2") { audioRenderer.isMuted.toggle() }
+            if environment.showsStatsOverlay {
+                Button(isStatsVisible ? "Hide stats" : "Show stats", systemImage: "gauge.with.dots.needle.67percent") {
+                    isStatsVisible.toggle()
+                }
+            }
+            Button("Hide controls", systemImage: "eye.slash") {
+                activeDeckMode = nil
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { isControlsHidden = true }
+            }
+            Button("Controls & help", systemImage: "questionmark.circle") {
+                AppHaptics.selection()
+                sessionTipSeen = true
+                showsControlsHelp = true
+            }
+            Divider()
+            Button("Disconnect", systemImage: "xmark.circle", role: .destructive, action: onClose)
+        } label: {
+            label()
+        }
+    }
 
-            // Picture and Tools are submenus: thirteen flat rows were taller than the
-            // space above the bar, so the top of the menu (Disconnect) was cut off.
-            Menu {
-                Menu {
-                    displayModeButton(.fitDisplay, label: "Fit Display", systemImage: "rectangle.arrowtriangle.2.inward")
-                    displayModeButton(.fillScreen, label: "Fill Screen", systemImage: "rectangle.arrowtriangle.2.outward")
-                    Button("Reset zoom", systemImage: "1.magnifyingglass") {
-                        viewportZoom = 1
-                        viewportOffset = .zero
-                    }
-                    Button("Take screenshot", systemImage: "camera", action: captureScreenshot)
-                } label: { Label("Picture", systemImage: "photo.on.rectangle") }
-                if RemotePictureInPictureController.isSupported {
-                    Button(
-                        pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
-                        systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
-                    ) {
-                        AppHaptics.selection()
-                        pictureInPicture.toggle()
-                    }
-                    .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+    @ViewBuilder
+    private var fileTransferBanner: some View {
+        if let prompt = fileTransfer.incomingPrompt {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.doc.fill")
+                    .foregroundStyle(ControlDesign.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(prompt.fileName)
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("Incoming file (\(ByteCountFormatter.string(fromByteCount: prompt.fileSize, countStyle: .file)))")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.white.opacity(0.75))
                 }
-                if effectiveSessionMode != .viewOnly {
-                    Menu {
-                        Button("Terminal", systemImage: "terminal") { isTerminalModePresented = true }
-                        Button(annotationStore.isVisible ? "Hide annotation" : "Annotate", systemImage: "pencil.tip") {
-                            annotationStore.isVisible.toggle()
-                        }
-                        #if !VAMP_APP_STORE
-                        Button("Send clipboard to Mac", systemImage: "doc.on.clipboard") { clipboardSync.pushToHost() }
-                        Button("Get clipboard from Mac", systemImage: "arrow.down.doc") { clipboardSync.requestFromHost() }
-                        #endif
-                    } label: { Label("Tools", systemImage: "wrench.and.screwdriver") }
-                }
-                Button("Mouse & keyboard", systemImage: "magicmouse") { isBluetoothStatusPresented = true }
-                Button(audioRenderer.isMuted ? "Unmute audio" : "Mute audio", systemImage: "speaker.wave.2") { audioRenderer.isMuted.toggle() }
-                if environment.showsStatsOverlay {
-                    Button(isStatsVisible ? "Hide stats" : "Show stats", systemImage: "gauge.with.dots.needle.67percent") {
-                        isStatsVisible.toggle()
-                    }
-                }
-                Button("Hide controls", systemImage: "eye.slash") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { isControlsHidden = true }
-                }
-                Button("Controls & help", systemImage: "questionmark.circle") {
+                Button("Accept") {
                     AppHaptics.selection()
-                    sessionTipSeen = true
-                    showsControlsHelp = true
+                    fileTransfer.acceptIncomingTransfer()
                 }
-                Divider()
-                Button("Disconnect", systemImage: "xmark.circle", role: .destructive, action: onClose)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 30)
+                .background(.white, in: Capsule())
+
+                Button {
+                    AppHaptics.selection()
+                    fileTransfer.rejectIncomingTransfer()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 30, height: 30)
+                        .background(Color.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.78), in: Capsule())
+            .controlGlass(radius: 24)
+            .transition(.opacity)
+        } else if let transfer = fileTransfer.activeTransfer {
+            HStack(spacing: 10) {
+                Image(systemName: transfer.direction == .toMac ? "arrow.up.doc.fill" : "arrow.down.doc.fill")
+                    .foregroundStyle(ControlDesign.primary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(transfer.fileName)
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    switch transfer.status {
+                    case .preparing, .waitingForMac, .sending, .receiving:
+                        ProgressView(value: transfer.progress)
+                            .tint(ControlDesign.primary)
+                            .frame(width: 120)
+                    case .completed(let detail):
+                        Text(detail.isEmpty ? "Completed" : detail)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(ControlDesign.available)
+                    case .canceled:
+                        Text("Canceled")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.white.opacity(0.7))
+                    case .failed(let reason):
+                        Text(reason)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(ControlDesign.caution)
+                            .lineLimit(1)
+                    }
+                }
+                if fileTransfer.pendingReceivedFile != nil {
+                    Button("Save") {
+                        fileTransfer.retrySavingReceivedFile()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 28)
+                    .background(.white, in: Capsule())
+                }
+                switch transfer.status {
+                case .preparing, .waitingForMac, .sending, .receiving:
+                    Button("Cancel") { fileTransfer.cancelActiveTransfer() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                case .completed, .canceled, .failed:
+                    Button {
+                        fileTransfer.dismissTransfer()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.78), in: Capsule())
+            .controlGlass(radius: 24)
+            .transition(.opacity)
+        }
+    }
+
+#if os(iOS)
+    private var dictationBanner: some View {
+        HStack(spacing: 8) {
+            Circle().fill(ControlDesign.primary).frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(dictation.transcript.isEmpty ? "Listening…" : dictation.transcript)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+            Button {
+                AppHaptics.selection()
+                dictation.cancel()
             } label: {
-                ControlSessionLabel(title: "More", symbol: "ellipsis")
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 34, height: 34)
+                    .background(Color.white.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(ControlPressStyle())
+            .accessibilityLabel("Cancel dictation")
+
+            Button {
+                AppHaptics.selection()
+                dictation.stop()
+            } label: {
+                Text("Send")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 34)
+                    .background(ControlDesign.primary, in: Capsule())
+            }
+            .buttonStyle(ControlPressStyle())
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .controlGlass(radius: 24, emphasis: .elevated)
+    }
+#endif
+
+#if canImport(UIKit) && !os(macOS)
+    private var activeDeckBinding: Binding<ControlDeckSurfaceMode>? {
+        guard let current = activeDeckMode else { return nil }
+        return Binding(
+            get: { activeDeckMode ?? current },
+            set: { activeDeckMode = $0 }
+        )
+    }
+
+    private func pastePhoneClipboardToMac() {
+        guard effectiveSessionMode != .viewOnly else { return }
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            screenshotStatus = String(localized: "Clipboard is empty")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                if screenshotStatus == String(localized: "Clipboard is empty") { screenshotStatus = "" }
+            }
+            return
+        }
+        AppHaptics.selection()
+        #if !VAMP_APP_STORE
+        if clipboardSync.pushTextToHost(text) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(70))
+                interactionVM.sendKey(keyCode: 9, action: .down, modifiers: [.command])
+                interactionVM.sendKey(keyCode: 9, action: .up, modifiers: [.command])
+            }
+        } else {
+            interactionVM.sendText(text)
+        }
+        #else
+        interactionVM.sendText(text)
+        #endif
+        screenshotStatus = String(localized: "Pasted from iPhone")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            if screenshotStatus == String(localized: "Pasted from iPhone") { screenshotStatus = "" }
+        }
+    }
+
+    private func mirrorInputDeck(
+        style: ControlDeckLayoutStyle,
+        mode: Binding<ControlDeckSurfaceMode>,
+        isCompactHeight: Bool,
+        maxSheetHeight: CGFloat? = nil,
+        preferredTrackpadHeight: CGFloat? = nil
+    ) -> some View {
+        ControlInputDeckView(
+            mode: mode,
+            style: style,
+            isInputEnabled: effectiveSessionMode != .viewOnly && displayVMRequiresKeyboard,
+            isCompactHeight: isCompactHeight,
+            maxSheetHeight: maxSheetHeight,
+            isDictating: dictation.isRecording,
+            trackpadSensitivity: bluetoothInput.mouseSensitivity,
+            appliesFullTrackpadAcceleration: false,
+            preferredTrackpadHeight: preferredTrackpadHeight,
+            onSendKey: { keyCode, modifiers in
+                interactionVM.sendKey(keyCode: keyCode, action: .down, modifiers: modifiers)
+                interactionVM.sendKey(keyCode: keyCode, action: .up, modifiers: modifiers)
+            },
+            onSendText: { text in
+                interactionVM.sendText(text)
+            },
+            onPasteClipboard: {
+                pastePhoneClipboardToMac()
+            },
+            onToggleDictation: {
+                guard effectiveSessionMode != .viewOnly else { return }
+                dictation.toggle()
+            },
+            onTrackpadMove: { dx, dy in
+                interactionVM.sendRelativePointerMove(deltaX: dx, deltaY: dy)
+                updateLocalCursorRelative(dx: dx, dy: dy)
+            },
+            onTrackpadLeftClick: {
+                interactionVM.sendPointerButton(.left, action: .click)
+            },
+            onTrackpadDoubleClick: {
+                interactionVM.sendPointerButton(.left, action: .doubleClick)
+            },
+            onTrackpadRightClick: {
+                interactionVM.sendPointerButton(.right, action: .click)
+            },
+            onTrackpadMiddleClick: {
+                interactionVM.sendPointerButton(.middle, action: .click)
+            },
+            onTrackpadScroll: { dx, dy in
+                interactionVM.sendScrollInput(deltaX: dx * 2.0, deltaY: dy * 2.0)
+            },
+            onTrackpadDragStart: {
+                interactionVM.sendPointerButton(.left, action: .down)
+            },
+            onTrackpadDragEnd: {
+                interactionVM.sendPointerButton(.left, action: .up)
+            },
+            onDragOffsetChanged: style == .sheet ? { offset in
+                deckDragOffset = max(0, offset)
+            } : nil,
+            onDismiss: style == .sheet ? {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
+                    activeDeckMode = nil
+                    deckDragOffset = 0
+                }
+            } : nil
+        ) {
+            if style == .duoPane {
+                HStack(spacing: 4) {
+                    Button {
+                        AppHaptics.selection()
+                        (onMinimize ?? onClose)()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(ControlDesign.endInk)
+                            .frame(width: 32, height: 34)
+                            .background(ControlDesign.endFill, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(ControlPressStyle())
+                    .accessibilityLabel(onMinimize != nil ? "Back to Macs" : "Disconnect")
+
+                    mirrorMoreMenu {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .frame(width: 32, height: 34)
+                            .contentShape(Circle())
+                    }
+                    .accessibilityLabel("More options")
+                }
             }
         }
-        .padding(8)
-        .frame(maxWidth: 420)
-        .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .controlGlass(radius: 30)
-        .environment(\.colorScheme, .dark)
-        .tint(.white)
     }
+#endif
 
     private var chromeDivider: some View {
         Rectangle()
@@ -1831,54 +2842,6 @@ private struct MirrorHUD: View {
 }
 
 #if canImport(UIKit) && !os(macOS)
-/// Reports the safe area insets of the window region this view covers, and reports again whenever
-/// UIKit changes them: a foldable switching panels, a rotation, or a resize. `safeAreaInsets` uses
-/// physical edges, so left and right are resolved to leading and trailing with this view's own
-/// layout direction, and each edge keeps its own value.
-private struct MirrorSafeAreaInsetsReader: UIViewRepresentable {
-    @Binding var insets: EdgeInsets
-
-    func makeUIView(context: Context) -> InsetsView {
-        let view = InsetsView()
-        view.onChange = { value in if insets != value { insets = value } }
-        return view
-    }
-
-    func updateUIView(_ view: InsetsView, context: Context) {
-        view.onChange = { value in if insets != value { insets = value } }
-    }
-
-    final class InsetsView: UIView {
-        var onChange: ((EdgeInsets) -> Void)?
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isUserInteractionEnabled = false
-            backgroundColor = .clear
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-        override func safeAreaInsetsDidChange() {
-            super.safeAreaInsetsDidChange()
-            report()
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            report()
-        }
-
-        private func report() {
-            let i = safeAreaInsets
-            let isRightToLeft = effectiveUserInterfaceLayoutDirection == .rightToLeft
-            let value = EdgeInsets(top: i.top, leading: isRightToLeft ? i.right : i.left,
-                                   bottom: i.bottom, trailing: isRightToLeft ? i.left : i.right)
-            DispatchQueue.main.async { [weak self] in self?.onChange?(value) }
-        }
-    }
-}
-
 private struct MirrorFullscreenGestureView: UIViewRepresentable {
     var viewportZoom: CGFloat
     var viewportOffset: CGSize

@@ -193,6 +193,28 @@ private final class RFBConnectionStream: @unchecked Sendable {
     private var bufferCursor = 0
     private var isClosed = false
 
+    private static func readableNetworkError(_ error: NWError) -> String {
+        switch error {
+        case .posix(let code):
+            switch code {
+            case .ECONNREFUSED:
+                return "Connection refused on Screen Sharing port (5900). Make sure Screen Sharing is turned on in macOS System Settings → General → Sharing."
+            case .EHOSTUNREACH, .ENETUNREACH:
+                return "No route to this Mac. Check that both devices are on the same Wi-Fi (or Tailscale is connected) and Local Network access is enabled."
+            case .ETIMEDOUT:
+                return "Connection timed out. Make sure your Mac is awake and reachable on your network."
+            case .ECONNRESET:
+                return "The Screen Sharing connection was reset by the Mac."
+            default:
+                return error.localizedDescription
+            }
+        case .dns:
+            return "Could not resolve the Mac’s hostname. Try its IP address or check Wi-Fi / Tailscale."
+        default:
+            return error.localizedDescription
+        }
+    }
+
     init(host: String, port: UInt16) throws {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw RFBClientError.invalidEndpoint("\(host):\(port)")
@@ -228,13 +250,13 @@ private final class RFBConnectionStream: @unchecked Sendable {
                 case .ready:
                     gate.finish(.success(()))
                 case .failed(let error):
-                    gate.finish(.failure(RFBClientError.networkFailure(error.localizedDescription)))
+                    gate.finish(.failure(RFBClientError.networkFailure(Self.readableNetworkError(error))))
                 case .cancelled:
                     gate.finish(.failure(RFBClientError.connectionClosed))
                 case .waiting(let error):
                     // Surface immediate local-network refusals quickly rather than hanging forever.
                     if case .posix(let code) = error, code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
-                        gate.finish(.failure(RFBClientError.networkFailure(error.localizedDescription)))
+                        gate.finish(.failure(RFBClientError.networkFailure(Self.readableNetworkError(error))))
                     }
                 default:
                     break
@@ -333,7 +355,19 @@ public final class RFBClientSession: ObservableObject {
     @Published public private(set) var pointerPosition: CGPoint = .zero
     @Published public private(set) var stats = RFBClientStats()
     @Published public var qualityMode: RFBQualityMode = .balanced
-    @Published public var isViewOnly: Bool = false
+    @Published public var isViewOnly: Bool = false {
+        didSet {
+            if isViewOnly && currentButtonMask != 0, let stream {
+                currentButtonMask = 0
+                let msg = RFBWireMessage.pointerEvent(
+                    x: UInt16(clamping: lastPointerX),
+                    y: UInt16(clamping: lastPointerY),
+                    buttonMask: 0
+                )
+                stream.sendFireAndForget(msg)
+            }
+        }
+    }
 
     /// Invoked whenever the Mac sends clipboard text (`ServerCutText`).
     public var onRemoteClipboard: ((String) -> Void)?
@@ -345,7 +379,12 @@ public final class RFBClientSession: ObservableObject {
     private var currentButtonMask: UInt8 = 0
     private var lastPointerX: Int = 0
     private var lastPointerY: Int = 0
+    private var pointerResidualX: Double = 0
+    private var pointerResidualY: Double = 0
+    private var scrollResidualX: Double = 0
+    private var scrollResidualY: Double = 0
     private var activeCropRect: CGRect?
+    private var activeFramebuffer: RFBFramebuffer?
 
     public init() {}
 
@@ -362,6 +401,10 @@ public final class RFBClientSession: ObservableObject {
         } else {
             activeCropRect = nil
         }
+        if let activeFramebuffer {
+            latestFrame = activeFramebuffer.makeCGImage(cropRect: activeCropRect)
+        }
+        requestFullRefresh()
     }
 
     /// The coordinate rect of the currently displayed desktop (full framebuffer or selected display).
@@ -386,6 +429,7 @@ public final class RFBClientSession: ObservableObject {
         self.screens = []
         self.selectedScreenID = nil
         self.activeCropRect = nil
+        self.activeFramebuffer = nil
         self.latestFrame = nil
         self.cursorImage = nil
         self.cursorHotspot = .zero
@@ -410,6 +454,7 @@ public final class RFBClientSession: ObservableObject {
         runTask = nil
         stream?.close()
         stream = nil
+        activeFramebuffer = nil
         currentButtonMask = 0
         if state != .disconnected {
             state = .disconnected
@@ -443,6 +488,8 @@ public final class RFBClientSession: ObservableObject {
         let clampedAbsY = min(max(absY, 0), max(Int(desktopSize.height) - 1, 0))
         lastPointerX = clampedAbsX
         lastPointerY = clampedAbsY
+        pointerResidualX = 0
+        pointerResidualY = 0
         pointerPosition = CGPoint(x: clampedAbsX, y: clampedAbsY)
         let mask = buttonMask ?? currentButtonMask
         currentButtonMask = mask
@@ -455,6 +502,7 @@ public final class RFBClientSession: ObservableObject {
     }
 
     /// Moves the pointer by a relative pixel delta (for trackpad mode and mouse movement).
+    /// Accumulates sub-pixel remainders so slow / 120Hz ProMotion trackpad glides never drop to zero.
     public func sendPointerDelta(dx: Double, dy: Double) {
         guard !isViewOnly, let stream, desktopSize.width > 0, desktopSize.height > 0 else { return }
         let rect = visibleDesktopRect
@@ -462,8 +510,27 @@ public final class RFBClientSession: ObservableObject {
         let maxX = max(minX, Int(rect.maxX) - 1)
         let minY = Int(rect.minY)
         let maxY = max(minY, Int(rect.maxY) - 1)
-        let nextX = min(max(lastPointerX + Int(dx.rounded()), minX), maxX)
-        let nextY = min(max(lastPointerY + Int(dy.rounded()), minY), maxY)
+
+        if (dx > 0 && pointerResidualX < 0) || (dx < 0 && pointerResidualX > 0) {
+            pointerResidualX = 0
+        }
+        if (dy > 0 && pointerResidualY < 0) || (dy < 0 && pointerResidualY > 0) {
+            pointerResidualY = 0
+        }
+        pointerResidualX += dx
+        pointerResidualY += dy
+        let stepX = Int(pointerResidualX.rounded(.towardZero))
+        let stepY = Int(pointerResidualY.rounded(.towardZero))
+        pointerResidualX -= Double(stepX)
+        pointerResidualY -= Double(stepY)
+        guard stepX != 0 || stepY != 0 else { return }
+
+        let nextX = min(max(lastPointerX + stepX, minX), maxX)
+        let nextY = min(max(lastPointerY + stepY, minY), maxY)
+        if nextX == minX || nextX == maxX { pointerResidualX = 0 }
+        if nextY == minY || nextY == maxY { pointerResidualY = 0 }
+        guard nextX != lastPointerX || nextY != lastPointerY else { return }
+
         lastPointerX = nextX
         lastPointerY = nextY
         pointerPosition = CGPoint(x: nextX, y: nextY)
@@ -476,7 +543,8 @@ public final class RFBClientSession: ObservableObject {
     }
 
     public func setPointerButton(_ maskBit: UInt8, down: Bool) {
-        guard !isViewOnly, let stream else { return }
+        // Always allow releasing held buttons even if View Only flipped on mid-drag.
+        guard (!isViewOnly || !down), let stream else { return }
         if down {
             currentButtonMask |= maskBit
         } else {
@@ -519,18 +587,31 @@ public final class RFBClientSession: ObservableObject {
         let x = UInt16(clamping: lastPointerX)
         let y = UInt16(clamping: lastPointerY)
 
-        let vSteps = min(Int(abs(deltaY).rounded()), 6)
-        if vSteps > 0 {
-            let bit = deltaY > 0 ? RFBMouseButtonMask.scrollUp : RFBMouseButtonMask.scrollDown
+        // Accumulate fractional deltas so slow / 120Hz ProMotion trackpad gestures never round away to 0.
+        if (deltaY > 0 && scrollResidualY < 0) || (deltaY < 0 && scrollResidualY > 0) {
+            scrollResidualY = 0
+        }
+        scrollResidualY += deltaY
+        let vRaw = Int(scrollResidualY.rounded(.towardZero))
+        if vRaw != 0 {
+            scrollResidualY -= Double(vRaw)
+            let vSteps = min(abs(vRaw), 6)
+            let bit = vRaw > 0 ? RFBMouseButtonMask.scrollUp : RFBMouseButtonMask.scrollDown
             for _ in 0..<vSteps {
                 batch.append(RFBWireMessage.pointerEvent(x: x, y: y, buttonMask: currentButtonMask | bit))
                 batch.append(RFBWireMessage.pointerEvent(x: x, y: y, buttonMask: currentButtonMask))
             }
         }
 
-        let hSteps = min(Int(abs(deltaX).rounded()), 6)
-        if hSteps > 0 {
-            let bit = deltaX > 0 ? RFBMouseButtonMask.scrollLeft : RFBMouseButtonMask.scrollRight
+        if (deltaX > 0 && scrollResidualX < 0) || (deltaX < 0 && scrollResidualX > 0) {
+            scrollResidualX = 0
+        }
+        scrollResidualX += deltaX
+        let hRaw = Int(scrollResidualX.rounded(.towardZero))
+        if hRaw != 0 {
+            scrollResidualX -= Double(hRaw)
+            let hSteps = min(abs(hRaw), 6)
+            let bit = hRaw > 0 ? RFBMouseButtonMask.scrollLeft : RFBMouseButtonMask.scrollRight
             for _ in 0..<hSteps {
                 batch.append(RFBWireMessage.pointerEvent(x: x, y: y, buttonMask: currentButtonMask | bit))
                 batch.append(RFBWireMessage.pointerEvent(x: x, y: y, buttonMask: currentButtonMask))
@@ -748,6 +829,7 @@ public final class RFBClientSession: ObservableObject {
                 ?? host
 
             let framebuffer = try RFBFramebuffer(width: width, height: height)
+            self.activeFramebuffer = framebuffer
             let zrleInflater = try RFBZlibInflater()
             let zlibInflater = try RFBZlibInflater()
             let tightDecoder = try RFBTightDecoder()

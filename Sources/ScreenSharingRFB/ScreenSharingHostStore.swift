@@ -76,7 +76,11 @@ public struct SavedScreenSharingHost: Codable, Hashable, Identifiable, Sendable 
         if let atIdx = trimmed.lastIndex(of: "@") {
             trimmed = String(trimmed[trimmed.index(after: atIdx)...])
         }
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil else {
+            return nil
+        }
 
         // Bracketed IPv6: [addr]:port or [addr]
         if trimmed.hasPrefix("[") {
@@ -245,8 +249,10 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
     }
 
     /// Resolves the best address to connect to for a saved host (preferring fresh LAN IP if seen nearby).
+    /// Respects custom non-default ports so manually configured ports (e.g. `:5901`) are never overwritten.
     public func resolvedConnectTarget(for saved: SavedScreenSharingHost) -> (hostname: String, port: UInt16) {
-        if let nearby = nearbyHosts.first(where: { matches(saved: saved, nearby: $0) }) {
+        if let nearby = nearbyHosts.first(where: { matches(saved: saved, nearby: $0) }),
+           saved.port == 5900 || saved.port == nearby.port {
             return (nearby.connectHost, nearby.port)
         }
         return (saved.hostname, saved.port)
@@ -255,6 +261,12 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
     @discardableResult
     public func saveHost(_ host: SavedScreenSharingHost, password: String?) -> SavedScreenSharingHost {
         var updated = host
+        if updated.authMode != .macAccount {
+            updated.username = ""
+        }
+        if updated.authMode == .none {
+            updated.remembersPassword = false
+        }
         if let index = savedHosts.firstIndex(where: { $0.id == host.id }) {
             savedHosts[index] = updated
         } else if let existingIdx = savedHosts.firstIndex(where: {
@@ -266,10 +278,10 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
             savedHosts.insert(updated, at: 0)
         }
 
-        if updated.remembersPassword, let password, !password.isEmpty {
-            ScreenSharingCredentialStore.savePassword(password, for: updated.id)
-        } else if !updated.remembersPassword {
+        if updated.authMode == .none || !updated.remembersPassword {
             ScreenSharingCredentialStore.deletePassword(for: updated.id)
+        } else if let password, !password.isEmpty {
+            ScreenSharingCredentialStore.savePassword(password, for: updated.id)
         }
 
         deletedIDs.remove(updated.id)
@@ -287,6 +299,10 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
     }
 
     public func forgetHost(_ hostID: UUID) {
+        if let existing = savedHosts.first(where: { $0.id == hostID }),
+           let tunnel = existing.sshTunnel, !tunnel.sshHost.isEmpty {
+            SSHTunnelKeyStore.clearPinnedFingerprint(host: tunnel.sshHost, port: tunnel.sshPort)
+        }
         savedHosts.removeAll { $0.id == hostID }
         deletedIDs.insert(hostID)
         ScreenSharingCredentialStore.deletePassword(for: hostID)

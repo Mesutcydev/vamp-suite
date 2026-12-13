@@ -113,7 +113,7 @@ targets:
   iOSRemoteApp:
     type: application
     platform: iOS
-    deploymentTarget: "18.0"
+    deploymentTarget: "17.0"
     sources:
       - path: Sources/ClientiOS
         excludes:
@@ -187,8 +187,8 @@ targets:
             CFBundleURLSchemes: [vampcontrol]
     settings:
       base:
-        MARKETING_VERSION: "4.0.3"
-        CURRENT_PROJECT_VERSION: 69
+        MARKETING_VERSION: "4.1"
+        CURRENT_PROJECT_VERSION: 79
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
         # The App Store build sets app-store; it is the only build that sells Vamp Pro.
@@ -245,7 +245,7 @@ targets:
   iOSRemoteLiveActivityExtension:
     type: app-extension
     platform: iOS
-    deploymentTarget: "18.0"
+    deploymentTarget: "17.0"
     sources:
       - path: Sources/ClientiOSLiveActivity
     info:
@@ -259,8 +259,8 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        MARKETING_VERSION: "4.0.3"
-        CURRENT_PROJECT_VERSION: 69
+        MARKETING_VERSION: "4.1"
+        CURRENT_PROJECT_VERSION: 79
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios.liveactivity
         PRODUCT_NAME: iOSRemoteLiveActivity
         INFOPLIST_FILE: Configuration/ClientiOSLiveActivity-Info.plist

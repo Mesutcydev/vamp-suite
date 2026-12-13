@@ -52,6 +52,7 @@ struct ControlHomeView: View {
     @State private var pendingForget: BeetCodeRemoteSessionViewModel.SavedAssistant?
     @State private var pendingForgetScreenSharing: SavedScreenSharingHost?
     @State private var activeScreenSharing: ActiveScreenSharingSession?
+    @State private var pendingPostConnectShortcut: ShortcutAction?
     @State private var pendingScreenSharingAuth: PendingScreenSharingAuth?
     @State private var layoutSize = CGSize.zero
     @State private var appeared = false
@@ -373,7 +374,8 @@ struct ControlHomeView: View {
                 MirrorFullscreenStreamView(environment: environment, rendererVM: renderer, statsVM: stats,
                                            pictureInPicture: pictureInPicture,
                                            onClose: closeSession, onOpenApps: openApps,
-                                           restoresDesktop: restoresDesktop, onMinimize: minimizeSession)
+                                           restoresDesktop: restoresDesktop, onMinimize: minimizeSession,
+                                           switchableMacs: switchableMacs, onSwitchMac: switchToMac)
                     .ignoresSafeArea(.container)
                     .preferredColorScheme(.dark)
                     // Session chrome keeps the monospaced voice it was laid out and tested with.
@@ -386,6 +388,8 @@ struct ControlHomeView: View {
                         connectPort: active.port,
                         credentials: active.credentials,
                         appLock: appLock,
+                        switchableMacs: switchableMacs,
+                        onSwitchMac: switchToMac,
                         onUpdateCredentials: { updatedHost, newPassword in
                             _ = screenSharing.saveHost(updatedHost, password: newPassword)
                         },
@@ -522,6 +526,25 @@ struct ControlHomeView: View {
             case .receiving:
                 connectingHost = nil
                 notice = nil
+                if let pendingAction = pendingPostConnectShortcut {
+                    pendingPostConnectShortcut = nil
+                    let hostName = coordinator.connectedHostName ?? "your Mac"
+                    if coordinator.sendShortcut(pendingAction) {
+                        AppHaptics.selection()
+                        if pendingAction == .sleepMac {
+                            notice = String(localized: "Put \(hostName) to sleep.")
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(500))
+                                closeSession()
+                            }
+                            return
+                        } else if pendingAction == .lockScreen {
+                            notice = String(localized: "Locked \(hostName).")
+                        }
+                    } else {
+                        notice = String(localized: "\(hostName) is in View Only mode and can’t run remote power commands.")
+                    }
+                }
                 usage.startSession()
                 if coordinator.appStreamingOnlySession {
                     destination = .apps
@@ -1226,7 +1249,53 @@ struct ControlHomeView: View {
             if let host = hosts.addManualHost(address: address, scannedFingerprint: nil), !host.isTerminalOnlyHost {
                 connect(host)
             }
+
+        case .sleepComputer(let name):
+            dispatchPowerShortcut(.sleepMac, computerName: name)
+
+        case .lockComputer(let name):
+            dispatchPowerShortcut(.lockScreen, computerName: name)
         }
+    }
+
+    private func dispatchPowerShortcut(_ action: ShortcutAction, computerName: String?) {
+        let trimmed = computerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if coordinator.phase == .receiving,
+           trimmed.isEmpty || (coordinator.connectedHostName?.localizedCaseInsensitiveContains(trimmed) == true) {
+            let hostName = coordinator.connectedHostName ?? "your Mac"
+            if coordinator.sendShortcut(action) {
+                AppHaptics.selection()
+                if action == .sleepMac {
+                    notice = String(localized: "Put \(hostName) to sleep.")
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(500))
+                        closeSession()
+                    }
+                } else {
+                    notice = String(localized: "Locked \(hostName).")
+                }
+            } else {
+                notice = String(localized: "\(hostName) is in View Only mode.")
+            }
+            return
+        }
+
+        let targetHost: DiscoveredHostRow? = {
+            if !trimmed.isEmpty {
+                return syncHosts.first(where: { !$0.isTerminalOnlyHost && $0.title.localizedCaseInsensitiveContains(trimmed) })
+            }
+            return syncHosts.first(where: { !$0.isTerminalOnlyHost && $0.isAvailable })
+                ?? syncHosts.first(where: { !$0.isTerminalOnlyHost })
+        }()
+
+        guard let targetHost else {
+            notice = trimmed.isEmpty
+                ? String(localized: "No paired Vamp Sync Mac found to control.")
+                : String(localized: "No paired Vamp Sync Mac named “\(trimmed)” was found.")
+            return
+        }
+        pendingPostConnectShortcut = action
+        connect(targetHost)
     }
 
     private func companionRow(_ saved: BeetCodeRemoteSessionViewModel.SavedAssistant) -> some View {
@@ -1307,6 +1376,56 @@ struct ControlHomeView: View {
     /// Back to Home with the session still running; the live preview card brings it back.
     private func minimizeSession() {
         destination = nil
+    }
+
+    private var switchableMacs: [ControlMacSwitchOption] {
+        var options: [ControlMacSwitchOption] = []
+        let activeSyncID = destination == .sync ? coordinator.lastEndpoint?.id : nil
+        let activeRFBID = destination == .screenSharing ? activeScreenSharing?.host.id : nil
+
+        for host in hosts.hosts where !host.isTerminalOnlyHost {
+            options.append(ControlMacSwitchOption(
+                id: "sync:\(host.id.uuidString)",
+                name: host.title,
+                subtitle: "Vamp Sync",
+                symbol: "bolt.horizontal.fill",
+                isCurrent: activeSyncID == host.endpoint.id
+            ))
+        }
+        for saved in screenSharing.savedHosts {
+            options.append(ControlMacSwitchOption(
+                id: "rfb:\(saved.id.uuidString)",
+                name: saved.displayName,
+                subtitle: "Screen Sharing",
+                symbol: "desktopcomputer",
+                isCurrent: activeRFBID == saved.id
+            ))
+        }
+        return options
+    }
+
+    private func switchToMac(_ optionID: String) {
+        if optionID.hasPrefix("sync:") {
+            let hostID = String(optionID.dropFirst("sync:".count))
+            guard let target = hosts.hosts.first(where: { $0.id.uuidString == hostID }) else { return }
+            activeScreenSharing = nil
+            destination = nil
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(160))
+                connect(target)
+            }
+        } else if optionID.hasPrefix("rfb:") {
+            let uuidString = String(optionID.dropFirst("rfb:".count))
+            guard let uuid = UUID(uuidString: uuidString),
+                  let target = screenSharing.savedHosts.first(where: { $0.id == uuid }) else { return }
+            destination = nil
+            activeScreenSharing = nil
+            Task { @MainActor in
+                if coordinator.phase != .idle { await coordinator.endSession() }
+                try? await Task.sleep(for: .milliseconds(160))
+                connectScreenSharing(target)
+            }
+        }
     }
 
     private func configurePictureInPicture() {

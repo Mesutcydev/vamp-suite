@@ -1987,6 +1987,24 @@ final class ClientSessionCoordinator: ObservableObject {
         try? webRTCSessionManager.sendDataMessage(envelope)
     }
 
+    @discardableResult
+    func sendShortcut(_ action: ShortcutAction, modifiers: KeyboardModifierFlags = []) -> Bool {
+        guard webRTCSessionManager.connectionState == .connected,
+              sessionMode != .viewOnly,
+              let sessionID = activeSessionID else { return false }
+        let message = ShortcutCommandMessage(
+            sessionID: sessionID,
+            command: ShortcutCommand(action: action, modifiers: modifiers)
+        )
+        guard let envelope = try? DataChannelEnvelope.shortcutCommand(message) else { return false }
+        do {
+            try webRTCSessionManager.sendDataMessage(envelope)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func sendClipboardEnvelope(_ envelope: DataChannelEnvelope) {
         guard webRTCSessionManager.connectionState == .connected else { return }
         try? webRTCSessionManager.sendDataMessage(envelope)

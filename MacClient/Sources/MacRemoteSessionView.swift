@@ -61,6 +61,13 @@ struct MacRemoteSessionView: View {
     /// The host never reports an unlock result, so a wrong password looked like nothing
     /// happened. Set when the Mac is still locked after the attempt window.
     @State private var unlockDidNotTake = false
+    @State private var rememberUnlockPassword = true
+    @State private var pendingUnlockPasswordToSave: String?
+    @State private var unlockAuthError: String?
+    @State private var showsManualUnlockField = false
+    @State private var didAutoPromptBiometricUnlock = false
+    @State private var hasSavedUnlockPassword = false
+    @State private var isFileDropTargeted = false
     @FocusState private var unlockPasswordFieldFocused: Bool
     @State private var showScreenAI = false
     @State private var keyboardFocused = false
@@ -255,6 +262,38 @@ struct MacRemoteSessionView: View {
                     .padding(.bottom, 28)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+        }
+        .overlay {
+            if isFileDropTargeted && fileTransferEnabled && MacDistributionPolicy.allowsRemoteChanges && inputReadiness.canSendInput {
+                ZStack {
+                    Color.black.opacity(0.55).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        Image(systemName: "arrow.up.doc.fill")
+                            .font(.system(size: 38, weight: .light))
+                            .foregroundStyle(Color.accentColor)
+                        Text("Drop file to send to \(coordinator.connectedHostName ?? "Mac")")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                    }
+                    .padding(28)
+                    .macGlassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), isInteractive: false)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard fileTransferEnabled,
+                  MacDistributionPolicy.allowsRemoteChanges,
+                  inputReadiness.canSendInput,
+                  let first = urls.first else { return false }
+            fileTransferManager.sendFile(url: first)
+            return true
+        } isTargeted: { targeted in
+            isFileDropTargeted = targeted
         }
         .overlay {
             if coordinator.hostLockState == .lockedOrLoginWindow {
@@ -467,6 +506,16 @@ struct MacRemoteSessionView: View {
                   enabled: coordinator.phase == .receiving, perform: { showsQualitySettings = true })
         ]
         if clipboardEnabled && MacDistributionPolicy.allowsRemoteChanges {
+            actions.append(.init(id: "pasteClipboard", title: "Paste Clipboard to Host (⌘V)", symbol: "doc.on.clipboard.fill",
+                enabled: inputReadiness.canSendInput, perform: {
+                    guard inputReadiness.canSendInput else { return }
+                    if clipboardSync.pushToHost() {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(70))
+                            _ = coordinator.sendShortcut(.paste)
+                        }
+                    }
+                }))
             actions.append(.init(id: "sendClipboard", title: "Send Clipboard to Host", symbol: "doc.on.clipboard",
                 enabled: inputReadiness.canSendInput, shortcut: "v", perform: {
                     guard inputReadiness.canSendInput else { return }; clipboardSync.pushToHost()
@@ -474,6 +523,33 @@ struct MacRemoteSessionView: View {
             actions.append(.init(id: "fetchClipboard", title: "Fetch Clipboard from Host", symbol: "clipboard",
                 enabled: inputReadiness.canSendInput, shortcut: "c", perform: {
                     guard inputReadiness.canSendInput else { return }; clipboardSync.requestFromHost()
+                }))
+        }
+        if MacDistributionPolicy.allowsRemoteChanges {
+            actions.append(.init(id: "missionControl", title: "Mission Control", symbol: "macwindow.on.rectangle",
+                enabled: inputReadiness.canSendInput, perform: {
+                    _ = coordinator.sendShortcut(.missionControl)
+                }))
+            actions.append(.init(id: "spaceLeft", title: "Previous Desktop", symbol: "chevron.left.2",
+                enabled: inputReadiness.canSendInput, perform: {
+                    _ = coordinator.sendShortcut(.spaceLeft)
+                }))
+            actions.append(.init(id: "spaceRight", title: "Next Desktop", symbol: "chevron.right.2",
+                enabled: inputReadiness.canSendInput, perform: {
+                    _ = coordinator.sendShortcut(.spaceRight)
+                }))
+            actions.append(.init(id: "lockMac", title: "Lock Remote Mac", symbol: "lock",
+                enabled: inputReadiness.canSendInput, perform: {
+                    _ = coordinator.sendShortcut(.lockScreen)
+                }))
+            actions.append(.init(id: "sleepMac", title: "Put Remote Mac to Sleep", symbol: "moon.zzz",
+                enabled: coordinator.phase == .receiving, perform: {
+                    if coordinator.sendShortcut(.sleepMac) {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(600))
+                            await coordinator.endSession()
+                        }
+                    }
                 }))
         }
         actions.append(.init(id: "screenshot", title: "Save Screenshot…", symbol: "camera",
@@ -956,27 +1032,112 @@ struct MacRemoteSessionView: View {
 
     // MARK: - Remote unlock
 
+    private var unlockHostKey: String? {
+        if let fp = coordinator.connectedHostFingerprint, !fp.isEmpty {
+            return "sync:\(fp)"
+        }
+        if let id = coordinator.lastEndpoint?.id {
+            return "sync:\(id.uuidString)"
+        }
+        if let name = coordinator.connectedHostName, !name.isEmpty {
+            return "sync:\(name)"
+        }
+        return nil
+    }
+
     private var hostLockedOverlay: some View {
         let canUnlock = MacDistributionPolicy.allowsRemoteChanges && coordinator.canOfferRemoteUnlock
+        let biometry = MacUnlockCredentialStore.currentBiometry
+        let macName = coordinator.connectedHostName ?? "Your Mac"
+        let showBiometricCard = canUnlock && hasSavedUnlockPassword && !showsManualUnlockField && MacUnlockCredentialStore.canAuthenticateDeviceOwner
         return ZStack {
             Color.black.opacity(0.78).ignoresSafeArea()
             VStack(spacing: 16) {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 44))
+                    .font(.system(size: 36, weight: .light))
                     .foregroundStyle(.white)
-                Text("Mac is locked")
+                Text("Unlock your Mac")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(.white)
-                Text(canUnlock
-                     ? "Enter your Mac login password to unlock it remotely."
-                     : (MacDistributionPolicy.allowsRemoteChanges
-                        ? "Unlock this Mac in person. Remote unlock is turned off on this Mac."
-                        : "Unlock this Mac in person. Remote unlock is not available in the App Store edition."))
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 300)
-                if canUnlock {
+                HStack(spacing: 6) {
+                    Image(systemName: "laptopcomputer")
+                        .font(.caption.weight(.semibold))
+                    Text(macName)
+                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .macGlassSurface(in: Capsule(), isInteractive: false)
+
+                if !canUnlock {
+                    Text(MacDistributionPolicy.allowsRemoteChanges
+                         ? "Unlock this Mac in person. Remote unlock is turned off on this Mac."
+                         : "Unlock this Mac in person. Remote unlock is not available in the App Store edition.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
+                } else if showBiometricCard {
+                    Button {
+                        Task { await submitBiometricUnlock() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: biometry.symbolName)
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(isUnlockSubmitting ? "Unlocking…" : "Unlock with \(biometry.displayName)")
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .foregroundStyle(.black)
+                        .frame(width: 260, height: 40)
+                        .background(.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isUnlockSubmitting)
+
+                    if let unlockAuthError {
+                        Text(unlockAuthError)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 300)
+                    } else if unlockDidNotTake && !isUnlockSubmitting {
+                        Text("The Mac is still locked. Your saved password may have changed.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 300)
+                    }
+
+                    HStack(spacing: 16) {
+                        Button("Enter Password") {
+                            unlockAuthError = nil
+                            showsManualUnlockField = true
+                            focusUnlockPasswordField()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+
+                        Button("Forget Saved") {
+                            if let key = unlockHostKey {
+                                MacUnlockCredentialStore.deletePassword(for: key)
+                            }
+                            hasSavedUnlockPassword = false
+                            showsManualUnlockField = true
+                            unlockAuthError = nil
+                            focusUnlockPasswordField()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.55))
+                    }
+                } else {
+                    Text("Enter your Mac login password to unlock it remotely.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
                     SecureField("Password", text: $unlockPasswordText)
                         .focused($unlockPasswordFieldFocused)
                         .textFieldStyle(.plain)
@@ -990,8 +1151,17 @@ struct MacRemoteSessionView: View {
                         .foregroundStyle(.white)
                         .frame(maxWidth: 300)
                         .onSubmit(submitUnlock)
+                    if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                        Toggle(isOn: $rememberUnlockPassword) {
+                            Label("Save for \(biometry.displayName) Unlock", systemImage: biometry.symbolName)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        .toggleStyle(.checkbox)
+                        .frame(maxWidth: 300, alignment: .leading)
+                    }
                     Button(action: submitUnlock) {
-                        Text("Unlock")
+                        Text(isUnlockSubmitting ? "Unlocking…" : "Unlock")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 24)
@@ -1003,11 +1173,18 @@ struct MacRemoteSessionView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(unlockPasswordText.isEmpty || isUnlockSubmitting)
-                    if isUnlockSubmitting {
-                        Text("Unlocking…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.7))
-                    } else if unlockDidNotTake {
+                    if hasSavedUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                        Button {
+                            showsManualUnlockField = false
+                            Task { await submitBiometricUnlock() }
+                        } label: {
+                            Label("Use \(biometry.displayName) instead", systemImage: biometry.symbolName)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if unlockDidNotTake && !isUnlockSubmitting {
                         Text("The Mac is still locked. Check the password and try again.")
                             .font(.system(size: 12))
                             .foregroundStyle(.orange)
@@ -1016,20 +1193,75 @@ struct MacRemoteSessionView: View {
                     }
                 }
             }
-            .padding(36)
+            .padding(32)
+            .macGlassSurface(in: RoundedRectangle(cornerRadius: 22, style: .continuous), isInteractive: false)
         }
-        .onAppear {
-            if canUnlock { focusUnlockPasswordField() }
+        .task(id: unlockHostKey) {
+            refreshSavedUnlockState()
+            if canUnlock, hasSavedUnlockPassword, !showsManualUnlockField, !didAutoPromptBiometricUnlock,
+               MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                didAutoPromptBiometricUnlock = true
+                await submitBiometricUnlock()
+            } else if canUnlock {
+                focusUnlockPasswordField()
+            }
+        }
+        .onDisappear {
+            pendingUnlockPasswordToSave = nil
+            didAutoPromptBiometricUnlock = false
         }
         .onChange(of: coordinator.hostLockState) { newState in
             if newState == .unlockedActiveSession {
+                if let toSave = pendingUnlockPasswordToSave, let key = unlockHostKey {
+                    _ = MacUnlockCredentialStore.savePassword(toSave, for: key)
+                    hasSavedUnlockPassword = true
+                }
+                pendingUnlockPasswordToSave = nil
                 unlockPasswordText = ""
                 isUnlockSubmitting = false
                 unlockDidNotTake = false
+                unlockAuthError = nil
+                showsManualUnlockField = false
+                didAutoPromptBiometricUnlock = false
                 unlockPasswordFieldFocused = false
             } else if newState == .lockedOrLoginWindow, canUnlock {
-                focusUnlockPasswordField()
+                refreshSavedUnlockState()
+                if !hasSavedUnlockPassword { focusUnlockPasswordField() }
             }
+        }
+    }
+
+    private func refreshSavedUnlockState() {
+        if let key = unlockHostKey {
+            hasSavedUnlockPassword = MacUnlockCredentialStore.hasSavedPassword(for: key)
+        } else {
+            hasSavedUnlockPassword = false
+        }
+    }
+
+    @MainActor
+    private func submitBiometricUnlock() async {
+        guard MacDistributionPolicy.allowsRemoteChanges,
+              coordinator.canOfferRemoteUnlock,
+              let key = unlockHostKey,
+              !isUnlockSubmitting else { return }
+        unlockAuthError = nil
+        unlockDidNotTake = false
+        do {
+            let password = try await MacUnlockCredentialStore.authenticateAndLoadPassword(
+                for: key,
+                macName: coordinator.connectedHostName ?? "your Mac"
+            )
+            isUnlockSubmitting = true
+            coordinator.sendUnlockPassword(password)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                isUnlockSubmitting = false
+                unlockDidNotTake = coordinator.hostLockState == .lockedOrLoginWindow
+            }
+        } catch MacUnlockCredentialStore.AuthError.cancelled {
+            // Dismissed by user.
+        } catch {
+            unlockAuthError = error.localizedDescription
         }
     }
 
@@ -1040,13 +1272,16 @@ struct MacRemoteSessionView: View {
               !isUnlockSubmitting else { return }
         isUnlockSubmitting = true
         unlockDidNotTake = false
+        unlockAuthError = nil
         let password = unlockPasswordText
         unlockPasswordText = ""
+        pendingUnlockPasswordToSave = rememberUnlockPassword ? password : nil
         coordinator.sendUnlockPassword(password)
         // Re-enable after a short window so the user can retry if it didn't take.
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             isUnlockSubmitting = false
             if coordinator.hostLockState == .lockedOrLoginWindow {
+                pendingUnlockPasswordToSave = nil
                 unlockDidNotTake = true
                 focusUnlockPasswordField()
             }

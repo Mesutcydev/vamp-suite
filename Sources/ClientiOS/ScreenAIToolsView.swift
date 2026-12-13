@@ -3,7 +3,9 @@ import CoreImage
 import CoreVideo
 import Diagnostics
 import SwiftUI
+#if canImport(Translation)
 import Translation
+#endif
 import UIKit
 
 /// "Screen AI" tools over the live remote stream — all on-device:
@@ -39,7 +41,7 @@ struct ScreenAIToolsView: View {
     @State private var translatedText = ""
     @State private var isTranslating = false
     @State private var pendingTranslationText = ""
-    @State private var translationConfig: TranslationSession.Configuration?
+    @State private var translationTriggerID = UUID()
 
     @State private var instruction = ""
     @State private var plan: [RemoteActionPlanner.Step] = []
@@ -68,23 +70,29 @@ struct ScreenAIToolsView: View {
                 }
                 readSection
                 askSection
-                translateSection
+                if #available(iOS 18.0, *) {
+                    translateSection
+                }
                 dictateSection
                 automateSection
             }
             .navigationTitle("Screen AI")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onAppear { voice.onText = onSendText; captureScreen() }
-            .onDisappear { if voice.isRecording { voice.stop() } }
-            .translationTask(translationConfig) { session in
-                do {
-                    let response = try await session.translate(pendingTranslationText)
-                    await MainActor.run { translatedText = response.targetText; isTranslating = false }
-                } catch {
-                    await MainActor.run { translatedText = "Couldn’t translate this screen."; isTranslating = false }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                 }
             }
+            .onAppear { voice.onText = onSendText; captureScreen() }
+            .onDisappear { if voice.isRecording { voice.stop() } }
+            .modifier(ScreenAITranslationModifier(
+                triggerID: translationTriggerID,
+                pendingText: pendingTranslationText,
+                onResult: { text in
+                    translatedText = text
+                    isTranslating = false
+                }
+            ))
         }
     }
 
@@ -263,8 +271,8 @@ struct ScreenAIToolsView: View {
                     return
                 }
                 pendingTranslationText = String(text.prefix(2000))
-                // A fresh configuration (re)triggers the translationTask; target = device language.
-                translationConfig = TranslationSession.Configuration(source: nil, target: Locale.current.language)
+                // A fresh trigger ID starts the translation task on iOS 18+.
+                translationTriggerID = UUID()
             }
         }
     }
@@ -306,4 +314,52 @@ struct ScreenAIToolsView: View {
         }
     }
 }
+
+private struct ScreenAITranslationModifier: ViewModifier {
+    let triggerID: UUID
+    let pendingText: String
+    let onResult: @MainActor (String) -> Void
+
+    func body(content: Content) -> some View {
+        #if canImport(Translation)
+        if #available(iOS 18.0, *) {
+            content.modifier(ScreenAITranslationTask18(
+                triggerID: triggerID,
+                pendingText: pendingText,
+                onResult: onResult
+            ))
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+#if canImport(Translation)
+@available(iOS 18.0, *)
+private struct ScreenAITranslationTask18: ViewModifier {
+    let triggerID: UUID
+    let pendingText: String
+    let onResult: @MainActor (String) -> Void
+    @State private var config: TranslationSession.Configuration?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: triggerID) { _, _ in
+                guard !pendingText.isEmpty else { return }
+                config = TranslationSession.Configuration(source: nil, target: Locale.current.language)
+            }
+            .translationTask(config) { session in
+                do {
+                    let response = try await session.translate(pendingText)
+                    await MainActor.run { onResult(response.targetText) }
+                } catch {
+                    await MainActor.run { onResult(String(localized: "Couldn’t translate this screen.")) }
+                }
+            }
+    }
+}
+#endif
 #endif

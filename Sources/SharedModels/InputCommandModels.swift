@@ -108,6 +108,11 @@ public enum ShortcutAction: String, Codable, Hashable, Sendable {
     case appSwitcher
     case showDesktop
     case lockScreen
+    case missionControl
+    case appExpose
+    case spaceLeft
+    case spaceRight
+    case sleepMac
 }
 
 public struct ShortcutCommand: Codable, Hashable, Sendable {

@@ -153,6 +153,8 @@ struct ScreenSharingSessionView: View {
     let connectPort: UInt16
     let initialCredentials: RFBCredentials
     @ObservedObject var appLock: AppLockService
+    let switchableMacs: [ControlMacSwitchOption]
+    let onSwitchMac: ((String) -> Void)?
     let onUpdateCredentials: (SavedScreenSharingHost, String) -> Void
     let onConnected: (UUID) -> Void
     var onConnectionStateChanged: ((Bool) -> Void)? = nil
@@ -202,6 +204,11 @@ struct ScreenSharingSessionView: View {
     @State private var showsStats = false
     @State private var showsBluetoothStatus = false
     @State private var showsCredentialsEditor = false
+    @State private var showsBiometricUnlockSetup = false
+    @State private var biometricUnlockPasswordDraft = ""
+    @State private var isBiometricUnlocking = false
+    @State private var isSimulatorTouchMode = false
+    @State private var isFullScreenTrackpadOnly = false
     @State private var viewportZoom: CGFloat = 1
     @State private var viewportOffset: CGSize = .zero
     @State private var toastMessage: String?
@@ -226,6 +233,8 @@ struct ScreenSharingSessionView: View {
         connectPort: UInt16,
         credentials: RFBCredentials,
         appLock: AppLockService,
+        switchableMacs: [ControlMacSwitchOption] = [],
+        onSwitchMac: ((String) -> Void)? = nil,
         onUpdateCredentials: @escaping (SavedScreenSharingHost, String) -> Void,
         onConnected: @escaping (UUID) -> Void,
         onConnectionStateChanged: ((Bool) -> Void)? = nil,
@@ -237,6 +246,8 @@ struct ScreenSharingSessionView: View {
         self.connectPort = connectPort
         self.initialCredentials = credentials
         self._appLock = ObservedObject(wrappedValue: appLock)
+        self.switchableMacs = switchableMacs
+        self.onSwitchMac = onSwitchMac
         self.onUpdateCredentials = onUpdateCredentials
         self.onConnected = onConnected
         self.onConnectionStateChanged = onConnectionStateChanged
@@ -309,15 +320,66 @@ struct ScreenSharingSessionView: View {
                 } else {
                     standardContent(viewSize: proxy.size, safeAreaInsets: safeInsets, fold: resolvedFold)
                 }
+
+                if isFullScreenTrackpadOnly && isConnected && !session.isViewOnly {
+                    ControlFullScreenTrackpadOverlay(
+                        macName: currentHost.displayName,
+                        sensitivity: bluetoothInput.mouseSensitivity,
+                        appliesFullAcceleration: true,
+                        onMoveDelta: { dx, dy in
+                            let scale = rfbTrackpadDisplayScale
+                            session.sendPointerDelta(dx: dx * scale, dy: dy * scale)
+                        },
+                        onLeftClick: { session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left) },
+                        onDoubleClick: {
+                            session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
+                            session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.left)
+                        },
+                        onRightClick: { session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.right) },
+                        onMiddleClick: { session.sendClickAtCurrentPosition(buttonMask: RFBMouseButtonMask.middle) },
+                        onScroll: { dx, dy in session.sendScroll(deltaX: dx * 0.35, deltaY: dy * 0.35) },
+                        onDragStart: { session.setPointerButton(RFBMouseButtonMask.left, down: true) },
+                        onDragEnd: { session.setPointerButton(RFBMouseButtonMask.left, down: false) },
+                        onThreeFingerSwipe: { direction in
+                            AppHaptics.selection()
+                            switch direction {
+                            case .up:
+                                session.sendKeyCombo(keySym: RFBKeySymMapper.upArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                            case .down:
+                                session.sendKeyCombo(keySym: RFBKeySymMapper.downArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                            case .left:
+                                session.sendKeyCombo(keySym: RFBKeySymMapper.rightArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                            case .right:
+                                session.sendKeyCombo(keySym: RFBKeySymMapper.leftArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                            default:
+                                break
+                            }
+                        },
+                        onDismiss: {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                                isFullScreenTrackpadOnly = false
+                            }
+                        }
+                    )
+                    .transition(.opacity)
+                }
             }
             .background { ControlHingeReader(fold: $fold) }
             .background { ControlSafeAreaInsetsReader(insets: $windowSafeAreaInsets) }
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: resolvedFold?.isHalfOpen)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: resolvedFold?.isVertical)
-            .onChange(of: resolvedFold?.isHalfOpen) { _, halfOpen in
+            .onChange(of: resolvedFold?.isHalfOpen) { wasHalfOpen, halfOpen in
                 if halfOpen == true {
                     deckLearned = true
                     duoDeckMode = .trackpad
+                } else if wasHalfOpen == true && resolvedFold == nil {
+                    // Folded shut onto the Duo cover screen: dismiss floating deck and reset zoom
+                    // so the live Mac desktop stays unobstructed on the cover display.
+                    activeDeckMode = nil
+                    deckDragOffset = 0
+                    showsShortcuts = false
+                    viewportZoom = 1.0
+                    viewportOffset = .zero
                 }
             }
         }
@@ -448,7 +510,7 @@ struct ScreenSharingSessionView: View {
             showToast(message)
             pictureInPicture.lastErrorMessage = nil
         }
-        .onChange(of: activeDeckMode == .systemKeyboard || duoDeckMode == .systemKeyboard || pictureInPicture.isActive || showsControlsHelp || showsFullGuide || showsBluetoothStatus || showsCredentialsEditor) { _, paused in
+        .onChange(of: activeDeckMode == .systemKeyboard || duoDeckMode == .systemKeyboard || pictureInPicture.isActive || showsControlsHelp || showsFullGuide || showsBluetoothStatus || showsCredentialsEditor || showsBiometricUnlockSetup) { _, paused in
             bluetoothInput.sink = paused ? nil : bluetoothSink
         }
         .onChange(of: session.isViewOnly) { _, viewOnly in
@@ -516,6 +578,83 @@ struct ScreenSharingSessionView: View {
             }
             .controlPresentationSizing(.form)
         }
+        .sheet(isPresented: $showsBiometricUnlockSetup) {
+            NavigationStack {
+                let biometry = MacUnlockCredentialStore.currentBiometry
+                ScrollView {
+                    VStack(spacing: ControlDesign.section) {
+                        Image(systemName: biometry.symbolName)
+                            .font(.system(size: 40, weight: .ultraLight))
+                            .foregroundStyle(ControlDesign.accent)
+                            .padding(.top, ControlDesign.gap)
+
+                        VStack(spacing: ControlDesign.gap) {
+                            Text("Unlock \(currentHost.displayName)")
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(ControlDesign.ink)
+                            Text("Save your Mac login password in Apple Keychain on this device so you can unlock the Lock Screen with \(biometry.displayName).")
+                                .font(.subheadline)
+                                .foregroundStyle(ControlDesign.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+
+                        SecureField("Mac login password", text: $biometricUnlockPasswordDraft)
+                            .textContentType(.password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.go)
+                            .privacySensitive()
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .controlGlass(radius: ControlDesign.innerRadius, emphasis: .control)
+                            .onSubmit { saveAndSubmitRFBBiometricPassword() }
+
+                        ControlPrimaryButton(
+                            title: "Save & Unlock with \(biometry.displayName)",
+                            symbol: biometry.symbolName,
+                            isDisabled: biometricUnlockPasswordDraft.isEmpty,
+                            fillsWidth: true
+                        ) {
+                            saveAndSubmitRFBBiometricPassword()
+                        }
+
+                        if MacUnlockCredentialStore.hasSavedPassword(for: rfbUnlockHostKey) {
+                            Button(role: .destructive) {
+                                MacUnlockCredentialStore.deletePassword(for: rfbUnlockHostKey)
+                                biometricUnlockPasswordDraft = ""
+                                showsBiometricUnlockSetup = false
+                                showToast(String(localized: "Removed saved unlock password"))
+                            } label: {
+                                Text("Forget Saved Password")
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .frame(minHeight: 36)
+                        }
+
+                        Text("Passwords stay strictly in Apple Keychain on this device and never sync over iCloud.")
+                            .font(.caption)
+                            .foregroundStyle(ControlDesign.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(ControlDesign.gutter)
+                    .frame(maxWidth: ControlDesign.readableWidth)
+                    .frame(maxWidth: .infinity)
+                }
+                .background { ControlBackground() }
+                .navigationTitle("\(biometry.displayName) Unlock")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            biometricUnlockPasswordDraft = ""
+                            showsBiometricUnlockSetup = false
+                        }
+                    }
+                }
+            }
+            .tint(ControlDesign.accent)
+            .presentationDetents([.medium])
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             withAnimation(.easeOut(duration: 0.22)) {
                 isSystemKeyboardVisible = true
@@ -571,7 +710,7 @@ struct ScreenSharingSessionView: View {
         let topClearance = max(safeAreaInsets.top, 16) + 52
 
         let availableBelowDesktop = viewSize.height - bottomPad - (topClearance + fittedH + 14)
-        let adaptiveTrackpadWell = min(max(240, availableBelowDesktop - 86), 390)
+        let adaptiveTrackpadWell = min(max(210, availableBelowDesktop - 86), 320)
         if fillScreen {
             // Fill Screen intentionally crops edge-to-edge; keep full-bleed scale & framing.
             return (mode == .systemKeyboard ? nil : adaptiveTrackpadWell, 0, 1.0)
@@ -828,9 +967,17 @@ struct ScreenSharingSessionView: View {
                     },
                     onPointerMove: { pt in
                         guard let norm = normalizedPoint(pt, in: pictureRect) else { return }
-                        session.sendPointerNormalized(x: norm.x, y: norm.y)
+                        if isSimulatorTouchMode {
+                            session.sendPointerNormalized(x: norm.x, y: norm.y, buttonMask: RFBMouseButtonMask.left)
+                        } else {
+                            session.sendPointerNormalized(x: norm.x, y: norm.y)
+                        }
                     },
-                    onPointerEnded: {},
+                    onPointerEnded: {
+                        if isSimulatorTouchMode {
+                            session.setPointerButton(RFBMouseButtonMask.left, down: false)
+                        }
+                    },
                     onScroll: { dx, dy in
                         session.sendScroll(deltaX: dx * 0.25, deltaY: dy * 0.25)
                     },
@@ -894,6 +1041,21 @@ struct ScreenSharingSessionView: View {
                     },
                     onDragEnd: {
                         session.setPointerButton(RFBMouseButtonMask.left, down: false)
+                    },
+                    onThreeFingerSwipe: { direction in
+                        AppHaptics.selection()
+                        switch direction {
+                        case .up:
+                            session.sendKeyCombo(keySym: RFBKeySymMapper.upArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                        case .down:
+                            session.sendKeyCombo(keySym: RFBKeySymMapper.downArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                        case .left:
+                            session.sendKeyCombo(keySym: RFBKeySymMapper.rightArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                        case .right:
+                            session.sendKeyCombo(keySym: RFBKeySymMapper.leftArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                        default:
+                            break
+                        }
                     }
                 )
             }
@@ -928,6 +1090,15 @@ struct ScreenSharingSessionView: View {
 
                     Spacer(minLength: 8)
 
+                    if let onSwitchMac, switchableMacs.count > 1 {
+                        ControlMacSwitcherPill(
+                            currentName: currentHost.displayName,
+                            options: switchableMacs,
+                            onSelect: onSwitchMac
+                        )
+                        Spacer(minLength: 8)
+                    }
+
                     moreOptionsMenu(isDeckMode: false) {
                         Image(systemName: "ellipsis")
                             .font(.subheadline.weight(.semibold))
@@ -940,11 +1111,30 @@ struct ScreenSharingSessionView: View {
                 }
             }
 
-            if isConnected && (!controlsHidden || session.isViewOnly || viewportZoom > 1.01) {
+            if isConnected && (!controlsHidden || session.isViewOnly || viewportZoom > 1.01 || isSimulatorTouchMode) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         if !controlsHidden && session.screens.count > 1 {
                             displaySwitcherBar
+                        }
+                        if isSimulatorTouchMode {
+                            Button {
+                                AppHaptics.selection()
+                                isSimulatorTouchMode = false
+                                showToast(String(localized: "Simulator Touch off"))
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "hand.draw.fill")
+                                        .font(.caption2.weight(.semibold))
+                                    Text("SIM TOUCH")
+                                        .font(.caption2.weight(.bold).monospaced())
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 32)
+                                .background(ControlDesign.primary.opacity(0.92), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                         if session.isViewOnly {
                             Button {
@@ -1254,17 +1444,17 @@ struct ScreenSharingSessionView: View {
 
             ControlSessionButton(
                 title: "Keyboard",
-                symbol: (activeDeckMode == .keyboard || activeDeckMode == .systemKeyboard)
+                symbol: (activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard)
                     ? "keyboard.chevron.compact.down"
                     : "keyboard",
-                isActive: activeDeckMode == .keyboard || activeDeckMode == .systemKeyboard
+                isActive: activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard
             ) {
                 AppHaptics.selection()
                 showsShortcuts = false
                 adjustsViewport = false
                 deckDragOffset = 0
                 withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
-                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .systemKeyboard) ? nil : .keyboard
+                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard) ? nil : .keyboard
                 }
             }
         }
@@ -1346,6 +1536,24 @@ struct ScreenSharingSessionView: View {
         @ViewBuilder label: () -> LabelContent
     ) -> some View {
         Menu {
+            if let onSwitchMac, switchableMacs.count > 1 {
+                Menu {
+                    ForEach(switchableMacs) { option in
+                        Button {
+                            guard !option.isCurrent else { return }
+                            AppHaptics.selection()
+                            onSwitchMac(option.id)
+                        } label: {
+                            if option.isCurrent {
+                                Label("\(option.name) · \(option.subtitle)", systemImage: "checkmark")
+                            } else {
+                                Label("\(option.name) · \(option.subtitle)", systemImage: option.symbol)
+                            }
+                        }
+                        .disabled(option.isCurrent)
+                    }
+                } label: { Label("Switch Mac", systemImage: "laptopcomputer.and.iphone") }
+            }
             Menu {
                 Button {
                     fillScreen = false
@@ -1435,6 +1643,46 @@ struct ScreenSharingSessionView: View {
                         }
                     }
                     Button {
+                        AppHaptics.selection()
+                        activeDeckMode = nil
+                        showsShortcuts = false
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                            isFullScreenTrackpadOnly.toggle()
+                        }
+                    } label: {
+                        Label(
+                            isFullScreenTrackpadOnly ? "Exit Full-Screen Trackpad" : "Full-Screen Trackpad",
+                            systemImage: "rectangle.and.hand.point.up.left"
+                        )
+                    }
+                    Button {
+                        AppHaptics.selection()
+                        isSimulatorTouchMode.toggle()
+                        if isSimulatorTouchMode && inputMode != .direct {
+                            storedInputMode = InputMode.direct.rawValue
+                        }
+                        showToast(isSimulatorTouchMode
+                                  ? String(localized: "Simulator Touch on · 1-finger drag swipes directly")
+                                  : String(localized: "Simulator Touch off"))
+                    } label: {
+                        Label(
+                            isSimulatorTouchMode ? "Exit Simulator Touch Mode" : "iOS Simulator Touch Mode",
+                            systemImage: "hand.draw"
+                        )
+                    }
+                    Button {
+                        Task { await triggerBiometricMacUnlock() }
+                    } label: {
+                        let biometry = MacUnlockCredentialStore.currentBiometry
+                        Label("Unlock Mac with \(biometry.displayName)", systemImage: biometry.symbolName)
+                    }
+                    .disabled(isBiometricUnlocking)
+                    Button {
+                        pasteFromPhoneToMac()
+                    } label: {
+                        Label("Paste from iPhone (⌘V)", systemImage: "doc.on.clipboard.fill")
+                    }
+                    Button {
                         if let text = UIPasteboard.general.string, !text.isEmpty {
                             session.sendClipboard(text)
                             showToast(String(localized: "Copied to Mac clipboard · tap ⌘V to paste"))
@@ -1443,6 +1691,29 @@ struct ScreenSharingSessionView: View {
                         }
                     } label: {
                         Label("Send Clipboard to Mac", systemImage: "doc.on.clipboard")
+                    }
+                    Divider()
+                    Button {
+                        session.sendKeyCombo(
+                            keySym: 0x71,
+                            modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft]
+                        )
+                        showToast(String(localized: "Locked Mac screen"))
+                    } label: {
+                        Label("Lock Mac", systemImage: "lock")
+                    }
+                    Button {
+                        session.sendKeyCombo(
+                            keySym: 0x71,
+                            modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft]
+                        )
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
+                            session.sendKeyCombo(keySym: RFBKeySymMapper.escape)
+                        }
+                        showToast(String(localized: "Locked & slept Mac display"))
+                    } label: {
+                        Label("Sleep Mac Display", systemImage: "moon.zzz")
                     }
                 } label: {
                     Label("Tools", systemImage: "wrench.and.screwdriver")
@@ -1533,11 +1804,110 @@ struct ScreenSharingSessionView: View {
         .accessibilityLabel("More options")
     }
 
+    private var rfbUnlockHostKey: String {
+        "rfb:\(currentHost.id.uuidString)"
+    }
+
+    @MainActor
+    private func triggerBiometricMacUnlock() async {
+        guard !session.isViewOnly else {
+            showToast(String(localized: "View Only is on — tap VIEW ONLY at the top to enable control"))
+            return
+        }
+        guard !isBiometricUnlocking else { return }
+        let biometry = MacUnlockCredentialStore.currentBiometry
+
+        let hasExplicitSaved = MacUnlockCredentialStore.hasSavedPassword(for: rfbUnlockHostKey)
+        let hasMacAccountPassword = currentHost.authMode == .macAccount && !activeCredentials.password.isEmpty
+
+        if !hasExplicitSaved && !hasMacAccountPassword {
+            biometricUnlockPasswordDraft = ""
+            showsBiometricUnlockSetup = true
+            return
+        }
+
+        isBiometricUnlocking = true
+        defer { isBiometricUnlocking = false }
+
+        do {
+            let password: String
+            if hasExplicitSaved {
+                password = try await MacUnlockCredentialStore.authenticateAndLoadPassword(
+                    for: rfbUnlockHostKey,
+                    macName: currentHost.displayName
+                )
+            } else {
+                try await MacUnlockCredentialStore.authenticateDeviceOwner(reason: "Unlock \(currentHost.displayName)")
+                password = activeCredentials.password
+            }
+            guard !password.isEmpty else { return }
+            AppHaptics.selection()
+            await sendLockScreenPassword(password)
+            showToast("Sent unlock via \(biometry.displayName)")
+        } catch MacUnlockCredentialStore.AuthError.cancelled {
+            // Dismissed by user.
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func saveAndSubmitRFBBiometricPassword() {
+        let password = biometricUnlockPasswordDraft
+        guard !password.isEmpty else { return }
+        biometricUnlockPasswordDraft = ""
+        showsBiometricUnlockSetup = false
+        _ = MacUnlockCredentialStore.savePassword(password, for: rfbUnlockHostKey)
+        Task { @MainActor in
+            AppHaptics.selection()
+            await sendLockScreenPassword(password)
+            let biometry = MacUnlockCredentialStore.currentBiometry
+            showToast("Saved for \(biometry.displayName) & sent unlock")
+        }
+    }
+
+    @MainActor
+    private func pasteFromPhoneToMac() {
+        guard !session.isViewOnly else {
+            showToast(String(localized: "View Only is on — tap VIEW ONLY at the top to enable control"))
+            return
+        }
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            showToast(String(localized: "Clipboard is empty"))
+            return
+        }
+        AppHaptics.selection()
+        session.sendClipboard(text)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(70))
+            session.sendKeyCombo(keySym: 0x76, modifiers: [RFBKeySymMapper.commandLeft])
+            showToast(String(localized: "Pasted from iPhone"))
+        }
+    }
+
+    private func sendLockScreenPassword(_ password: String) async {
+        session.sendText(password)
+        try? await Task.sleep(for: .milliseconds(60))
+        session.sendKeyCombo(keySym: RFBKeySymMapper.returnKey)
+    }
+
     private var shortcutStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                let biometry = MacUnlockCredentialStore.currentBiometry
+                macShortcutChip("Unlock (\(biometry.displayName))", icon: biometry.symbolName) {
+                    Task { await triggerBiometricMacUnlock() }
+                }
                 macShortcutChip("Mission Control", icon: "macwindow.on.rectangle") {
                     session.sendKeyCombo(keySym: RFBKeySymMapper.upArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                }
+                macShortcutChip("Space ←", accessibilityName: "Previous Desktop", icon: "chevron.left.2") {
+                    session.sendKeyCombo(keySym: RFBKeySymMapper.leftArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                }
+                macShortcutChip("Space →", accessibilityName: "Next Desktop", icon: "chevron.right.2") {
+                    session.sendKeyCombo(keySym: RFBKeySymMapper.rightArrow, modifiers: [RFBKeySymMapper.controlLeft])
+                }
+                macShortcutChip("Paste iPhone", accessibilityName: "Paste from iPhone", icon: "doc.on.clipboard.fill") {
+                    pasteFromPhoneToMac()
                 }
                 macShortcutChip("Spotlight", icon: "magnifyingglass") {
                     session.sendKeyCombo(keySym: 0x20, modifiers: [RFBKeySymMapper.commandLeft])
@@ -1563,6 +1933,17 @@ struct ScreenSharingSessionView: View {
                         modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft]
                     )
                     showToast(String(localized: "Sent Lock Screen shortcut"))
+                }
+                macShortcutChip("Sleep Display", icon: "moon.zzz", isCaution: true) {
+                    session.sendKeyCombo(
+                        keySym: 0x71,
+                        modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft]
+                    )
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        session.sendKeyCombo(keySym: RFBKeySymMapper.escape)
+                    }
+                    showToast(String(localized: "Locked & slept Mac display"))
                 }
             }
             .padding(.horizontal, 4)
@@ -1646,11 +2027,7 @@ struct ScreenSharingSessionView: View {
                 session.sendText(text)
             },
             onPasteClipboard: {
-                if let text = UIPasteboard.general.string, !text.isEmpty {
-                    session.sendText(text)
-                } else {
-                    showToast(String(localized: "Clipboard is empty"))
-                }
+                pasteFromPhoneToMac()
             },
             onToggleDictation: {
                 guard !session.isViewOnly else {
@@ -2205,6 +2582,7 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
     var onScroll: (Double, Double) -> Void
     var onDragStart: () -> Void
     var onDragEnd: () -> Void
+    var onThreeFingerSwipe: (UISwipeGestureRecognizer.Direction) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -2258,7 +2636,15 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
 
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
 
-            [tap, doubleTap, twoTap, pan, scroll, longPress, hover].forEach {
+            let swipeDirections: [UISwipeGestureRecognizer.Direction] = [.up, .down, .left, .right]
+            let threeSwipes: [UISwipeGestureRecognizer] = swipeDirections.map { dir in
+                let sw = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
+                sw.numberOfTouchesRequired = 3
+                sw.direction = dir
+                return sw
+            }
+
+            ([tap, doubleTap, twoTap, pan, scroll, longPress, hover] + threeSwipes).forEach {
                 $0.delegate = self
                 view.addGestureRecognizer($0)
             }
@@ -2267,6 +2653,12 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
         @objc private func handleTap() { parent.onLeftClick() }
         @objc private func handleDoubleTap() { parent.onDoubleClick() }
         @objc private func handleRightTap() { parent.onRightClick() }
+
+        @objc private func handleThreeFingerSwipe(_ gr: UISwipeGestureRecognizer) {
+            if gr.state == .ended {
+                parent.onThreeFingerSwipe(gr.direction)
+            }
+        }
 
         @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
             guard let view = gr.view else { return }

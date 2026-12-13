@@ -7,8 +7,7 @@ struct BluetoothInputStatusView: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
+        NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     deviceCard
@@ -20,43 +19,22 @@ struct BluetoothInputStatusView: View {
                     }
                     helpCard
                 }
+                .frame(maxWidth: 600)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
             }
-        }
-        .background(PR.bg)
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("bluetooth input")
-                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
-                        .foregroundColor(PR.fg)
-                    Text("keyboard · mouse")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(PR.dim)
+            .background(PR.bg.ignoresSafeArea())
+            .navigationTitle("Bluetooth Input")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark") {
+                        onDismiss()
+                    }
+                    .fontWeight(.semibold)
                 }
-                Spacer()
-                Button {
-                    onDismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(PR.fg)
-                        .frame(width: 30, height: 30)
-                        .background(PR.bg2, in: Circle())
-                        .overlay(Circle().strokeBorder(PR.border))
-                }
-                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            .padding(.bottom, 10)
-            Divider().overlay(PR.border)
         }
     }
 
@@ -83,16 +61,17 @@ struct BluetoothInputStatusView: View {
     private func deviceRow(icon: String, label: String, name: String, connected: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 14))
+                .font(.subheadline)
                 .foregroundColor(connected ? PR.accent : PR.dim)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(.system(.subheadline, design: .monospaced).weight(.medium))
                     .foregroundColor(PR.fg)
                 Text(connected ? name : "not connected")
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(.caption, design: .monospaced))
                     .foregroundColor(connected ? PR.dim : PR.dim.opacity(0.5))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             statusDot(connected: connected)
@@ -111,21 +90,23 @@ struct BluetoothInputStatusView: View {
 
     private var modifierCard: some View {
         PRCard("active modifiers") {
-            HStack(spacing: 8) {
-                modifierPill("⌘ cmd",  active: controller.activeModifiers.contains(.command))
-                modifierPill("⇧ shift", active: controller.activeModifiers.contains(.shift))
-                modifierPill("⌥ opt",  active: controller.activeModifiers.contains(.option))
-                modifierPill("⌃ ctrl", active: controller.activeModifiers.contains(.control))
-                Spacer()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    modifierPill("⌘ cmd",  active: controller.activeModifiers.contains(.command))
+                    modifierPill("⇧ shift", active: controller.activeModifiers.contains(.shift))
+                    modifierPill("⌥ opt",  active: controller.activeModifiers.contains(.option))
+                    modifierPill("⌃ ctrl", active: controller.activeModifiers.contains(.control))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
     }
 
     private func modifierPill(_ label: String, active: Bool) -> some View {
         Text(label)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .font(.system(.caption2, design: .monospaced).weight(.semibold))
             .foregroundColor(active ? PR.bg : PR.dim)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -157,14 +138,14 @@ struct BluetoothInputStatusView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: icon)
-                    .font(.system(size: 12))
+                    .font(.caption)
                     .foregroundColor(PR.dim)
                 Text(label)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(.system(.subheadline, design: .monospaced).weight(.medium))
                     .foregroundColor(PR.fg)
                 Spacer()
                 Text(String(format: "%.1f×", value.wrappedValue))
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(.caption, design: .monospaced))
                     .foregroundColor(PR.accent)
             }
             Slider(value: value, in: 0.25...3.0, step: 0.25)
@@ -192,10 +173,10 @@ struct BluetoothInputStatusView: View {
     private func helpLine(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text("·")
-                .font(.system(size: 12, design: .monospaced))
+                .font(.system(.caption, design: .monospaced))
                 .foregroundColor(PR.dim)
             Text(text)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(.caption, design: .monospaced))
                 .foregroundColor(PR.dim)
                 .fixedSize(horizontal: false, vertical: true)
         }

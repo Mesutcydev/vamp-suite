@@ -26,6 +26,26 @@ final class DataChannelMessageTests: XCTestCase {
         XCTAssertEqual(decodedCommand.command, command.command)
     }
 
+    func testShortcutCommandRoundTrip() throws {
+        let actions: [ShortcutAction] = [
+            .missionControl, .appExpose, .spaceLeft, .spaceRight, .lockScreen, .sleepMac
+        ]
+        for action in actions {
+            let message = ShortcutCommandMessage(
+                sessionID: UUID(),
+                command: ShortcutCommand(action: action)
+            )
+            let envelope = try DataChannelEnvelope.shortcutCommand(message)
+            XCTAssertEqual(envelope.kind, .shortcutCommand)
+            XCTAssertEqual(envelope.sessionID, message.sessionID)
+
+            let decoded = try DataChannelEnvelope.wireDecode(try envelope.wireEncode())
+            XCTAssertEqual(decoded.kind, .shortcutCommand)
+            let decodedMessage = try decoded.decodeShortcutCommand()
+            XCTAssertEqual(decodedMessage, message)
+        }
+    }
+
     func testPingRoundTrip() throws {
         let ping = PingMessage(id: UUID(), sentAt: Date(timeIntervalSince1970: 1000))
         let envelope = try DataChannelEnvelope.ping(ping)
@@ -271,7 +291,7 @@ final class DataChannelMessageTests: XCTestCase {
 
     func testAllMessageKindsHaveRawValues() {
         let allKinds: [DataChannelMessageKind] = [
-            .controlAuth, .inputCommand, .ping, .pong, .hostStatus, .displayLayout,
+            .controlAuth, .inputCommand, .shortcutCommand, .ping, .pong, .hostStatus, .displayLayout,
             .displayConfigurationChanged, .displaySwitch, .cursorState, .chatMessage,
             .fileTransfer, .error, .qualityAdjust, .setActiveDisplays, .requestKeyframe,
             .unlockPassword, .audioFrame, .clipboardSync, .clipboardRequest,
@@ -287,7 +307,7 @@ final class DataChannelMessageTests: XCTestCase {
 
     func testStateChangingControlKindsRequireAuthentication() {
         let authenticated: Set<DataChannelMessageKind> = [
-            .inputCommand, .chatMessage, .qualityAdjust, .fileTransfer,
+            .inputCommand, .shortcutCommand, .chatMessage, .qualityAdjust, .fileTransfer,
             .displaySwitch, .setActiveDisplays, .requestKeyframe,
             .unlockPassword, .clipboardSync, .clipboardRequest,
             .terminalOpen, .terminalReady, .terminalInput, .terminalOutput,
@@ -296,7 +316,7 @@ final class DataChannelMessageTests: XCTestCase {
             .agentPrompt, .providerSemanticEvent
         ]
         let allKinds: [DataChannelMessageKind] = [
-            .controlAuth, .inputCommand, .ping, .pong, .hostStatus, .displayLayout,
+            .controlAuth, .inputCommand, .shortcutCommand, .ping, .pong, .hostStatus, .displayLayout,
             .displayConfigurationChanged, .displaySwitch, .cursorState, .chatMessage,
             .fileTransfer, .error, .qualityAdjust, .setActiveDisplays, .requestKeyframe,
             .unlockPassword, .audioFrame, .clipboardSync, .clipboardRequest,
@@ -314,7 +334,7 @@ final class DataChannelMessageTests: XCTestCase {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
         for kind in [
-            DataChannelMessageKind.controlAuth, .inputCommand, .ping, .pong, .hostStatus,
+            DataChannelMessageKind.controlAuth, .inputCommand, .shortcutCommand, .ping, .pong, .hostStatus,
             .displayLayout, .displayConfigurationChanged, .displaySwitch, .cursorState,
             .chatMessage, .error, .qualityAdjust, .setActiveDisplays, .requestKeyframe,
             .unlockPassword, .audioFrame, .clipboardSync, .clipboardRequest,

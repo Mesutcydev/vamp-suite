@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Discovery
+import ScreenSharingRFB
 import SharedModels
 
 /// Home of Vamp Control for macOS. Toolbar tabs switch between your Macs, Vamp
@@ -13,6 +14,7 @@ struct MacHostsScreen: View {
     @ObservedObject var environment: ClientAppEnvironment
     @ObservedObject var assistant: MacAssistantSession
     @ObservedObject var screenSharing: MacScreenSharingSessionModel
+    @ObservedObject private var screenSharingLibrary: ScreenSharingLibraryViewModel
     @ObservedObject private var hostsVM: HostsListViewModel
     @ObservedObject private var coordinator: ClientSessionCoordinator
     @StateObject private var trustedVM: ClientTrustedHostsViewModel
@@ -43,6 +45,8 @@ struct MacHostsScreen: View {
     @State private var pendingTailscaleHost: DiscoveredHostRow?
     @State private var showsAssistantPairing = false
     @State private var showsScreenSharingSheet = false
+    @State private var prefilledScreenSharingAddress = ""
+    @State private var editingScreenSharingHost: SavedScreenSharingHost?
     @State private var confirmForgetAssistant = false
 
     @ObservedObject private var nicknames = MacHostNicknameStore.shared
@@ -66,6 +70,7 @@ struct MacHostsScreen: View {
         self.environment = environment
         self.assistant = assistant
         self.screenSharing = screenSharing
+        self._screenSharingLibrary = ObservedObject(wrappedValue: screenSharing.library)
         self.hostsVM = environment.sharedHostsViewModel
         self.coordinator = environment.sessionCoordinator
         _trustedVM = StateObject(wrappedValue: ClientTrustedHostsViewModel(peerStore: environment.trustedPeerStore))
@@ -100,6 +105,7 @@ struct MacHostsScreen: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
+                    screenSharingLibrary.refresh()
                     Task { await hostsVM.refresh() }
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
@@ -109,7 +115,10 @@ struct MacHostsScreen: View {
             }
             ToolbarItem(placement: .primaryAction) { settingsButton }
         }
-        .task { await hostsVM.start() }
+        .task {
+            screenSharingLibrary.start()
+            await hostsVM.start()
+        }
         .task { await trustedVM.refresh() }
         #if SCREENSHOTS
         .onAppear { MacHostThumbnails.shared.seedSamples(for: displayHosts.map(\.id)) }
@@ -152,9 +161,14 @@ struct MacHostsScreen: View {
         .sheet(isPresented: $showsAssistantPairing) {
             MacAssistantPairingSheet(model: assistant)
         }
-        .sheet(isPresented: $showsScreenSharingSheet) {
+        .sheet(isPresented: $showsScreenSharingSheet, onDismiss: {
+            prefilledScreenSharingAddress = ""
+            editingScreenSharingHost = nil
+        }) {
             MacScreenSharingConnectSheet(
                 model: screenSharing,
+                initialAddress: prefilledScreenSharingAddress,
+                editingHost: editingScreenSharingHost,
                 allowsNewSession: allowsNewSession,
                 onSessionBlocked: onSessionBlocked
             )
@@ -215,10 +229,14 @@ struct MacHostsScreen: View {
         }
     }
 
+    private var totalMacCount: Int {
+        displayHosts.count + (Self.usesSampleHosts ? 0 : screenSharingLibrary.savedHosts.count + screenSharingLibrary.unsavedNearbyHosts.count)
+    }
+
     private var homeTabs: some View {
         MacHomeTabs(selection: $tab,
                     showsAssistant: assistantEnabled,
-                    macCount: displayHosts.count,
+                    macCount: totalMacCount,
                     assistantIsSaved: assistant.savedAddress != nil,
                     trustedCount: Self.usesSampleHosts ? 3 : trustedVM.trustedHosts.count)
     }
@@ -259,19 +277,25 @@ struct MacHostsScreen: View {
 
     private var discoveryTone: MacStatusTone {
         if case .localNetworkIssue = hostsVM.state { return .attention }
-        return displayHosts.contains(where: \.isAvailable) ? .live : .idle
+        let hasScreenSharing = !Self.usesSampleHosts && (!screenSharingLibrary.savedHosts.isEmpty || !screenSharingLibrary.unsavedNearbyHosts.isEmpty)
+        return (displayHosts.contains(where: \.isAvailable) || hasScreenSharing) ? .live : .idle
     }
 
     /// One line, one fact: "2 of 2 online" says both counts at once.
     private var discoveryStatusText: String {
         if case .localNetworkIssue = hostsVM.state { return "Network blocked" }
-        let hosts = displayHosts
-        guard !hosts.isEmpty else { return isScanning ? "Scanning" : "No Macs" }
-        let online = hosts.filter(\.isAvailable).count
-        if online == hosts.count {
+        let syncTotal = displayHosts.count
+        let syncOnline = displayHosts.filter(\.isAvailable).count
+        let vncSaved = Self.usesSampleHosts ? [] : screenSharingLibrary.savedHosts
+        let vncNearby = Self.usesSampleHosts ? [] : screenSharingLibrary.unsavedNearbyHosts
+        let vncOnline = vncSaved.filter { screenSharingLibrary.isReachableLocally($0) || $0.isTailscale || $0.isLoopbackTunnel || $0.usesSSHTunnel }.count + vncNearby.count
+        let total = syncTotal + vncSaved.count + vncNearby.count
+        let online = syncOnline + vncOnline
+        guard total > 0 else { return isScanning ? "Scanning" : "No Macs" }
+        if online == total {
             return "\(online) online"
         }
-        return "\(online) of \(hosts.count) online"
+        return "\(online) of \(total) online"
     }
 
     // MARK: - Macs tab
@@ -287,7 +311,7 @@ struct MacHostsScreen: View {
     private var macsContent: some View {
         if case .localNetworkIssue(let message) = hostsVM.state {
             discoveryView(issue: message)
-        } else if !displayHosts.isEmpty {
+        } else if totalMacCount > 0 {
             hostsGrid
         } else {
             discoveryView(issue: nil)
@@ -319,8 +343,8 @@ struct MacHostsScreen: View {
                 pageHeader(meta: networkMeta,
                            title: "Your Macs",
                            lede: MacDistributionPolicy.isAppStoreEdition
-                               ? "Pick a Mac to view it. Vamp Sync needs to be open on that Mac."
-                               : "Pick a Mac to see and control it. Vamp Sync needs to be open on that Mac.")
+                               ? "Pick a Mac to connect via Vamp Sync or built-in macOS Screen Sharing."
+                               : "Pick a Mac to see and control it — via Vamp Sync or built-in macOS Screen Sharing (no Mac app needed).")
 
                 if let message = errorBannerMessage {
                     noticeBanner(message)
@@ -346,6 +370,15 @@ struct MacHostsScreen: View {
                                 else { hostsVM.saveHost(row.id) }
                             }
                         )
+                    }
+
+                    if !Self.usesSampleHosts {
+                        ForEach(screenSharingLibrary.savedHosts) { saved in
+                            macScreenSharingCard(saved: saved)
+                        }
+                        ForEach(screenSharingLibrary.unsavedNearbyHosts) { nearby in
+                            macNearbyScreenSharingCard(nearby: nearby)
+                        }
                     }
                 }
 
@@ -386,7 +419,7 @@ struct MacHostsScreen: View {
                         .tracking(-0.4)
                         .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
-                    Text(issue ?? "Open Vamp Sync on the Mac you want to reach. It shows up here as soon as it is found.")
+                    Text(issue ?? "Turn on built-in macOS Screen Sharing (no app needed) or open Vamp Sync on the Mac you want to reach.")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -435,7 +468,12 @@ struct MacHostsScreen: View {
                 }
             }
             Divider().opacity(0.5)
-            DiscoveryChecklistRow(mark: .add, title: "By address", detail: "Type an IP address or hostname below") {
+            DiscoveryChecklistRow(mark: .add, title: "Built-in Screen Sharing", detail: "Connect with no Mac app — turn on Sharing → Screen Sharing") {
+                Button("Screen Sharing…") { showsScreenSharingSheet = true }
+                    .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+            }
+            Divider().opacity(0.5)
+            DiscoveryChecklistRow(mark: .add, title: "By address", detail: "Type an IP address, .local, Tailscale, or vnc:// address below") {
                 Button("Add Mac…") { manualFieldFocused = true }
                     .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
             }
@@ -554,7 +592,7 @@ struct MacHostsScreen: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("Add a Mac by IP or hostname — 192.168.1.20:9471", text: $manualAddress)
+            TextField("Add a Mac by IP, hostname, or vnc:// — 192.168.1.20:9471", text: $manualAddress)
                 .textFieldStyle(.plain)
                 .font(MacBrand.mono(12.5))
                 .focused($manualFieldFocused)
@@ -670,9 +708,110 @@ struct MacHostsScreen: View {
         renamingHost = row
     }
 
+    private func macScreenSharingCard(saved: SavedScreenSharingHost) -> some View {
+        let reachable = screenSharingLibrary.isReachableLocally(saved) || saved.isTailscale || saved.isLoopbackTunnel || saved.usesSSHTunnel
+        let subtitle = saved.usesSSHTunnel ? "Screen Sharing · SSH tunnel" : (saved.isTailscale ? "Screen Sharing · Tailscale" : "Screen Sharing · \(saved.hostname)")
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "display")
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(width: 36, height: 36)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(saved.displayName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(MacBrand.mono(11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                MacStatusDot(tone: reachable ? .live : .idle)
+            }
+            HStack(spacing: 8) {
+                Button("Connect") {
+                    guard allowsNewSession() else {
+                        onSessionBlocked()
+                        return
+                    }
+                    let pw = screenSharingLibrary.savedPassword(for: saved.id) ?? ""
+                    if !pw.isEmpty || saved.authMode == .none {
+                        screenSharing.connect(host: saved, password: pw)
+                    } else {
+                        editingScreenSharingHost = saved
+                        showsScreenSharingSheet = true
+                    }
+                }
+                .buttonStyle(MacCapsuleButtonStyle(kind: .primary))
+
+                Spacer()
+
+                Button("Edit") {
+                    editingScreenSharingHost = saved
+                    showsScreenSharingSheet = true
+                }
+                .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
+            }
+        }
+        .padding(14)
+        .macCard(radius: 16, interactive: true)
+        .contextMenu {
+            Button("Edit Connection & Credentials") {
+                editingScreenSharingHost = saved
+                showsScreenSharingSheet = true
+            }
+            Button("Forget Mac", role: .destructive) {
+                screenSharingLibrary.forgetHost(saved.id)
+            }
+        }
+    }
+
+    private func macNearbyScreenSharingCard(nearby: DiscoveredRFBHost) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 36, height: 36)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(nearby.displayName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    Text("Screen Sharing · Nearby · no Mac app")
+                        .font(MacBrand.mono(11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                MacStatusDot(tone: .live)
+            }
+            HStack {
+                Button("Sign in & Connect") {
+                    prefilledScreenSharingAddress = nearby.port == 5900 ? nearby.connectHost : "\(nearby.connectHost):\(nearby.port)"
+                    editingScreenSharingHost = nil
+                    showsScreenSharingSheet = true
+                }
+                .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+                Spacer()
+            }
+        }
+        .padding(14)
+        .macCard(radius: 16, interactive: true)
+    }
+
     private func addManualHost() {
         let address = manualAddress.trimmingCharacters(in: .whitespaces)
         guard !address.isEmpty else { return }
+        let lower = address.lowercased()
+        if lower.hasPrefix("vnc://") || lower.hasPrefix("rfb://") || lower.hasPrefix("screensharing://") || lower.hasSuffix(":5900") {
+            manualAddError = nil
+            prefilledScreenSharingAddress = address
+            editingScreenSharingHost = nil
+            manualAddress = ""
+            showsScreenSharingSheet = true
+            return
+        }
         if let row = hostsVM.addManualHost(address: address) {
             manualAddError = nil
             manualAddress = ""

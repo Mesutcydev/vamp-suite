@@ -49,6 +49,7 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
     private var pendingHostnames: [String: (displayName: String, hostname: String, port: UInt16)] = [:]
     private var discovered: [String: DiscoveredRFBHost] = [:]
     private var onChange: (([DiscoveredRFBHost]) -> Void)?
+    private var generation: UInt64 = 0
 
     public init() {}
 
@@ -59,6 +60,9 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
     public func start(onChange: @escaping @Sendable ([DiscoveredRFBHost]) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
+            self.generation &+= 1
+            let activeGeneration = self.generation
+            let hadDiscovered = !self.discovered.isEmpty
             self.teardownOnQueue()
             self.onChange = onChange
 
@@ -75,10 +79,18 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
             )
             guard err == kDNSServiceErr_NoError, let ref else {
                 rfbBonjourLog.error("DNSServiceBrowse(_rfb._tcp) failed: \(err)")
+                if hadDiscovered { self.emitOnQueue() }
                 return
             }
             DNSServiceSetDispatchQueue(ref, self.queue)
             self.browseRef = ref
+
+            // If we left Wi-Fi or Screen Sharing turned off on every Mac, mDNS may emit zero callbacks.
+            // Sweep after a short grace window so stale LAN Macs clear without causing normal refresh flicker.
+            self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.generation == activeGeneration, self.discovered.isEmpty else { return }
+                self.emitOnQueue()
+            }
         }
     }
 

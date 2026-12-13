@@ -259,43 +259,55 @@ struct BeetCodeRemoteView: View {
     }
 
     private var permissionState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 46, weight: .light))
-                .foregroundStyle(.white.opacity(0.92))
-            Text("Your Mac needs a moment.")
-                .font(.title2.weight(.medium))
-                .foregroundStyle(.white)
-            Text(permissionMessage)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.78))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 34)
-            Text("On the Mac, open \(hostProductName) → Settings → Permissions. \(clientName) cannot grant these permissions remotely.")
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.56))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 34)
-            if let refreshError {
-                Text(refreshError)
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.82))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 34)
-            }
-            StreamPrimaryButton(title: isRefreshing ? "Checking…" : "Check again", symbol: "arrow.clockwise", isDisabled: isRefreshing) {
-                Task {
-                    isRefreshing = true
-                    refreshError = await onRefresh()
-                    isRefreshing = false
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Spacer(minLength: 16)
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 46, weight: .light))
+                        .foregroundStyle(.white.opacity(0.92))
+                    Text("Your Mac needs a moment.")
+                        .font(.title2.weight(.medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                    Text(permissionMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.78))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 34)
+                    Text("On the Mac, open \(hostProductName) → Settings → Permissions. \(clientName) cannot grant these permissions remotely.")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.56))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 34)
+                    if let refreshError {
+                        Text(refreshError)
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.82))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 34)
+                    }
+                    StreamPrimaryButton(title: isRefreshing ? "Checking…" : "Check again", symbol: "arrow.clockwise", isDisabled: isRefreshing) {
+                        Task {
+                            isRefreshing = true
+                            refreshError = await onRefresh()
+                            isRefreshing = false
+                        }
+                    }
+                    .frame(maxWidth: 340)
+                    VampGlassActionButton(title: "Back to Macs", systemImage: "chevron.left", action: onClose)
+                        .frame(maxWidth: 340)
+                    Spacer(minLength: 16)
                 }
+                .padding(.vertical, 20)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
-            .frame(maxWidth: 340)
-            VampGlassActionButton(title: "Back to Macs", systemImage: "chevron.left", action: onClose)
-                .frame(maxWidth: 340)
-
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { permissionBackground }
     }
 

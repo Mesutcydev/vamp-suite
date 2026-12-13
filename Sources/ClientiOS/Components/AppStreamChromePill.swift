@@ -230,6 +230,8 @@ struct AppStreamChromeKeyStyle: ButtonStyle {
 /// dead end.
 struct AppStreamChromeRevealButton: View {
     let bottomInset: CGFloat
+    var leadingInset: CGFloat = 0
+    var trailingInset: CGFloat = 0
     let action: () -> Void
 
     var body: some View {
@@ -249,7 +251,8 @@ struct AppStreamChromeRevealButton: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Show remote controls")
         }
-        .padding(.horizontal, 18)
+        .padding(.leading, max(leadingInset, 18))
+        .padding(.trailing, max(trailingInset, 18))
         .padding(.bottom, max(bottomInset, 0) + 14)
     }
 }

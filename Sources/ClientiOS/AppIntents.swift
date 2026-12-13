@@ -79,6 +79,53 @@ struct OpenComputerIntent: AppIntent {
     }
 }
 
+/// "Put my computer to sleep" from Siri, Spotlight, or Shortcuts — connects to a paired
+/// computer running Vamp Sync (or uses the active session) and puts it to sleep.
+struct SleepComputerIntent: AppIntent {
+    static var title: LocalizedStringResource = "Put my computer to sleep"
+    static var description = IntentDescription("Put a paired computer running Vamp Sync to sleep.")
+    static var openAppWhenRun = true
+
+    @Parameter(title: "Computer name (optional)")
+    var computerName: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let trimmed = computerName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = (trimmed?.isEmpty == false) ? trimmed : nil
+        #if VAMP_CONTROL_APP
+        ControlDeepLinkRouter.shared.submit(.sleepComputer(target))
+        #endif
+        if let target {
+            return .result(dialog: "Putting \(target) to sleep.")
+        }
+        return .result(dialog: "Putting your computer to sleep.")
+    }
+}
+
+/// "Lock my computer" from Siri, Spotlight, or Shortcuts — locks the screen of a paired computer.
+struct LockComputerIntent: AppIntent {
+    static var title: LocalizedStringResource = "Lock my computer"
+    static var description = IntentDescription("Lock the screen of a paired computer running Vamp Sync.")
+    static var openAppWhenRun = true
+
+    @Parameter(title: "Computer name (optional)")
+    var computerName: String?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let trimmed = computerName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = (trimmed?.isEmpty == false) ? trimmed : nil
+        #if VAMP_CONTROL_APP
+        ControlDeepLinkRouter.shared.submit(.lockComputer(target))
+        #endif
+        if let target {
+            return .result(dialog: "Locking \(target).")
+        }
+        return .result(dialog: "Locking your computer.")
+    }
+}
+
 /// Exposes the app's intents to Siri / Spotlight / Shortcuts with spoken phrases.
 struct VampAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
@@ -101,6 +148,26 @@ struct VampAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Wake my computer",
             systemImageName: "power"
+        )
+        AppShortcut(
+            intent: SleepComputerIntent(),
+            phrases: [
+                "Put my computer to sleep with \(.applicationName)",
+                "Sleep my computer in \(.applicationName)",
+                "\(.applicationName) put my computer to sleep"
+            ],
+            shortTitle: "Sleep my computer",
+            systemImageName: "moon.zzz"
+        )
+        AppShortcut(
+            intent: LockComputerIntent(),
+            phrases: [
+                "Lock my computer with \(.applicationName)",
+                "Lock my computer in \(.applicationName)",
+                "\(.applicationName) lock my computer"
+            ],
+            shortTitle: "Lock my computer",
+            systemImageName: "lock"
         )
     }
 }

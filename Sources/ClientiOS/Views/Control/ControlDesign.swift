@@ -1141,3 +1141,57 @@ struct ControlFlowLayout: Layout {
         }
     }
 }
+
+/// Entry shown inside an active session's 2-tap Mac switcher menu.
+struct ControlMacSwitchOption: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let symbol: String
+    let isCurrent: Bool
+}
+
+/// Compact 2-tap Mac switcher pill (`💻 MacBook Pro ⌄`) shown in the session header
+/// whenever the user has more than one saved/discovered Mac.
+struct ControlMacSwitcherPill: View {
+    let currentName: String
+    let options: [ControlMacSwitchOption]
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(options) { option in
+                Button {
+                    guard !option.isCurrent else { return }
+                    AppHaptics.selection()
+                    onSelect(option.id)
+                } label: {
+                    if option.isCurrent {
+                        Label("\(option.name) · \(option.subtitle)", systemImage: "checkmark")
+                    } else {
+                        Label("\(option.name) · \(option.subtitle)", systemImage: option.symbol)
+                    }
+                }
+                .disabled(option.isCurrent)
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "laptopcomputer")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ControlDesign.primary)
+                Text(currentName)
+                    .font(.caption.weight(.semibold).monospaced())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 32)
+            .background(Color.black.opacity(0.56), in: Capsule())
+            .controlGlass(radius: 16, interactive: true, emphasis: .control)
+        }
+        .accessibilityLabel("Switch Mac")
+    }
+}

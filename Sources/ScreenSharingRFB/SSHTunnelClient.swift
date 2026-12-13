@@ -683,6 +683,26 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
 
     // MARK: - Network.framework Helpers
 
+    private static func readableSSHError(_ error: NWError) -> String {
+        switch error {
+        case .posix(let code):
+            switch code {
+            case .ECONNREFUSED:
+                return "Connection refused on SSH port. Make sure Remote Login is turned on in macOS System Settings → General → Sharing → Remote Login."
+            case .EHOSTUNREACH, .ENETUNREACH:
+                return "No route to the SSH host. Check Wi-Fi or Tailscale and try again."
+            case .ETIMEDOUT:
+                return "SSH connection timed out. Verify your Mac is awake and reachable."
+            default:
+                return error.localizedDescription
+            }
+        case .dns:
+            return "Could not resolve the SSH hostname. Check the address or try an IP."
+        default:
+            return error.localizedDescription
+        }
+    }
+
     private func connectNW(_ conn: NWConnection, timeoutSeconds: Double) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             final class Gate: @unchecked Sendable {
@@ -701,8 +721,12 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
             conn.stateUpdateHandler = { state in
                 switch state {
                 case .ready: gate.finish(.success(()))
-                case .failed(let e): gate.finish(.failure(SSHTunnelError.connectionFailed(e.localizedDescription)))
+                case .failed(let e): gate.finish(.failure(SSHTunnelError.connectionFailed(Self.readableSSHError(e))))
                 case .cancelled: gate.finish(.failure(SSHTunnelError.closed))
+                case .waiting(let e):
+                    if case .posix(let code) = e, code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
+                        gate.finish(.failure(SSHTunnelError.connectionFailed(Self.readableSSHError(e))))
+                    }
                 default: break
                 }
             }

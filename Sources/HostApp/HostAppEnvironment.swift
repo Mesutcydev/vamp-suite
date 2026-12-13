@@ -47,6 +47,7 @@ final class HostAppEnvironment: ObservableObject {
         static let lowPowerModeEnabled = "com.remotedesktop.host.lowPowerModeEnabled"
         static let terminalModeEnabled = "com.remotedesktop.host.terminalModeEnabled"
         static let keepAwakeEnabled = "com.remotedesktop.host.keepAwakeEnabled"
+        static let clamshellVirtualDisplayEnabled = "com.remotedesktop.host.clamshellVirtualDisplayEnabled"
     }
 
     struct TrustPrompt: Identifiable, Equatable {
@@ -141,6 +142,8 @@ final class HostAppEnvironment: ObservableObject {
     /// Wi-Fi with no Sleep Proxy, which the OS cannot wake from sleep at all (so we keep it awake
     /// instead of relying on Wake-on-LAN). Opt-in; best on a desktop or a Mac left on power.
     @Published var keepAwakeEnabled: Bool
+    @Published var clamshellVirtualDisplayEnabled: Bool
+    let clamshellVirtualDisplay = ClamshellVirtualDisplayService()
 
     private var trustPromptContinuation: CheckedContinuation<Bool, Never>?
     private var cancellables: Set<AnyCancellable> = []
@@ -194,6 +197,8 @@ final class HostAppEnvironment: ObservableObject {
             || UserDefaults.standard.bool(forKey: Keys.terminalModeEnabled))
         // Keep-awake defaults to OFF — opt-in only.
         let storedKeepAwake = UserDefaults.standard.bool(forKey: Keys.keepAwakeEnabled)
+        let storedClamshell = ClamshellVirtualDisplayService.isSupported
+            && UserDefaults.standard.bool(forKey: Keys.clamshellVirtualDisplayEnabled)
         let canonicalHostIdentity: HostIdentity
 
         if let bonjourSignaling = signalingService as? BonjourSignalingService,
@@ -294,6 +299,7 @@ final class HostAppEnvironment: ObservableObject {
         self.manualLowPowerModeEnabled = storedLowPower
         self.terminalModeEnabled = storedTerminalMode
         self.keepAwakeEnabled = storedKeepAwake
+        self.clamshellVirtualDisplayEnabled = storedClamshell
         self.permissionsViewModel = HostPermissionsViewModel(
             permissionService: permissionService,
             eventLogStore: eventLogStore
@@ -663,6 +669,7 @@ final class HostAppEnvironment: ObservableObject {
         // Restore the keep-awake assertion on launch if the user left it enabled, so a Mac that
         // can't be woken remotely (Apple Silicon on Wi-Fi, no Sleep Proxy) stays reachable.
         if keepAwakeEnabled { acquireKeepAwakeAssertion() }
+        if clamshellVirtualDisplayEnabled { clamshellVirtualDisplay.activate() }
         lockStateMonitor.startMonitoring()
         preventAppNap()
         #endif
@@ -1122,6 +1129,20 @@ final class HostAppEnvironment: ObservableObject {
                 severity: .info,
                 category: "Power",
                 message: "Keep Mac awake & reachable \(isEnabled ? "enabled" : "disabled")"
+            ))
+        }
+    }
+
+    func setClamshellVirtualDisplayEnabled(_ isEnabled: Bool) {
+        let resolved = isEnabled && ClamshellVirtualDisplayService.isSupported
+        clamshellVirtualDisplayEnabled = resolved
+        UserDefaults.standard.set(resolved, forKey: Keys.clamshellVirtualDisplayEnabled)
+        clamshellVirtualDisplay.setEnabled(resolved)
+        Task {
+            await eventLogStore.append(EventLogItem(
+                severity: .info,
+                category: "Display",
+                message: "Lid-closed virtual display \(resolved ? "enabled" : "disabled")"
             ))
         }
     }

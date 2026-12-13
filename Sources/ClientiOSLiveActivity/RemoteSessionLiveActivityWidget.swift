@@ -89,6 +89,8 @@ struct RemoteSessionLiveActivityWidget: Widget {
                     Image(systemName: context.state.isReconnecting ? "wifi.slash" : "desktopcomputer")
                     Text(compactQualityText(context.state.qualitySummary))
                         .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 .foregroundStyle(accentColor(for: context))
             } compactTrailing: {
@@ -96,7 +98,7 @@ struct RemoteSessionLiveActivityWidget: Widget {
             } minimal: {
                 Image(systemName: context.state.isReconnecting ? "wifi.slash" : "display")
             }
-            .widgetURL(URL(string: "iosremote://session"))
+            .widgetURL(URL(string: "vampcontrol://session"))
             .keylineTint(accentColor(for: context))
         }
     }
