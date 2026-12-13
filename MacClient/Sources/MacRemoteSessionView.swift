@@ -1150,7 +1150,7 @@ struct MacRemoteSessionView: View {
                         )
                         .foregroundStyle(.white)
                         .frame(maxWidth: 300)
-                        .onSubmit(submitUnlock)
+                        .onSubmit { Task { await submitUnlock() } }
                     if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
                         Toggle(isOn: $rememberUnlockPassword) {
                             Label("Save for \(biometry.displayName) Unlock", systemImage: biometry.symbolName)
@@ -1160,8 +1160,10 @@ struct MacRemoteSessionView: View {
                         .toggleStyle(.checkbox)
                         .frame(maxWidth: 300, alignment: .leading)
                     }
-                    Button(action: submitUnlock) {
-                        Text(isUnlockSubmitting ? "Unlocking…" : "Unlock")
+                    Button {
+                        Task { await submitUnlock() }
+                    } label: {
+                        Text(isUnlockSubmitting ? "Unlocking…" : (rememberUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner ? "Unlock & Save \(biometry.displayName)" : "Unlock"))
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 24)
@@ -1265,23 +1267,47 @@ struct MacRemoteSessionView: View {
         }
     }
 
-    private func submitUnlock() {
+    @MainActor
+    private func submitUnlock() async {
         guard MacDistributionPolicy.allowsRemoteChanges,
               coordinator.canOfferRemoteUnlock,
               !unlockPasswordText.isEmpty,
               !isUnlockSubmitting else { return }
-        isUnlockSubmitting = true
         unlockDidNotTake = false
         unlockAuthError = nil
         let password = unlockPasswordText
+        let shouldSave = rememberUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner
+        let hostKey = unlockHostKey
+        let biometry = MacUnlockCredentialStore.currentBiometry
+        let macName = coordinator.connectedHostName ?? "your Mac"
+
+        var savedNow = false
+        if shouldSave, let hostKey {
+            do {
+                try await MacUnlockCredentialStore.authenticateDeviceOwner(
+                    reason: "Save password for \(biometry.displayName) Unlock on \(macName)"
+                )
+                savedNow = MacUnlockCredentialStore.savePassword(password, for: hostKey)
+                hasSavedUnlockPassword = savedNow
+            } catch MacUnlockCredentialStore.AuthError.cancelled {
+                return
+            } catch {
+                unlockAuthError = error.localizedDescription
+                return
+            }
+        }
+
+        isUnlockSubmitting = true
         unlockPasswordText = ""
-        pendingUnlockPasswordToSave = rememberUnlockPassword ? password : nil
         coordinator.sendUnlockPassword(password)
-        // Re-enable after a short window so the user can retry if it didn't take.
+        // Re-enable after a short window; purge wrong password if Mac stayed locked.
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             isUnlockSubmitting = false
             if coordinator.hostLockState == .lockedOrLoginWindow {
-                pendingUnlockPasswordToSave = nil
+                if savedNow, let hostKey {
+                    MacUnlockCredentialStore.deletePassword(for: hostKey)
+                    hasSavedUnlockPassword = false
+                }
                 unlockDidNotTake = true
                 focusUnlockPasswordField()
             }

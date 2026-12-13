@@ -1196,7 +1196,7 @@ private struct AppStreamLockedStateView: View {
                         .foregroundStyle(PR.fg)
                         .streamGlass(radius: 20)
                         .frame(maxWidth: 340)
-                        .onSubmit(submitUnlock)
+                        .onSubmit { Task { await submitUnlock() } }
                         .accessibilityLabel("Mac login password")
 
                     if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
@@ -1205,11 +1205,26 @@ private struct AppStreamLockedStateView: View {
                                 .font(.footnote)
                                 .foregroundStyle(StreamDesign.secondary)
                         }
+                        .tint(StreamDesign.accent)
                         .frame(maxWidth: 340)
                     }
 
-                    StreamPrimaryButton(title: isSubmitting ? "Unlocking…" : "Unlock Mac", symbol: "lock.open", isDisabled: password.isEmpty || isSubmitting, action: submitUnlock)
-                        .frame(maxWidth: 340)
+                    if let authError {
+                        Text(authError)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 340)
+                    }
+
+                    StreamPrimaryButton(
+                        title: isSubmitting ? "Unlocking…" : (rememberForBiometric && MacUnlockCredentialStore.canAuthenticateDeviceOwner ? "Unlock & Save \(biometry.displayName)" : "Unlock Mac"),
+                        symbol: rememberForBiometric && MacUnlockCredentialStore.canAuthenticateDeviceOwner ? biometry.symbolName : "lock.open",
+                        isDisabled: password.isEmpty || isSubmitting
+                    ) {
+                        Task { await submitUnlock() }
+                    }
+                    .frame(maxWidth: 340)
 
                     Text("Turn on Remote Unlock in \(VampProductIdentity.syncName) on your Mac.")
                         .font(.caption)
@@ -1284,20 +1299,43 @@ private struct AppStreamLockedStateView: View {
         }
     }
 
-    private func submitUnlock() {
+    @MainActor
+    private func submitUnlock() async {
         guard sessionCoordinator.canOfferRemoteUnlock, !password.isEmpty, !isSubmitting else { return }
-        isSubmitting = true
+        authError = nil
         let submittedPassword = password
+        let shouldSave = rememberForBiometric && MacUnlockCredentialStore.canAuthenticateDeviceOwner
+        let hostKey = unlockHostKey
+        let biometry = MacUnlockCredentialStore.currentBiometry
+        let macName = sessionCoordinator.connectedHostName ?? "your Mac"
+
+        var savedNow = false
+        if shouldSave, let hostKey {
+            do {
+                try await MacUnlockCredentialStore.authenticateDeviceOwner(
+                    reason: "Save password for \(biometry.displayName) Unlock on \(macName)"
+                )
+                savedNow = MacUnlockCredentialStore.savePassword(submittedPassword, for: hostKey)
+                hasSavedPassword = savedNow
+            } catch MacUnlockCredentialStore.AuthError.cancelled {
+                return
+            } catch {
+                authError = error.localizedDescription
+                return
+            }
+        }
+
+        isSubmitting = true
         password = ""
-        pendingPasswordToSave = rememberForBiometric ? submittedPassword : nil
         sessionCoordinator.sendUnlockPassword(submittedPassword)
 
         // A failed password intentionally produces no detailed authentication response. Re-enable
-        // the form after a short delay so another attempt is possible while the Mac remains locked.
+        // the form after a short delay and purge a wrong saved password if the Mac stayed locked.
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             isSubmitting = false
-            if sessionCoordinator.hostLockState == .lockedOrLoginWindow {
-                pendingPasswordToSave = nil
+            if sessionCoordinator.hostLockState == .lockedOrLoginWindow && savedNow, let hostKey {
+                MacUnlockCredentialStore.deletePassword(for: hostKey)
+                hasSavedPassword = false
             }
         }
     }

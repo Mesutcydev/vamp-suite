@@ -585,7 +585,7 @@ struct ScreenSharingSessionView: View {
                     VStack(spacing: ControlDesign.section) {
                         Image(systemName: biometry.symbolName)
                             .font(.system(size: 40, weight: .ultraLight))
-                            .foregroundStyle(ControlDesign.accent)
+                            .foregroundStyle(ControlDesign.primary)
                             .padding(.top, ControlDesign.gap)
 
                         VStack(spacing: ControlDesign.gap) {
@@ -652,7 +652,7 @@ struct ScreenSharingSessionView: View {
                     }
                 }
             }
-            .tint(ControlDesign.accent)
+            .tint(ControlDesign.primary)
             .presentationDetents([.medium])
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -1854,14 +1854,25 @@ struct ScreenSharingSessionView: View {
     private func saveAndSubmitRFBBiometricPassword() {
         let password = biometricUnlockPasswordDraft
         guard !password.isEmpty else { return }
-        biometricUnlockPasswordDraft = ""
-        showsBiometricUnlockSetup = false
-        _ = MacUnlockCredentialStore.savePassword(password, for: rfbUnlockHostKey)
+        let biometry = MacUnlockCredentialStore.currentBiometry
         Task { @MainActor in
-            AppHaptics.selection()
-            await sendLockScreenPassword(password)
-            let biometry = MacUnlockCredentialStore.currentBiometry
-            showToast("Saved for \(biometry.displayName) & sent unlock")
+            do {
+                if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                    try await MacUnlockCredentialStore.authenticateDeviceOwner(
+                        reason: "Save password for \(biometry.displayName) Unlock on \(currentHost.displayName)"
+                    )
+                }
+                biometricUnlockPasswordDraft = ""
+                showsBiometricUnlockSetup = false
+                _ = MacUnlockCredentialStore.savePassword(password, for: rfbUnlockHostKey)
+                AppHaptics.selection()
+                await sendLockScreenPassword(password)
+                showToast("Saved for \(biometry.displayName) & sent unlock")
+            } catch MacUnlockCredentialStore.AuthError.cancelled {
+                // Keep sheet open.
+            } catch {
+                showToast(error.localizedDescription)
+            }
         }
     }
 
