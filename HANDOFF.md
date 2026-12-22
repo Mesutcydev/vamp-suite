@@ -125,7 +125,7 @@ Delete this file once its open items are closed or moved to the tracker.
 ## Commands
 
 ```bash
-cd "/Users/m/Desktop/New project 2"
+cd "<REPO_DIR>"
 swift test
 D=/private/tmp/claude-501/-Users-m--claude-spares-spare-wuYOlF/92eadc48-b481-4fb7-8bf6-8a988bb57cb2/scratchpad/dd
 xcodebuild -project RemoteDesktopToolApps.xcodeproj -scheme VampMiniHost -configuration Release -derivedDataPath "$D" CODE_SIGNING_ALLOWED=NO build

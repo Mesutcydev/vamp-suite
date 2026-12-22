@@ -379,7 +379,7 @@ final class DataChannelMessageTests: XCTestCase {
             rows: 40,
             startupCommand: "tmux new-session -A -s agent",
             workspaceID: workspaceID,
-            workingDirectory: "/Users/air/Projects/Vamp",
+            workingDirectory: "/Users/test/Projects/Vamp",
             launchExecutable: "tmux",
             launchArguments: ["new-session", "-A", "-s", "claude", "--", "claude"]
         )
@@ -398,7 +398,7 @@ final class DataChannelMessageTests: XCTestCase {
         let workspace = RemoteWorkspace(
             hostID: hostID,
             name: "Vamp",
-            path: "/Users/air/Projects/Vamp",
+            path: "/Users/test/Projects/Vamp",
             kind: .gitRepository,
             gitInfo: GitWorkspaceInfo(branch: "main", isDirty: true, projectHints: ["Swift", "Xcode"]),
             isFavorite: true
@@ -413,10 +413,10 @@ final class DataChannelMessageTests: XCTestCase {
         let directory = WorkspaceDirectoryResponseMessage(
             sessionID: sessionID,
             requestID: UUID(),
-            path: "/Users/air/Projects",
+            path: "/Users/test/Projects",
             entries: [WorkspaceDirectoryEntry(
                 name: "Vamp",
-                path: "/Users/air/Projects/Vamp",
+                path: "/Users/test/Projects/Vamp",
                 isGitRepository: true,
                 projectHints: ["Swift"]
             )]

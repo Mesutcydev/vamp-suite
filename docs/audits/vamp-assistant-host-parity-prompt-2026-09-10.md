@@ -6,7 +6,7 @@ Copy everything below the line into the agent working on the Vamp Assistant host
 
 ## Task
 
-Bring the Vamp Assistant **macOS host** (repo: `/Users/m/Downloads/beetcode/BeetCode`, the
+Bring the Vamp Assistant **macOS host** (repo: `<VAMP_ASSISTANT_REPO>`, the
 `BeetCode` Xcode project — this is the product published as *Vamp Assistant*) to parity with the
 Vamp Stream / Vamp Sync window-sizing fixes. The Stream client is in a different repo
 (`vamp-suite`); you are only changing the host. The installed host today is **0.10.35 build 93**.
