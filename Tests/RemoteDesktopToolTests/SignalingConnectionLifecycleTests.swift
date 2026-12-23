@@ -24,6 +24,24 @@ final class SignalingConnectionLifecycleTests: XCTestCase {
         try await waitUntil("host releases the closed connection") { !host.isConnected }
     }
 
+    /// Nothing listens while Sync restarts. That must fail at once: the reconnect loop tries
+    /// every saved address, and used to spend ten seconds on each refusal.
+    func testRefusedConnectionFailsWithoutWaitingForTheTimeout() async throws {
+        let closed = BonjourSignalingService()
+        let port = try closed.startListening(port: 0)
+        closed.stopListening()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let client = BonjourSignalingService()
+        let started = Date()
+        do {
+            try await client.connect(host: "127.0.0.1", port: port)
+            XCTFail("Connected to a closed port")
+        } catch {
+            XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+        }
+    }
+
     private func waitUntil(
         _ what: String, timeout: TimeInterval = 5, _ condition: () -> Bool
     ) async throws {

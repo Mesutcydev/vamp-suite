@@ -260,6 +260,9 @@ final class AppStreamViewModel: ObservableObject {
 
     func forgetSelection() { resumeSelection = nil; selectionFingerprint = nil }
 
+    /// An app window was open when the connection dropped; the next app list reopens it.
+    var hasPendingResume: Bool { resumeSelection != nil }
+
     /// Re-selects the currently streamed app/window so the host rebuilds its capture
     /// pipeline. Used by escalating video recovery when a keyframe request alone does
     /// not restart frame flow (e.g. after a host restart killed the encoder).

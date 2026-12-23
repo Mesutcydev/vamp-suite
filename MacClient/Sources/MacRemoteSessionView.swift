@@ -348,7 +348,10 @@ struct MacRemoteSessionView: View {
             stopSession()
         }
         .onChange(of: coordinator.isReconnectInProgress) { reconnecting in
-            guard reconnecting else { return }
+            guard reconnecting else {
+                resumeAppWindowIfNeeded()
+                return
+            }
             // A fresh host attachment starts with its negotiated source. Do not
             // keep a stale window coordinate map or secondary decoders over a newly captured desktop.
             appStream.stop()
@@ -1062,6 +1065,16 @@ struct MacRemoteSessionView: View {
         }
     }
 
+    /// After a dropped connection the host starts on its desktop. Go back to the app window
+    /// that was open instead of showing the whole desktop.
+    private func resumeAppWindowIfNeeded() {
+        guard coordinator.activeSessionID != nil, appStream.hasPendingResume,
+              case .idle = appStream.status,
+              MacDistributionPolicy.allowsAppWindowStreaming(to: coordinator.lastEndpoint) else { return }
+        appStream.start()
+        appStream.requestApplicationList()
+    }
+
     private func startSession() {
         if sessionActivity == nil {
             sessionActivity = ProcessInfo.processInfo.beginActivity(
@@ -1608,6 +1621,7 @@ struct MacRemoteSessionView: View {
         case .completed:
             if pendingDesktopID == result.selectedDisplayID {
                 appStream.stop()
+                appStream.forgetSelection()
                 browsingApps = false
                 pendingDesktopID = nil
                 desktopDisplays = []

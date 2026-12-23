@@ -417,6 +417,14 @@ public final class BonjourSignalingService: @unchecked Sendable {
                         self.logger.error("Signaling connect failed: \(error.localizedDescription)")
                         continuation.resume(throwing: error)
                     case .waiting(let error):
+                        // Refused: the Mac answered and nothing listens there. Waiting cannot
+                        // help, and a reconnect would spend the whole timeout on every address.
+                        if case .posix(.ECONNREFUSED) = error {
+                            guard resumeGate.tryOpen() else { return }
+                            conn.cancel()
+                            continuation.resume(throwing: error)
+                            return
+                        }
                         // On LAN with peer-to-peer, .waiting is a normal transient
                         // state before .ready.  Log it and let the outer timeout handle
                         // truly unreachable hosts.

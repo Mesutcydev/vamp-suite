@@ -655,9 +655,9 @@ private struct VampSplashLauncher: NSViewRepresentable {
 
     private func resolveWindow(probe: NSView?, coordinator: Coordinator, attempt: Int) {
         DispatchQueue.main.async { [weak probe] in
-            guard !coordinator.presented else { return }
+            guard !Coordinator.presented else { return }
             if let parent = probe?.window {
-                coordinator.presented = true
+                Coordinator.presented = true
                 coordinator.present(config: config, minimumDuration: minimumDuration, over: parent)
             } else if attempt < 20 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -671,7 +671,9 @@ private struct VampSplashLauncher: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var presented = false
+        /// Once per launch. SwiftUI rebuilds this view when a session starts or ends, and a
+        /// per-view flag covered the first seconds of every session with the splash.
+        static var presented = false
         private var splash: NSWindow?
 
         func present(config: VampSplashConfig, minimumDuration: Double, over parent: NSWindow) {

@@ -19,6 +19,9 @@ their original product names. The format follows
 - Control macOS: Screen Sharing sends Command shortcuts to the remote Mac, no longer leaves keys
   held down, and supports right-button drags. Saving a received file over an existing one keeps
   the old file if the save fails. A retry no longer drops a session that already recovered.
+- Reconnecting: a refused connection fails at once instead of using up the timeout for every
+  saved address, and Control macOS returns to the app window that was open.
+- Control macOS shows its launch picture once per launch, no longer over every new session.
 - Saved Mac passwords are also guarded by the Keychain (`.userPresence`) in every edition whose
   signature allows it. The website Mac app keeps the previous storage. Existing items move over
   the next time they are used.
