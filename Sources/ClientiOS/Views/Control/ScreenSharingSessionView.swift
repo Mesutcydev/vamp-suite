@@ -632,7 +632,7 @@ struct ScreenSharingSessionView: View {
                                 Text("Forget Saved Password")
                                     .font(.footnote.weight(.semibold))
                             }
-                            .frame(minHeight: 36)
+                            .frame(minHeight: ControlDesign.minTouchTarget)
                         }
 
                         Text("Passwords stay strictly in Apple Keychain on this device and never sync over iCloud.")
@@ -661,12 +661,12 @@ struct ScreenSharingSessionView: View {
             .presentationDetents([.medium])
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                 isSystemKeyboardVisible = true
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                 isSystemKeyboardVisible = false
             }
         }
@@ -940,7 +940,7 @@ struct ScreenSharingSessionView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.black)
                                 .padding(.horizontal, 18)
-                                .frame(minHeight: 42)
+                                .frame(minHeight: ControlDesign.minTouchTarget)
                                 .background(Color.white, in: Capsule())
                         }
                         .buttonStyle(.plain)
@@ -1089,20 +1089,15 @@ struct ScreenSharingSessionView: View {
                         .background(ControlDesign.endFill, in: Capsule())
                         .background(Color.black.opacity(0.55), in: Capsule())
                         .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                        .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())
                     .accessibilityLabel("End Screen Sharing session")
 
                     Spacer(minLength: 8)
 
-                    if let onSwitchMac, switchableMacs.count > 1 {
-                        ControlMacSwitcherPill(
-                            currentName: currentHost.displayName,
-                            options: switchableMacs,
-                            onSelect: onSwitchMac
-                        )
-                        Spacer(minLength: 8)
-                    }
+                    // Mac switching lives in More › Switch Mac so nothing floats over
+                    // the top of the Mac screen.
 
                     moreOptionsMenu(isDeckMode: false) {
                         Image(systemName: "ellipsis")
@@ -1111,6 +1106,7 @@ struct ScreenSharingSessionView: View {
                             .frame(width: 34, height: 34)
                             .background(Color.black.opacity(0.52), in: Circle())
                             .controlGlass(radius: 17, interactive: true, emphasis: .control)
+                            .controlHitTarget()
                     }
                     .accessibilityLabel("More options")
                 }
@@ -1138,6 +1134,7 @@ struct ScreenSharingSessionView: View {
                                 .padding(.horizontal, 10)
                                 .frame(minHeight: 32)
                                 .background(ControlDesign.primary.opacity(0.92), in: Capsule())
+                                .controlHitTarget()
                             }
                             .buttonStyle(.plain)
                         }
@@ -1158,6 +1155,7 @@ struct ScreenSharingSessionView: View {
                                 .frame(minHeight: 34)
                                 .background(Color.black.opacity(0.72), in: Capsule())
                                 .overlay { Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7) }
+                                .controlHitTarget()
                             }
                             .buttonStyle(ControlPressStyle())
                             .accessibilityLabel("View Only active")
@@ -1182,6 +1180,7 @@ struct ScreenSharingSessionView: View {
                                 .frame(minHeight: 34)
                                 .background(Color.black.opacity(0.72), in: Capsule())
                                 .overlay { Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7) }
+                                .controlHitTarget()
                             }
                             .buttonStyle(ControlPressStyle())
                             .accessibilityLabel(Text("Reset zoom from \(String(format: "%.1f", viewportZoom))x"))
@@ -1213,6 +1212,7 @@ struct ScreenSharingSessionView: View {
                             .foregroundStyle(.white.opacity(0.85))
                             .frame(width: 34, height: 34)
                             .background(Color.white.opacity(0.14), in: Circle())
+                            .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())
                     .accessibilityLabel("Cancel dictation")
@@ -1227,6 +1227,7 @@ struct ScreenSharingSessionView: View {
                             .padding(.horizontal, 12)
                             .frame(minHeight: 34)
                             .background(ControlDesign.primary, in: Capsule())
+                            .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())
                 }
@@ -1291,7 +1292,10 @@ struct ScreenSharingSessionView: View {
     }
 
     private var statsPill: some View {
-        let res = "\(session.stats.width)×\(session.stats.height)"
+        let visibleSize = session.visibleDesktopRect.size
+        let w = visibleSize.width > 0 ? Int(visibleSize.width) : session.stats.width
+        let h = visibleSize.height > 0 ? Int(visibleSize.height) : session.stats.height
+        let res = "\(w)×\(h)"
         let fps = String(format: "%.0f fps", session.stats.fps)
         let rate = session.stats.kbps >= 1000
             ? String(format: "%.1f Mbps", session.stats.kbps / 1000)
@@ -1465,31 +1469,8 @@ struct ScreenSharingSessionView: View {
         }
 
         if session.screens.count > 1 {
-            Menu {
-                Button {
-                    session.selectScreen(nil)
-                    viewportZoom = 1.0
-                    viewportOffset = .zero
-                } label: {
-                    if session.selectedScreenID == nil {
-                        Label("All displays", systemImage: "checkmark")
-                    } else {
-                        Text("All displays")
-                    }
-                }
-                ForEach(Array(session.screens.enumerated()), id: \.element.id) { index, screen in
-                    Button {
-                        session.selectScreen(screen.id)
-                        viewportZoom = 1.0
-                        viewportOffset = .zero
-                    } label: {
-                        if session.selectedScreenID == screen.id {
-                            Label("Display \(index + 1)", systemImage: "checkmark")
-                        } else {
-                            Text("Display \(index + 1)")
-                        }
-                    }
-                }
+            ControlUIKitMenu(accessibilityLabel: String(localized: "Displays")) {
+                screenMenuItems
             } label: {
                 ControlSessionLabel(title: "Displays", symbol: "display.2")
             }
@@ -1536,131 +1517,143 @@ struct ScreenSharingSessionView: View {
     }
 
     /// Grouped compact More menu matching Vamp Sync's `mirrorMoreMenu` hierarchy so it never overflows or clips.
-    private func moreOptionsMenu<LabelContent: View>(
-        isDeckMode: Bool,
-        @ViewBuilder label: () -> LabelContent
-    ) -> some View {
-        Menu {
-            if let onSwitchMac, switchableMacs.count > 1 {
-                Menu {
-                    ForEach(switchableMacs) { option in
-                        Button {
-                            guard !option.isCurrent else { return }
-                            AppHaptics.selection()
-                            onSwitchMac(option.id)
-                        } label: {
-                            if option.isCurrent {
-                                Label("\(option.name) · \(option.subtitle)", systemImage: "checkmark")
-                            } else {
-                                Label("\(option.name) · \(option.subtitle)", systemImage: option.symbol)
-                            }
-                        }
-                        .disabled(option.isCurrent)
-                    }
-                } label: { Label("Switch Mac", systemImage: "laptopcomputer.and.iphone") }
+    @ControlMenuBuilder
+    private var screenMenuItems: [ControlMenuItem] {
+        ControlMenuItem.action(
+            String(localized: "All displays"),
+            systemImage: session.selectedScreenID == nil ? "checkmark" : nil
+        ) {
+            session.selectScreen(nil)
+            viewportZoom = 1.0
+            viewportOffset = .zero
+        }
+        for (index, screen) in session.screens.enumerated() {
+            ControlMenuItem.action(
+                screen.displayTitle(index: index),
+                systemImage: session.selectedScreenID == screen.id ? "checkmark" : nil
+            ) {
+                session.selectScreen(screen.id)
+                viewportZoom = 1.0
+                viewportOffset = .zero
             }
-            Menu {
-                Button {
-                    fillScreen = false
-                } label: {
-                    Label("Fit Display", systemImage: !fillScreen ? "checkmark" : "rectangle.arrowtriangle.2.inward")
-                }
-                Button {
-                    fillScreen = true
-                } label: {
-                    Label("Fill Screen", systemImage: fillScreen ? "checkmark" : "rectangle.arrowtriangle.2.outward")
-                }
-                Button {
-                    AppHaptics.selection()
-                    showsShortcuts = false
-                    adjustsViewport.toggle()
-                    if adjustsViewport {
-                        showToast(String(localized: "Zoom & Pan · remote clicks paused until Done"))
-                    }
-                } label: {
-                    Label(adjustsViewport ? "Exit Zoom & Pan" : "Zoom & Pan", systemImage: "arrow.up.left.and.arrow.down.right")
-                }
-                if viewportZoom > 1.01 {
-                    Button("Reset Zoom", systemImage: "1.magnifyingglass") {
+        }
+    }
+
+    /// Built by UIKit each time the menu opens and never rebuilt while it is open, so
+    /// frame/stats updates can no longer reset the menu or collapse the Tools submenu.
+    @ControlMenuBuilder
+    private func moreOptionsMenuItems(isDeckMode: Bool) -> [ControlMenuItem] {
+        if let onSwitchMac, switchableMacs.count > 1 {
+            ControlMenuItem.submenu(String(localized: "Switch Mac"), systemImage: "laptopcomputer.and.iphone") {
+                for option in switchableMacs {
+                    ControlMenuItem.action(
+                        "\(option.name) · \(option.subtitle)",
+                        systemImage: option.isCurrent ? "checkmark" : option.symbol,
+                        isDisabled: option.isCurrent
+                    ) {
+                        guard !option.isCurrent else { return }
                         AppHaptics.selection()
-                        withAnimation(reduceMotion ? nil : .snappy) {
-                            viewportZoom = 1.0
-                            viewportOffset = .zero
-                        }
+                        onSwitchMac(option.id)
                     }
                 }
-                Button {
-                    session.requestFullRefresh()
-                    showToast(String(localized: "Refreshing screen"))
-                } label: {
-                    Label("Refresh Screen", systemImage: "arrow.clockwise")
-                }
-            } label: {
-                Label("Picture", systemImage: "photo.on.rectangle")
             }
-
-            Menu {
-                Picker("Quality", selection: $session.qualityMode) {
-                    Text("Fastest (Uncapped)").tag(RFBQualityMode.sharp)
-                    Text("Balanced").tag(RFBQualityMode.balanced)
-                    Text("Data Saver (~15 fps)").tag(RFBQualityMode.lowBandwidth)
-                }
-            } label: {
-                Label("Quality", systemImage: "speedometer")
+        }
+        ControlMenuItem.submenu(String(localized: "Picture"), systemImage: "photo.on.rectangle") {
+            ControlMenuItem.action(String(localized: "Fit Display"), systemImage: !fillScreen ? "checkmark" : "rectangle.arrowtriangle.2.inward") {
+                fillScreen = false
             }
-
-            if RemotePictureInPictureController.isSupported {
-                let lockBlockingPiP = appLockEnabled || appLock.isEnabled || appLock.isLocked
-                Button {
-                    if lockBlockingPiP {
-                        showToast(String(localized: "Picture in Picture is paused while App Lock is enabled"))
-                        return
-                    }
+            ControlMenuItem.action(String(localized: "Fill Screen"), systemImage: fillScreen ? "checkmark" : "rectangle.arrowtriangle.2.outward") {
+                fillScreen = true
+            }
+            ControlMenuItem.action(
+                adjustsViewport ? String(localized: "Exit Zoom & Pan") : String(localized: "Zoom & Pan"),
+                systemImage: "arrow.up.left.and.arrow.down.right"
+            ) {
+                AppHaptics.selection()
+                showsShortcuts = false
+                adjustsViewport.toggle()
+                if adjustsViewport {
+                    showToast(String(localized: "Zoom & Pan · remote clicks paused until Done"))
+                }
+            }
+            if viewportZoom > 1.01 {
+                ControlMenuItem.action(String(localized: "Reset Zoom"), systemImage: "1.magnifyingglass") {
                     AppHaptics.selection()
-                    pictureInPicture.toggle()
-                } label: {
-                    Label(
-                        pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
-                        systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
-                    )
+                    withAnimation(reduceMotion ? nil : .snappy) {
+                        viewportZoom = 1.0
+                        viewportOffset = .zero
+                    }
                 }
-                .disabled(!lockBlockingPiP && !pictureInPicture.isPossible && !pictureInPicture.isActive)
             }
+            ControlMenuItem.action(String(localized: "Refresh Screen"), systemImage: "arrow.clockwise") {
+                session.requestFullRefresh()
+                showToast(String(localized: "Refreshing screen"))
+            }
+        }
 
-            if !session.isViewOnly {
-                Menu {
-                    Button {
+        ControlMenuItem.submenu(String(localized: "Quality"), systemImage: "speedometer") {
+            ControlMenuItem.action(String(localized: "Fastest (Uncapped)"), isChecked: session.qualityMode == .sharp) {
+                session.qualityMode = .sharp
+            }
+            ControlMenuItem.action(String(localized: "Balanced"), isChecked: session.qualityMode == .balanced) {
+                session.qualityMode = .balanced
+            }
+            ControlMenuItem.action(String(localized: "Data Saver (~15 fps)"), isChecked: session.qualityMode == .lowBandwidth) {
+                session.qualityMode = .lowBandwidth
+            }
+        }
+
+        if RemotePictureInPictureController.isSupported {
+            let lockBlockingPiP = appLockEnabled || appLock.isEnabled || appLock.isLocked
+            ControlMenuItem.action(
+                pictureInPicture.isActive ? String(localized: "Exit Picture in Picture") : String(localized: "Picture in Picture"),
+                systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter",
+                isDisabled: !lockBlockingPiP && !pictureInPicture.isPossible && !pictureInPicture.isActive
+            ) {
+                if lockBlockingPiP {
+                    showToast(String(localized: "Picture in Picture is paused while App Lock is enabled"))
+                    return
+                }
+                AppHaptics.selection()
+                pictureInPicture.toggle()
+            }
+        }
+
+        if !session.isViewOnly {
+            ControlMenuItem.submenu(String(localized: "Tools"), systemImage: "wrench.and.screwdriver") {
+                ControlMenuItem.section {
+                    ControlMenuItem.action(
+                        dictation.isRecording ? String(localized: "Stop Voice Dictation") : String(localized: "Voice Dictation"),
+                        systemImage: dictation.isRecording ? "mic.fill" : "mic"
+                    ) {
                         AppHaptics.selection()
                         dictation.toggle()
-                    } label: {
-                        Label(
-                            dictation.isRecording ? "Stop Voice Dictation" : "Voice Dictation",
-                            systemImage: dictation.isRecording ? "mic.fill" : "mic"
-                        )
                     }
                     if !isDeckMode {
-                        Button {
+                        ControlMenuItem.action(
+                            showsShortcuts ? String(localized: "Hide Mac Shortcuts") : String(localized: "Mac Shortcuts"),
+                            systemImage: "command"
+                        ) {
                             AppHaptics.selection()
                             adjustsViewport = false
                             withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { showsShortcuts.toggle() }
-                        } label: {
-                            Label(showsShortcuts ? "Hide Mac Shortcuts" : "Mac Shortcuts", systemImage: "command")
                         }
                     }
-                    Button {
+                    ControlMenuItem.action(
+                        isFullScreenTrackpadOnly ? String(localized: "Exit Full-Screen Trackpad") : String(localized: "Full-Screen Trackpad"),
+                        systemImage: "rectangle.and.hand.point.up.left"
+                    ) {
                         AppHaptics.selection()
                         activeDeckMode = nil
                         showsShortcuts = false
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
                             isFullScreenTrackpadOnly.toggle()
                         }
-                    } label: {
-                        Label(
-                            isFullScreenTrackpadOnly ? "Exit Full-Screen Trackpad" : "Full-Screen Trackpad",
-                            systemImage: "rectangle.and.hand.point.up.left"
-                        )
                     }
-                    Button {
+                    ControlMenuItem.action(
+                        isSimulatorTouchMode ? String(localized: "Exit Simulator Touch Mode") : String(localized: "iOS Simulator Touch Mode"),
+                        systemImage: "hand.draw"
+                    ) {
                         AppHaptics.selection()
                         isSimulatorTouchMode.toggle()
                         if isSimulatorTouchMode && inputMode != .direct {
@@ -1669,45 +1662,36 @@ struct ScreenSharingSessionView: View {
                         showToast(isSimulatorTouchMode
                                   ? String(localized: "Simulator Touch on · 1-finger drag swipes directly")
                                   : String(localized: "Simulator Touch off"))
-                    } label: {
-                        Label(
-                            isSimulatorTouchMode ? "Exit Simulator Touch Mode" : "iOS Simulator Touch Mode",
-                            systemImage: "hand.draw"
-                        )
                     }
-                    Button {
+                    let biometry = MacUnlockCredentialStore.currentBiometry
+                    ControlMenuItem.action(
+                        String(localized: "Unlock Mac with \(biometry.displayName)"),
+                        systemImage: biometry.symbolName,
+                        isDisabled: isBiometricUnlocking
+                    ) {
                         Task { await triggerBiometricMacUnlock() }
-                    } label: {
-                        let biometry = MacUnlockCredentialStore.currentBiometry
-                        Label("Unlock Mac with \(biometry.displayName)", systemImage: biometry.symbolName)
                     }
-                    .disabled(isBiometricUnlocking)
-                    Button {
+                    ControlMenuItem.action(String(localized: "Paste from iPhone (⌘V)"), systemImage: "doc.on.clipboard.fill") {
                         pasteFromPhoneToMac()
-                    } label: {
-                        Label("Paste from iPhone (⌘V)", systemImage: "doc.on.clipboard.fill")
                     }
-                    Button {
+                    ControlMenuItem.action(String(localized: "Send Clipboard to Mac"), systemImage: "doc.on.clipboard") {
                         if let text = UIPasteboard.general.string, !text.isEmpty {
                             session.sendClipboard(text)
                             showToast(String(localized: "Copied to Mac clipboard · tap ⌘V to paste"))
                         } else {
                             showToast(String(localized: "Clipboard is empty"))
                         }
-                    } label: {
-                        Label("Send Clipboard to Mac", systemImage: "doc.on.clipboard")
                     }
-                    Divider()
-                    Button {
+                }
+                ControlMenuItem.section {
+                    ControlMenuItem.action(String(localized: "Lock Mac"), systemImage: "lock") {
                         session.sendKeyCombo(
                             keySym: 0x71,
                             modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft]
                         )
                         showToast(String(localized: "Locked Mac screen"))
-                    } label: {
-                        Label("Lock Mac", systemImage: "lock")
                     }
-                    Button {
+                    ControlMenuItem.action(String(localized: "Sleep Mac Display"), systemImage: "moon.zzz") {
                         session.sendKeyCombo(
                             keySym: 0x71,
                             modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft]
@@ -1717,96 +1701,62 @@ struct ScreenSharingSessionView: View {
                             session.sendKeyCombo(keySym: RFBKeySymMapper.escape)
                         }
                         showToast(String(localized: "Locked & slept Mac display"))
-                    } label: {
-                        Label("Sleep Mac Display", systemImage: "moon.zzz")
                     }
-                } label: {
-                    Label("Tools", systemImage: "wrench.and.screwdriver")
                 }
             }
+        }
 
-            if session.screens.count > 1 {
-                Menu {
-                    Button {
-                        session.selectScreen(nil)
-                        viewportZoom = 1.0
-                        viewportOffset = .zero
-                    } label: {
-                        if session.selectedScreenID == nil {
-                            Label("All displays", systemImage: "checkmark")
-                        } else {
-                            Text("All displays")
-                        }
-                    }
-                    ForEach(Array(session.screens.enumerated()), id: \.element.id) { index, screen in
-                        Button {
-                            session.selectScreen(screen.id)
-                            viewportZoom = 1.0
-                            viewportOffset = .zero
-                        } label: {
-                            if session.selectedScreenID == screen.id {
-                                Label("Display \(index + 1)", systemImage: "checkmark")
-                            } else {
-                                Text("Display \(index + 1)")
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Displays", systemImage: "display.2")
-                }
+        if session.screens.count > 1 {
+            ControlMenuItem.submenu(String(localized: "Displays"), systemImage: "display.2") {
+                screenMenuItems
             }
+        }
 
-            Button {
-                showsBluetoothStatus = true
-            } label: {
-                Label("Mouse & Keyboard", systemImage: "magicmouse")
+        ControlMenuItem.action(String(localized: "Mouse & Keyboard"), systemImage: "magicmouse") {
+            showsBluetoothStatus = true
+        }
+        ControlMenuItem.action(
+            session.isViewOnly ? String(localized: "Enable Control") : String(localized: "View Only"),
+            systemImage: session.isViewOnly ? "hand.tap" : "eye"
+        ) {
+            session.isViewOnly.toggle()
+            showToast(session.isViewOnly ? String(localized: "View Only enabled") : String(localized: "Control enabled"))
+        }
+        ControlMenuItem.action(
+            showsStats ? String(localized: "Hide Stats") : String(localized: "Show Stats"),
+            systemImage: "gauge.with.dots.needle.67percent"
+        ) { showsStats.toggle() }
+        if !isDeckMode {
+            ControlMenuItem.action(String(localized: "Hide Controls"), systemImage: "eye.slash") {
+                adjustsViewport = false
+                showsShortcuts = false
+                activeDeckMode = nil
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { controlsHidden = true }
+                showToast(String(localized: "Controls hidden · tap the bottom-right eye icon to show"))
             }
-
-            Button {
-                session.isViewOnly.toggle()
-                showToast(session.isViewOnly ? String(localized: "View Only enabled") : String(localized: "Control enabled"))
-            } label: {
-                Label(session.isViewOnly ? "Enable Control" : "View Only", systemImage: session.isViewOnly ? "hand.tap" : "eye")
-            }
-
-            Button {
-                showsStats.toggle()
-            } label: {
-                Label(showsStats ? "Hide Stats" : "Show Stats", systemImage: "gauge.with.dots.needle.67percent")
-            }
-
-            if !isDeckMode {
-                Button {
-                    adjustsViewport = false
-                    showsShortcuts = false
-                    activeDeckMode = nil
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { controlsHidden = true }
-                    showToast(String(localized: "Controls hidden · tap the bottom-right eye icon to show"))
-                } label: {
-                    Label("Hide Controls", systemImage: "eye.slash")
-                }
-            }
-
-            Button {
-                AppHaptics.selection()
-                screenSharingTipSeen = true
-                showsControlsHelp = true
-            } label: {
-                Label("Controls & Help", systemImage: "questionmark.circle")
-            }
-
-            Divider()
-
-            Button(role: .destructive) {
+        }
+        ControlMenuItem.action(String(localized: "Controls & Help"), systemImage: "questionmark.circle") {
+            AppHaptics.selection()
+            screenSharingTipSeen = true
+            showsControlsHelp = true
+        }
+        ControlMenuItem.section {
+            ControlMenuItem.action(String(localized: "End Session"), systemImage: "xmark.circle", isDestructive: true) {
                 AppHaptics.selection()
                 onClose()
-            } label: {
-                Label("End Session", systemImage: "xmark.circle")
             }
+        }
+    }
+
+    private func moreOptionsMenu<LabelContent: View>(
+        isDeckMode: Bool,
+        @ViewBuilder label: () -> LabelContent
+    ) -> some View {
+        ControlUIKitMenu(accessibilityLabel: String(localized: "More options")) {
+            moreOptionsMenuItems(isDeckMode: isDeckMode)
         } label: {
             label()
         }
-        .accessibilityLabel("More options")
     }
 
     private var rfbUnlockHostKey: String {
@@ -1989,6 +1939,7 @@ struct ScreenSharingSessionView: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 38)
             .controlGlass(radius: 19, interactive: true, emphasis: .control)
+            .controlHitTarget()
         }
         .buttonStyle(ControlPressStyle())
         .accessibilityLabel(Text(accessibilityName ?? title))
@@ -2453,7 +2404,7 @@ struct ScreenSharingSessionView: View {
                     Label("Open Setup & Fixes Guide", systemImage: "book")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.8))
-                        .frame(minHeight: 40)
+                        .frame(minHeight: ControlDesign.minTouchTarget)
                 }
                 .buttonStyle(.plain)
             }
@@ -3053,7 +3004,7 @@ struct ScreenSharingCredentialsSheet: View {
                                         .foregroundStyle(ControlDesign.secondary)
                                         .rotationEffect(.degrees(showsConnectionOptions ? 90 : 0))
                                 }
-                                .frame(minHeight: 40)
+                                .frame(minHeight: ControlDesign.minTouchTarget)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)

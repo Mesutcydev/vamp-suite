@@ -423,6 +423,7 @@ struct ControlOnboardingView: View {
 /// Step-by-step setup checklist shown on Home before the user has paired their first Mac
 /// (or until dismissed). Automatically reflects real progress and adapts to Screen Sharing vs. Vamp Sync.
 struct ControlSetupChecklist: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let hasDiscoveredMac: Bool
     let hasPairedMac: Bool
     let isRefreshing: Bool
@@ -516,7 +517,7 @@ struct ControlSetupChecklist: View {
                     if !screenSharingStep1Done {
                         Button {
                             AppHaptics.selection()
-                            withAnimation(.snappy) {
+                            withAnimation(reduceMotion ? nil : .snappy) {
                                 screenSharingEnabledOnMac = true
                                 expandedStep = 2
                             }
@@ -592,7 +593,7 @@ struct ControlSetupChecklist: View {
                 if !syncStep1Done {
                     Button {
                         AppHaptics.selection()
-                        withAnimation(.snappy) {
+                        withAnimation(reduceMotion ? nil : .snappy) {
                             syncInstalled = true
                             expandedStep = 2
                         }
@@ -672,7 +673,7 @@ struct ControlSetupChecklist: View {
         return VStack(alignment: .leading, spacing: ControlDesign.gap) {
             Button {
                 AppHaptics.selection()
-                withAnimation(.snappy(duration: 0.22)) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
                     expandedStep = isExpanded ? nil : index
                 }
             } label: {

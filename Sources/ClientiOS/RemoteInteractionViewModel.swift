@@ -389,7 +389,7 @@ final class RemoteInteractionViewModel: ObservableObject {
 
     func sendPointerButton(_ button: MouseButton, action: ButtonAction) {
         guard rawAllowed() else { return }
-        sendDiscrete(.pointerButton(PointerButtonCommand(button: button, action: action)))
+        sendDiscrete(.pointerButton(PointerButtonCommand(button: button, action: action, displayID: targetDisplayID)))
     }
 
     func sendScrollInput(deltaX: Double, deltaY: Double) {

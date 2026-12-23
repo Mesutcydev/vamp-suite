@@ -166,6 +166,7 @@ final class SecondaryDisplayStreamer: @unchecked Sendable {
     private let capture: any CaptureEngineProtocol
     private let encoder = VideoToolboxEncoder()
     private let receiver: TaggingEncodedFrameReceiver
+    private let webRTCSessionManager: any WebRTCSessionManaging
     private var captureBridge: EncoderCaptureFrameBridge?
     private let logger = Logger(subsystem: "com.remotedesktop.host", category: "SecondaryDisplay")
 
@@ -173,10 +174,17 @@ final class SecondaryDisplayStreamer: @unchecked Sendable {
         self.wireDisplayID = wireDisplayID
         self.displayID = displayID
         self.capture = ScreenCaptureEngine()
+        self.webRTCSessionManager = webRTCSessionManager
         self.receiver = TaggingEncodedFrameReceiver(wireDisplayID: wireDisplayID, manager: webRTCSessionManager)
     }
 
-    func start(display: DisplayDescriptor, preset: StreamQualityPreset, codec: EncodedFrameCodec, dynamicRange: StreamDynamicRange) async throws {
+    func start(
+        display: DisplayDescriptor,
+        preset: StreamQualityPreset,
+        codec: EncodedFrameCodec,
+        dynamicRange: StreamDynamicRange,
+        showsCursor: Bool = true
+    ) async throws {
         encoder.setEncodedFrameReceiver(receiver)
         // Match the primary's dynamic range. Capturing/encoding SDR while the session — and the
         // client's secondary decoder — expect HDR10 (10-bit) renders the secondary display BLACK.
@@ -190,14 +198,17 @@ final class SecondaryDisplayStreamer: @unchecked Sendable {
         let allowsHighResolution = encoder.encoderDiagnostics.configuredCodec == .hevc
         try await encoder.startEncoding()
         let bridge = EncoderCaptureFrameBridge(encoder: encoder)
+        bridge.queuedVideoBytes = { [weak webRTCSessionManager] in webRTCSessionManager?.videoBufferedAmount ?? 0 }
         captureBridge = bridge
         capture.setFrameReceiver(bridge)
+        capture.setShowsCursor(showsCursor)
         try await capture.startCapture(displayID: display.id, qualityPreset: preset, allowsHighResolution: allowsHighResolution, dynamicRange: dynamicRange)
         logger.info("Secondary display \(self.displayID, privacy: .public) streaming as wireID \(self.wireDisplayID) (\(allowsHighResolution ? "high-res " : "")\(dynamicRange == .hdr10 ? "HDR10" : "SDR", privacy: .public))")
     }
 
     func forceKeyframe() {
         encoder.forceKeyframe()
+        captureBridge?.resendLastFrame()
     }
 
     func stop() async {

@@ -98,7 +98,11 @@ enum RemoteKeyEquivalentPolicy {
     static func staysLocal(characters: String, modifiers: NSEvent.ModifierFlags,
                            keepsDisplayShortcutsLocal: Bool = true) -> Bool {
         guard modifiers.contains(.command) else { return false }
-        // A ⌃ or ⌥ in the mix is never one of ours, so it belongs to the host.
+        // ⌃⌘P is Float Window on Top, in the View menu. No other ⌃ or ⌥ mix is ours, so the
+        // rest belong to the host.
+        if modifiers.intersection([.command, .control, .option, .shift]) == [.command, .control] {
+            return characters.lowercased() == "p"
+        }
         guard !modifiers.contains(.control), !modifiers.contains(.option) else { return false }
         let key = characters.lowercased()
         if !keepsDisplayShortcutsLocal, !modifiers.contains(.shift), ["0", "1", "2"].contains(key) { return false }

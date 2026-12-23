@@ -627,3 +627,24 @@ final class ScreenSharingRFBTests: XCTestCase {
         }
     }
 }
+
+final class RFBHeldKeysTests: XCTestCase {
+    private func flat(_ events: [(sym: UInt32, down: Bool)]) -> [String] {
+        events.map { "\(String($0.sym, radix: 16))\($0.down ? "+" : "-")" }
+    }
+
+    func testReleasingShiftBeforeTheLetterStillReleasesShift() {
+        var keys = RFBHeldKeys()
+        XCTAssertEqual(flat(keys.events(keyCode: 0, action: .down, modifiers: [.shift])), ["ffe1+", "41+"])
+        XCTAssertEqual(flat(keys.events(keyCode: 0, action: .up, modifiers: [])), ["41-", "ffe1-"])
+        XCTAssertEqual(flat(keys.events(keyCode: 0, action: .up, modifiers: [])), [], "nothing is held any more")
+    }
+
+    func testModifierStaysDownWhileAnotherKeyHoldsIt() {
+        var keys = RFBHeldKeys()
+        _ = keys.events(keyCode: 0, action: .down, modifiers: [.command])
+        _ = keys.events(keyCode: 1, action: .down, modifiers: [.command])
+        XCTAssertEqual(flat(keys.events(keyCode: 0, action: .up, modifiers: [.command])), ["61-"])
+        XCTAssertEqual(flat(keys.events(keyCode: 1, action: .up, modifiers: [])), ["73-", "ffeb-"])
+    }
+}

@@ -401,10 +401,27 @@ public final class RFBClientSession: ObservableObject {
         } else {
             activeCropRect = nil
         }
+        clampOrCenterPointerInVisibleRect()
         if let activeFramebuffer {
             latestFrame = activeFramebuffer.makeCGImage(cropRect: activeCropRect)
         }
         requestFullRefresh()
+    }
+
+    private func clampOrCenterPointerInVisibleRect() {
+        let rect = visibleDesktopRect
+        guard rect.width > 0, rect.height > 0 else { return }
+        if lastPointerX < Int(rect.minX) || lastPointerX >= Int(rect.maxX)
+            || lastPointerY < Int(rect.minY) || lastPointerY >= Int(rect.maxY) {
+            lastPointerX = Int(rect.midX)
+            lastPointerY = Int(rect.midY)
+            pointerPosition = CGPoint(x: lastPointerX, y: lastPointerY)
+        }
+    }
+
+    func applyDesktopLayoutForTesting(size: CGSize, screens: [RFBScreen]) {
+        self.desktopSize = size
+        self.screens = screens
     }
 
     /// The coordinate rect of the currently displayed desktop (full framebuffer or selected display).
@@ -456,6 +473,7 @@ public final class RFBClientSession: ObservableObject {
         stream = nil
         activeFramebuffer = nil
         currentButtonMask = 0
+        heldMacKeys = RFBHeldKeys()
         if state != .disconnected {
             state = .disconnected
         }
@@ -464,12 +482,14 @@ public final class RFBClientSession: ObservableObject {
     /// Requests a full non-incremental framebuffer refresh (e.g., after display change or foreground resume).
     public func requestFullRefresh() {
         guard let stream, desktopSize.width > 0, desktopSize.height > 0 else { return }
+        let rect = visibleDesktopRect
+        guard rect.size.width > 0, rect.size.height > 0 else { return }
         let msg = RFBWireMessage.framebufferUpdateRequest(
             incremental: false,
-            x: 0,
-            y: 0,
-            width: UInt16(clamping: Int(desktopSize.width)),
-            height: UInt16(clamping: Int(desktopSize.height))
+            x: UInt16(clamping: max(0, Int(rect.origin.x))),
+            y: UInt16(clamping: max(0, Int(rect.origin.y))),
+            width: UInt16(clamping: max(0, Int(rect.size.width))),
+            height: UInt16(clamping: max(0, Int(rect.size.height)))
         )
         stream.sendFireAndForget(msg)
     }
@@ -642,24 +662,15 @@ public final class RFBClientSession: ObservableObject {
         stream.sendFireAndForget(batch)
     }
 
+    private var heldMacKeys = RFBHeldKeys()
+
     public func sendMacKey(keyCode: UInt16, action: KeyAction, modifiers: KeyboardModifierFlags) {
         guard !isViewOnly, let stream else { return }
-        let shifted = modifiers.contains(.shift)
-        guard let sym = RFBKeySymMapper.keySym(forMacKeyCode: keyCode, shifted: shifted) else { return }
-        let modSyms = RFBKeySymMapper.modifierKeySyms(for: modifiers)
-        var batch = Data()
-        if action == .down {
-            for mod in modSyms {
-                batch.append(RFBWireMessage.keyEvent(keysym: mod, down: true))
-            }
-            batch.append(RFBWireMessage.keyEvent(keysym: sym, down: true))
-        } else {
-            batch.append(RFBWireMessage.keyEvent(keysym: sym, down: false))
-            for mod in modSyms.reversed() {
-                batch.append(RFBWireMessage.keyEvent(keysym: mod, down: false))
-            }
-        }
-        stream.sendFireAndForget(batch)
+        let events = heldMacKeys.events(keyCode: keyCode, action: action, modifiers: modifiers)
+        guard !events.isEmpty else { return }
+        stream.sendFireAndForget(events.reduce(into: Data()) {
+            $0.append(RFBWireMessage.keyEvent(keysym: $1.sym, down: $1.down))
+        })
     }
 
     public func sendMacKeyTap(keyCode: UInt16, modifiers: KeyboardModifierFlags = []) {
@@ -1015,6 +1026,7 @@ public final class RFBClientSession: ObservableObject {
                                 self.state = .connected(desktopName: self.desktopName, width: rw, height: rh)
                                 resized = true
                             }
+                            let previousCropRect = self.activeCropRect
                             self.screens = parsedScreens
                             if let selectedID = self.selectedScreenID {
                                 if let match = parsedScreens.first(where: { $0.id == selectedID }) {
@@ -1023,6 +1035,10 @@ public final class RFBClientSession: ObservableObject {
                                     self.selectedScreenID = nil
                                     self.activeCropRect = nil
                                 }
+                            }
+                            if self.activeCropRect != previousCropRect {
+                                self.clampOrCenterPointerInVisibleRect()
+                                self.latestFrame = framebuffer.makeCGImage(cropRect: self.activeCropRect)
                             }
 
                         case RFBEncoding.lastRect.rawValue:

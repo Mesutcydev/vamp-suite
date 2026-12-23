@@ -220,6 +220,7 @@ private struct MacDisconnectCommand: View {
     @ObservedObject var environment: ClientAppEnvironment
     @ObservedObject private var coordinator: ClientSessionCoordinator
     @FocusedObject private var assistant: MacAssistantSession?
+    @FocusedObject private var screenSharing: MacScreenSharingSessionModel?
 
     init(environment: ClientAppEnvironment) {
         self.environment = environment
@@ -230,12 +231,14 @@ private struct MacDisconnectCommand: View {
         Button("Disconnect from Host") {
             if let assistant, assistant.connected != nil {
                 assistant.disconnect()
+            } else if let screenSharing, screenSharing.isConnectedOrConnecting {
+                screenSharing.disconnect()
             } else {
                 Task { await coordinator.endSession() }
             }
         }
         .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(coordinator.phase == .idle && assistant?.connected == nil)
+        .disabled(coordinator.phase == .idle && assistant?.connected == nil && screenSharing?.isConnectedOrConnecting != true)
     }
 }
 
@@ -244,6 +247,7 @@ private struct MacDisplayModeCommands: View {
     @FocusedBinding(\.remoteDisplayMode) private var displayModeRaw: String?
     @FocusedBinding(\.remoteFloatsOnTop) private var floatsOnTop: Bool?
     @FocusedValue(\.keepsDisplayShortcutsLocal) private var keepsDisplayShortcutsLocal
+    @FocusedValue(\.cycleRemoteDisplay) private var cycleRemoteDisplay
 
     var body: some View {
         Group {
@@ -255,6 +259,14 @@ private struct MacDisplayModeCommands: View {
                 .keyboardShortcut(keepsDisplayShortcutsLocal == false ? nil : KeyboardShortcut("2", modifiers: .command))
         }
         .disabled(displayModeRaw == nil)
+        Divider()
+        Group {
+            Button("Previous Display") { cycleRemoteDisplay?(-1) }
+                .keyboardShortcut("[", modifiers: [.control, .option])
+            Button("Next Display") { cycleRemoteDisplay?(1) }
+                .keyboardShortcut("]", modifiers: [.control, .option])
+        }
+        .disabled(cycleRemoteDisplay == nil)
         Divider()
         Button(floatsOnTop == true ? "Exit Float on Top" : "Float Window on Top") {
             floatsOnTop?.toggle()

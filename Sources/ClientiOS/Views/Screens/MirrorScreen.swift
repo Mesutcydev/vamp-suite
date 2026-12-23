@@ -36,6 +36,8 @@ struct MirrorFullscreenStreamView: View {
     let onOpenApps: (() -> Void)?
     /// True when returning from app windows: ask the host to switch its display back on appear.
     let restoresDesktop: Bool
+    /// Saved desktop display ID captured before browsing app windows.
+    let restoreDisplayID: String?
     /// Back to the caller's home with the session still running. Nil makes "Macs" end the session.
     let onMinimize: (() -> Void)?
     let switchableMacs: [ControlMacSwitchOption]
@@ -81,7 +83,8 @@ struct MirrorFullscreenStreamView: View {
     }
     @StateObject private var audioRenderer = ClientAudioRenderer()
     @State private var audioMutedBeforePiPPause: Bool?
-    @State private var multiDisplaysCountBeforePiP: Int?
+    @State private var wasMultiActiveBeforePiP = false
+    @State private var lastVideoViewSize: CGSize = .zero
     @State private var isControlsHidden = false
     @State private var isBluetoothStatusPresented = false
     @State private var isTerminalModePresented = false
@@ -100,10 +103,12 @@ struct MirrorFullscreenStreamView: View {
     @State private var pendingUnlockPasswordToSave: String?
     @State private var unlockAuthError: String?
     @State private var showsManualUnlockField = false
+    @State private var confirmsForgetUnlockPassword = false
     @State private var didAutoPromptBiometricUnlock = false
     @State private var hasSavedUnlockPassword = false
     @State private var unlockWatchdogTask: Task<Void, Never>?
     @State private var screenshotStatus = ""
+    @State private var transientStatusTask: Task<Void, Never>?
     @State private var showScreenAITools = false
     @StateObject private var terminalSession = ClientTerminalSessionManager()
     @StateObject private var clipboardSync = ClientClipboardSyncManager()
@@ -133,6 +138,7 @@ struct MirrorFullscreenStreamView: View {
         onClose: @escaping () -> Void,
         onOpenApps: (() -> Void)? = nil,
         restoresDesktop: Bool = false,
+        restoreDisplayID: String? = nil,
         onMinimize: (() -> Void)? = nil,
         switchableMacs: [ControlMacSwitchOption] = [],
         onSwitchMac: ((String) -> Void)? = nil
@@ -144,6 +150,7 @@ struct MirrorFullscreenStreamView: View {
         self.onClose = onClose
         self.onOpenApps = onOpenApps
         self.restoresDesktop = restoresDesktop
+        self.restoreDisplayID = restoreDisplayID
         self.onMinimize = onMinimize
         self.switchableMacs = switchableMacs
         self.onSwitchMac = onSwitchMac
@@ -171,7 +178,13 @@ struct MirrorFullscreenStreamView: View {
     // `.overlay(alignment: .bottom)`). Two bottom overlays previously stacked, so this one
     // sat on top of the controls and ate their taps.
     @ViewBuilder private var multiDisplayBar: some View {
-        if displayLayoutViewModel.displays.count > 1 && !isDeckOpen {
+        if displayLayoutViewModel.displays.count > 1
+            && sessionCoordinator.negotiatedCapabilities?.supportsMultiDisplay == true
+            && !isDeckOpen
+            && !isFullScreenTrackpadOnly
+            && !pictureInPicture.isActive
+            && sessionCoordinator.hostLockState != .lockedOrLoginWindow
+            && fold?.isHalfOpen != true {
             VStack(spacing: 8) {
                 Button(action: toggleMultiDisplay) {
                     Label(multiActive ? "Showing All Displays" : "Show All Displays",
@@ -191,38 +204,69 @@ struct MirrorFullscreenStreamView: View {
         }
     }
 
+    private var activeVideoRenderer: VideoRendererViewModel {
+        multiActive ? (multiDisplay.focusedRenderer ?? rendererVM) : rendererVM
+    }
+
     private var currentPrimaryDisplayID: String? {
         displayLayoutViewModel.hostSelectedDisplayID
             ?? displayLayoutViewModel.primaryDisplay?.id
             ?? displayLayoutViewModel.displays.first?.id
     }
 
+    private func multiDisplayOrdered(from displays: [DisplayDescriptor]) -> [DisplayDescriptor] {
+        let primary = currentPrimaryDisplayID
+        return Array(
+            (displays.filter { $0.id == primary } + displays.filter { $0.id != primary })
+                .prefix(MultiDisplayRenderer.maxStreamedDisplays)
+        )
+    }
+
+    private func multiDisplayLabels(for ordered: [DisplayDescriptor]) -> [UInt8: String] {
+        var labels: [UInt8: String] = [:]
+        for (index, display) in ordered.enumerated() {
+            labels[UInt8(index)] = "\(display.name) · \(Int(display.frame.size.width))×\(Int(display.frame.size.height))"
+        }
+        return labels
+    }
+
+    private func exitMultiDisplay(notifyHost: Bool) {
+        let hadMulti = multiActive || multiDisplay.focusedWireID != 0 || !multiDisplay.secondaryWireIDs.isEmpty
+        multiActive = false
+        multiDisplay.stopAll()
+        interactionVM.focusedDisplayOverride = nil
+        interactionVM.refreshMapping()
+        if lastVideoViewSize.width > 0, let rect = interactionVM.cursorContentRect {
+            cursorModel.setSurface(size: lastVideoViewSize, contentRect: rect)
+        }
+        if notifyHost, hadMulti, let primary = currentPrimaryDisplayID {
+            sessionCoordinator.setStreamedDisplays([primary])
+        }
+    }
+
     private func toggleMultiDisplay() {
         let displays = displayLayoutViewModel.displays
-        guard displays.count > 1, let primary = currentPrimaryDisplayID else { return }
+        guard displays.count > 1,
+              sessionCoordinator.negotiatedCapabilities?.supportsMultiDisplay == true,
+              currentPrimaryDisplayID != nil else { return }
         if multiActive {
-            multiActive = false
-            multiDisplay.setActive(count: 1)
-            sessionCoordinator.setStreamedDisplays([primary])
-            interactionVM.focusedDisplayOverride = nil
+            exitMultiDisplay(notifyHost: true)
         } else {
-            let ordered = [primary] + displays.map(\.id).filter { $0 != primary }
-            sessionCoordinator.setStreamedDisplays(ordered)
-            multiDisplay.setActive(count: ordered.count)
+            let ordered = multiDisplayOrdered(from: displays)
+            sessionCoordinator.setStreamedDisplays(ordered.map(\.id))
+            multiDisplay.setActive(count: ordered.count, labels: multiDisplayLabels(for: ordered))
             multiActive = true
         }
     }
 
     private func focusDisplay(_ wireID: UInt8) {
         multiDisplay.focus(wireID)
-        // The main surface now shows that display; point input at it too. Wire 0 is the
-        // primary, then the rest in the order `toggleMultiDisplay` handed the host.
-        let displays = displayLayoutViewModel.displays
-        let primary = currentPrimaryDisplayID
-        let ordered = displays.filter { $0.id == primary } + displays.filter { $0.id != primary }
+        let ordered = multiDisplayOrdered(from: displayLayoutViewModel.displays)
         interactionVM.focusedDisplayOverride = wireID == 0 || Int(wireID) >= ordered.count
             ? nil : ordered[Int(wireID)]
-        sessionCoordinator.requestKeyframeRefresh(reason: "multi-display focus")
+        if lastVideoViewSize.width > 0, let rect = interactionVM.cursorContentRect {
+            cursorModel.setSurface(size: lastVideoViewSize, contentRect: rect)
+        }
     }
 
     var body: some View {
@@ -296,14 +340,8 @@ struct MirrorFullscreenStreamView: View {
             }
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
-                    if !isControlsHidden && !isFullScreenTrackpadOnly && streamingUITheme != "modern" && sessionCoordinator.hostLockState != .lockedOrLoginWindow,
-                       let onSwitchMac, switchableMacs.count > 1 {
-                        ControlMacSwitcherPill(
-                            currentName: sessionCoordinator.connectedHostName ?? "Mac",
-                            options: switchableMacs,
-                            onSelect: onSwitchMac
-                        )
-                    }
+                    // Mac switching lives in More › Switch Mac. A floating pill here sat
+                    // over the Mac's menu bar and swallowed clicks on the top of the screen.
                     multiDisplayBar
                     if isSimulatorTouchMode && !isFullScreenTrackpadOnly {
                         Button {
@@ -364,6 +402,8 @@ struct MirrorFullscreenStreamView: View {
                     .transition(.opacity)
                 }
             }
+            .overlay { reconnectingOverlay }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: sessionCoordinator.isRecoveringTransport)
             .dropDestination(for: URL.self) { urls, _ in
                 guard effectiveSessionMode != .viewOnly, let first = urls.first else { return false }
                 AppHaptics.selection()
@@ -375,10 +415,14 @@ struct MirrorFullscreenStreamView: View {
             } isTargeted: { targeted in
                 isFileDropTargeted = targeted
             }
-            .onDisappear { multiDisplay.stopAll() }
+            .onDisappear {
+                let connected = sessionCoordinator.phase == .receiving || sessionCoordinator.phase == .waitingForMedia
+                exitMultiDisplay(notifyHost: connected)
+            }
             .onAppear {
-                if restoresDesktop, let displayID = currentPrimaryDisplayID {
-                    requestDisplaySwitch(to: displayID)
+                lastVideoViewSize = proxy.size
+                if restoresDesktop, let displayID = restoreDisplayID ?? currentPrimaryDisplayID {
+                    requestDesktopReturn(to: displayID)
                 }
                 interactionVM.updateViewSize(DesktopSize(width: proxy.size.width, height: proxy.size.height))
                 if let rect = interactionVM.cursorContentRect {
@@ -386,6 +430,7 @@ struct MirrorFullscreenStreamView: View {
                 }
             }
             .onChangeCompat(of: proxy.size) { newSize in
+                lastVideoViewSize = newSize
                 interactionVM.updateViewSize(DesktopSize(width: newSize.width, height: newSize.height))
                 if let rect = interactionVM.cursorContentRect {
                     cursorModel.setSurface(size: newSize, contentRect: rect)
@@ -407,6 +452,9 @@ struct MirrorFullscreenStreamView: View {
             // displays taps kept going to the previous one until the phone was rotated,
             // and a layout that arrived after this view appeared left input off.
             .onChangeCompat(of: displayLayoutViewModel.selectedDisplayID) { _ in
+                viewportZoom = 1.0
+                viewportOffset = .zero
+                resetModernZoom()
                 interactionVM.refreshMapping()
                 if let rect = interactionVM.cursorContentRect {
                     cursorModel.setSurface(size: proxy.size, contentRect: rect)
@@ -419,10 +467,27 @@ struct MirrorFullscreenStreamView: View {
                 }
             }
             .onChangeCompat(of: displayLayoutViewModel.layout) { _ in
+                if multiActive {
+                    let displays = displayLayoutViewModel.displays
+                    if displays.count <= 1 {
+                        exitMultiDisplay(notifyHost: true)
+                    } else {
+                        let ordered = multiDisplayOrdered(from: displays)
+                        multiDisplay.setActive(count: ordered.count, labels: multiDisplayLabels(for: ordered))
+                        let wireID = multiDisplay.focusedWireID
+                        interactionVM.focusedDisplayOverride = wireID == 0 || Int(wireID) >= ordered.count
+                            ? nil : ordered[Int(wireID)]
+                    }
+                }
                 interactionVM.refreshMapping()
                 if let rect = interactionVM.cursorContentRect {
                     cursorModel.setSurface(size: proxy.size, contentRect: rect)
                 }
+            }
+            .onChangeCompat(of: displayLayoutViewModel.switchFailureReason) { reason in
+                guard let reason, !reason.isEmpty else { return }
+                showTransientStatus(reason)
+                displayLayoutViewModel.clearSwitchFailure()
             }
         }
         .task {
@@ -449,10 +514,7 @@ struct MirrorFullscreenStreamView: View {
             dictation.onText = { [weak interactionVM = interactionVM] text in
                 guard effectiveSessionMode != .viewOnly else { return }
                 interactionVM?.sendText(text)
-                screenshotStatus = String(localized: "Typed dictated text")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-                    if screenshotStatus == String(localized: "Typed dictated text") { screenshotStatus = "" }
-                }
+                showTransientStatus(String(localized: "Typed dictated text"), duration: 2.2)
             }
 #endif
             audioRenderer.start()
@@ -552,10 +614,11 @@ struct MirrorFullscreenStreamView: View {
         .onChangeCompat(of: rendererVM.frameSize) { frameSize in
             // New frame arriving after a display switch — clear the
             // `isSwitchingDisplay` flag so the switcher button re-enables.
-            // Without this, the button greys out after the first switch and
-            // can never return to the original display.
-            guard frameSize != nil else { return }
+            guard let frameSize else { return }
             displayLayoutViewModel.noteFirstFrameAfterSwitch()
+            if !multiActive || multiDisplay.focusedWireID == 0 {
+                displayLayoutViewModel.reconcileStreamFrameSize(frameSize)
+            }
             pictureInPicture.notifyPlaybackStateChanged()
         }
         .onChangeCompat(of: rendererVM.hasDecodedFrame) { _ in
@@ -570,31 +633,26 @@ struct MirrorFullscreenStreamView: View {
                     viewportOffset = .zero
                 }
                 if multiActive {
-                    multiDisplaysCountBeforePiP = displayLayoutViewModel.displays.count
-                    multiDisplay.setActive(count: 1)
+                    wasMultiActiveBeforePiP = true
+                    exitMultiDisplay(notifyHost: true)
                 }
-            } else if let priorCount = multiDisplaysCountBeforePiP {
-                multiDisplaysCountBeforePiP = nil
-                if multiActive {
-                    multiDisplay.setActive(count: priorCount)
+            } else if wasMultiActiveBeforePiP {
+                wasMultiActiveBeforePiP = false
+                if displayLayoutViewModel.displays.count > 1,
+                   sessionCoordinator.negotiatedCapabilities?.supportsMultiDisplay == true {
+                    toggleMultiDisplay()
                 }
             }
         }
         .onChange(of: pictureInPicture.lastErrorMessage) { _, message in
             guard let message, !message.isEmpty else { return }
-            screenshotStatus = message
+            showTransientStatus(message)
             pictureInPicture.lastErrorMessage = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                if screenshotStatus == message { screenshotStatus = "" }
-            }
         }
 #if os(iOS)
         .onChange(of: dictation.errorMessage) { _, message in
             guard let message, !message.isEmpty else { return }
-            screenshotStatus = message
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                if screenshotStatus == message { screenshotStatus = "" }
-            }
+            showTransientStatus(message)
         }
 #endif
         .onDisappear {
@@ -639,7 +697,7 @@ struct MirrorFullscreenStreamView: View {
         }
         .sheet(isPresented: $showScreenAITools) {
             ScreenAIToolsView(
-                frameProvider: { rendererVM.latestPixelBuffer },
+                frameProvider: { activeVideoRenderer.latestPixelBuffer },
                 onSendText: { interactionVM.sendText($0) },
                 onSendKey: { keyCode in
                     interactionVM.sendKey(keyCode: keyCode, action: .down)
@@ -733,19 +791,63 @@ struct MirrorFullscreenStreamView: View {
 #endif
 #if canImport(UIKit) && !os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                 isSystemKeyboardVisible = true
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                 isSystemKeyboardVisible = false
             }
         }
 #endif
     }
 
+    /// Over the last frame while a dropped connection reopens: says what is happening, keeps
+    /// touches from going nowhere, and always offers the way out.
+    @ViewBuilder
+    private var reconnectingOverlay: some View {
+        if sessionCoordinator.isRecoveringTransport {
+            ZStack {
+                Color.black.opacity(0.6).ignoresSafeArea()
+                VStack(spacing: 16) {
+                    ProgressView().controlSize(.large).tint(.white)
+                    VStack(spacing: 6) {
+                        Text("Reconnecting to \(sessionCoordinator.connectedHostName ?? "Mac")")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Text(sessionCoordinator.isNetworkPathSatisfied
+                             ? "The connection dropped. Your Mac keeps working while this reconnects."
+                             : "This device is offline. The session resumes when the network returns.")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    Button(action: onClose) {
+                        Text("Stop and go back")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: ControlDesign.minTouchTarget)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                    }
+                    .buttonStyle(ControlPressStyle())
+                }
+                .fontDesign(.default)
+                .padding(24)
+                .frame(maxWidth: 344)
+            }
+            .contentShape(Rectangle())
+            .accessibilityAddTraits(.isModal)
+            .transition(.opacity)
+        }
+    }
+
     private var shouldPauseBluetoothKeyboard: Bool {
+        sessionCoordinator.isRecoveringTransport ||
         activeDeckMode == .systemKeyboard
             || duoDeckMode == .systemKeyboard
             || isTerminalModePresented
@@ -779,6 +881,7 @@ struct MirrorFullscreenStreamView: View {
 
     private func updateVideoGeometry(_ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
+        lastVideoViewSize = size
         interactionVM.updateViewSize(DesktopSize(width: size.width, height: size.height))
         if let rect = interactionVM.cursorContentRect {
             cursorModel.setSurface(size: size, contentRect: rect)
@@ -800,7 +903,7 @@ struct MirrorFullscreenStreamView: View {
         }
 
         let aspect: CGFloat = {
-            if let fs = rendererVM.frameSize, fs.width > 0, fs.height > 0 {
+            if let fs = activeVideoRenderer.frameSize, fs.width > 0, fs.height > 0 {
                 return min(max(CGFloat(fs.height) / CGFloat(fs.width), 0.35), 2.5)
             }
             return 10.0 / 16.0
@@ -902,6 +1005,7 @@ struct MirrorFullscreenStreamView: View {
                         .background(ControlDesign.endFill, in: Capsule())
                         .background(Color.black.opacity(0.55), in: Capsule())
                         .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                        .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())
                     .accessibilityLabel(onMinimize != nil ? "Back to Macs" : "Disconnect")
@@ -915,6 +1019,7 @@ struct MirrorFullscreenStreamView: View {
                             .frame(width: 34, height: 34)
                             .background(Color.black.opacity(0.52), in: Circle())
                             .controlGlass(radius: 17, interactive: true, emphasis: .control)
+                            .controlHitTarget()
                     }
                     .accessibilityLabel("More options")
                 }
@@ -1200,8 +1305,8 @@ struct MirrorFullscreenStreamView: View {
                 .padding(.bottom, keyboardOverlayBottomPad)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: isDeckOpen)
-        .animation(.easeInOut(duration: 0.2), value: modernInputMode)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDeckOpen)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: modernInputMode)
     }
 
     /// Portrait modern layout: a vertical control deck — top pill, the display (an aspect-fit
@@ -1479,51 +1584,51 @@ struct MirrorFullscreenStreamView: View {
 
     @ViewBuilder
     private func modernMoreButton() -> some View {
-        Menu {
-            Button { AppHaptics.selection(); captureScreenshot() } label: { Label("Screenshot", systemImage: "camera") }
-            Button { AppHaptics.selection(); isBluetoothStatusPresented = true } label: { Label("Bluetooth", systemImage: "magicmouse") }
-            Button { AppHaptics.selection(); annotationStore.isVisible.toggle() } label: {
-                Label(annotationStore.isVisible ? "Hide Markup" : "Annotate", systemImage: annotationStore.isVisible ? "pencil.slash" : "pencil.tip")
-            }
-            Button { AppHaptics.selection(); isTerminalModePresented = true } label: { Label("Terminal", systemImage: "terminal.fill") }
-            Button { AppHaptics.selection(); showScreenAITools = true } label: { Label("Screen AI", systemImage: "sparkles") }
-            Button { AppHaptics.selection(); clipboardSync.pushToHost() } label: { Label("Send Clipboard to Mac", systemImage: "doc.on.clipboard") }
-            Button { AppHaptics.selection(); clipboardSync.requestFromHost() } label: {
-                Label(clipboardSync.isSyncing ? "Getting Clipboard…" : "Get Clipboard from Mac", systemImage: "arrow.down.doc")
-            }
-            Button { AppHaptics.selection(); sendCommandTab() } label: {
-                Label("Switch Remote App (⌘Tab)", systemImage: "command")
-            }
+        ControlUIKitMenu(accessibilityLabel: String(localized: "More options")) {
+            ControlMenuItem.action(String(localized: "Screenshot"), systemImage: "camera") { AppHaptics.selection(); captureScreenshot() }
+            ControlMenuItem.action(String(localized: "Bluetooth"), systemImage: "magicmouse") { AppHaptics.selection(); isBluetoothStatusPresented = true }
+            ControlMenuItem.action(
+                annotationStore.isVisible ? String(localized: "Hide Markup") : String(localized: "Annotate"),
+                systemImage: annotationStore.isVisible ? "pencil.slash" : "pencil.tip"
+            ) { AppHaptics.selection(); annotationStore.isVisible.toggle() }
+            ControlMenuItem.action(String(localized: "Terminal"), systemImage: "terminal.fill") { AppHaptics.selection(); isTerminalModePresented = true }
+            ControlMenuItem.action(String(localized: "Screen AI"), systemImage: "sparkles") { AppHaptics.selection(); showScreenAITools = true }
+            ControlMenuItem.action(String(localized: "Send Clipboard to Mac"), systemImage: "doc.on.clipboard") { AppHaptics.selection(); clipboardSync.pushToHost() }
+            ControlMenuItem.action(
+                clipboardSync.isSyncing ? String(localized: "Getting Clipboard…") : String(localized: "Get Clipboard from Mac"),
+                systemImage: "arrow.down.doc"
+            ) { AppHaptics.selection(); clipboardSync.requestFromHost() }
+            ControlMenuItem.action(String(localized: "Switch Remote App (⌘Tab)"), systemImage: "command") { AppHaptics.selection(); sendCommandTab() }
             if RemotePictureInPictureController.isSupported {
-                Button { AppHaptics.selection(); pictureInPicture.toggle() } label: {
-                    Label(
-                        pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
-                        systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
-                    )
-                }
-                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+                ControlMenuItem.action(
+                    pictureInPicture.isActive ? String(localized: "Exit Picture in Picture") : String(localized: "Picture in Picture"),
+                    systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter",
+                    isDisabled: !pictureInPicture.isPossible && !pictureInPicture.isActive
+                ) { AppHaptics.selection(); pictureInPicture.toggle() }
             }
-            Menu("Display Size") {
-                displayModeButton(.fitDisplay, label: "Fit Display", systemImage: "rectangle.arrowtriangle.2.inward")
-                displayModeButton(.fillScreen, label: "Fill Screen", systemImage: "rectangle.arrowtriangle.2.outward")
+            switchMacMenuItems
+            ControlMenuItem.submenu(String(localized: "Display Size")) {
+                displayModeMenuItem(.fitDisplay, title: String(localized: "Fit Display"), systemImage: "rectangle.arrowtriangle.2.inward")
+                displayModeMenuItem(.fillScreen, title: String(localized: "Fill Screen"), systemImage: "rectangle.arrowtriangle.2.outward")
             }
             if displayLayoutViewModel.displays.count > 1 {
-                Menu("Switch Display") {
-                    ForEach(displayLayoutViewModel.displays) { display in
-                        Button { AppHaptics.selection(); requestDisplaySwitch(to: display.id) } label: {
-                            Label(display.name, systemImage: displayLayoutViewModel.selectedDisplayID == display.id ? "checkmark" : "display")
-                        }
+                ControlMenuItem.submenu(String(localized: "Switch Display")) {
+                    for display in displayLayoutViewModel.displays {
+                        ControlMenuItem.action(
+                            display.name,
+                            systemImage: displayLayoutViewModel.selectedDisplayID == display.id ? "checkmark" : "display"
+                        ) { AppHaptics.selection(); requestDisplaySwitch(to: display.id) }
                     }
                 }
             }
-            Button { AppHaptics.selection(); environment.showsStatsOverlay.toggle() } label: {
-                Label(environment.showsStatsOverlay ? "Hide Stats" : "Stats", systemImage: "chart.bar")
+            ControlMenuItem.action(
+                environment.showsStatsOverlay ? String(localized: "Hide Stats") : String(localized: "Stats"),
+                systemImage: "chart.bar"
+            ) { AppHaptics.selection(); environment.showsStatsOverlay.toggle() }
+            ControlMenuItem.action(String(localized: "Controls & Help"), systemImage: "questionmark.circle") { AppHaptics.selection(); showsControlsHelp = true }
+            ControlMenuItem.section {
+                ControlMenuItem.action(String(localized: "Disconnect"), systemImage: "xmark.circle", isDestructive: true) { AppHaptics.selection(); onClose() }
             }
-            Button { AppHaptics.selection(); showsControlsHelp = true } label: {
-                Label("Controls & Help", systemImage: "questionmark.circle")
-            }
-            Divider()
-            Button(role: .destructive) { AppHaptics.selection(); onClose() } label: { Label("Disconnect", systemImage: "xmark.circle") }
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: "ellipsis").font(.system(size: 18, weight: .regular))
@@ -1542,7 +1647,7 @@ struct MirrorFullscreenStreamView: View {
             // Reset-zoom affordance — appears only when zoomed (either zoom model).
             if viewportZoom > 1.05 || previewZoom > 1.05 {
                 modernBarButton(icon: "arrow.down.right.and.arrow.up.left") {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { resetModernZoom() }
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) { resetModernZoom() }
                 }
                 .accessibilityLabel("Reset zoom")
             }
@@ -1733,20 +1838,27 @@ struct MirrorFullscreenStreamView: View {
                                     }
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(.white.opacity(0.88))
-                                    .frame(minHeight: 36)
+                                    .frame(minHeight: ControlDesign.minTouchTarget)
 
                                     Button("Forget Saved") {
                                         AppHaptics.selection()
-                                        if let key = unlockHostKey {
-                                            MacUnlockCredentialStore.deletePassword(for: key)
+                                        confirmsForgetUnlockPassword = true
+                                    }
+                                    .confirmationDialog("Forget the saved password?", isPresented: $confirmsForgetUnlockPassword, titleVisibility: .visible) {
+                                        Button("Forget Password", role: .destructive) {
+                                            if let key = unlockHostKey {
+                                                MacUnlockCredentialStore.deletePassword(for: key)
+                                            }
+                                            hasSavedUnlockPassword = false
+                                            showsManualUnlockField = true
+                                            unlockAuthError = nil
                                         }
-                                        hasSavedUnlockPassword = false
-                                        showsManualUnlockField = true
-                                        unlockAuthError = nil
+                                    } message: {
+                                        Text("You’ll type your Mac password to unlock \(macName) next time.")
                                     }
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(.white.opacity(0.55))
-                                    .frame(minHeight: 36)
+                                    .frame(minHeight: ControlDesign.minTouchTarget)
                                 }
                             } else {
                                 Text("Enter your Mac login password to unlock remotely.")
@@ -1834,7 +1946,7 @@ struct MirrorFullscreenStreamView: View {
                                             .font(.footnote.weight(.semibold))
                                             .foregroundStyle(.white.opacity(0.88))
                                     }
-                                    .frame(minHeight: 36)
+                                    .frame(minHeight: ControlDesign.minTouchTarget)
                                 }
                             }
 
@@ -1848,7 +1960,7 @@ struct MirrorFullscreenStreamView: View {
                                     Label("Refresh", systemImage: "arrow.clockwise")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white.opacity(0.9))
-                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
                                         .background(Color.white.opacity(0.08), in: Capsule())
                                         .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6) }
                                 }
@@ -1861,7 +1973,7 @@ struct MirrorFullscreenStreamView: View {
                                     Text(onMinimize != nil ? "Back to Macs" : "Disconnect")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white.opacity(0.75))
-                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
                                         .background(Color.white.opacity(0.05), in: Capsule())
                                         .overlay { Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6) }
                                 }
@@ -1989,27 +2101,27 @@ struct MirrorFullscreenStreamView: View {
     }
 
     private func captureScreenshot() {
-        if let pixelBuffer = rendererVM.latestPixelBuffer {
-            do {
-                let url = try screenshotService.capture(pixelBuffer: pixelBuffer)
-                screenshotStatus = "Screenshot saved: \(url.lastPathComponent)"
-            } catch {
-                screenshotStatus = "Couldn’t save the screenshot"
-            }
-        } else {
-            screenshotStatus = "No picture to capture yet"
+        guard let pixelBuffer = activeVideoRenderer.latestPixelBuffer else {
+            showTransientStatus(String(localized: "No picture to capture yet"))
+            return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { screenshotStatus = "" }
+        do {
+            let url = try screenshotService.capture(pixelBuffer: pixelBuffer)
+            showTransientStatus(String(localized: "Screenshot saved: \(url.lastPathComponent)"))
+        } catch {
+            showTransientStatus(String(localized: "Couldn’t save the screenshot"))
+        }
     }
 
     @ViewBuilder
     private func videoLayer(viewSize: CGSize) -> some View {
 #if canImport(UIKit) && !os(macOS)
+        let rendered = activeVideoRenderer
         ZStack {
             VideoFrameRendererView(
-                pixelBuffer: rendererVM.latestPixelBuffer,
+                pixelBuffer: rendered.latestPixelBuffer,
                 displayMode: interactionVM.displayMode,
-                renderer: rendererVM,
+                renderer: rendered,
                 pictureInPicture: pictureInPicture
             )
                 .scaleEffect(viewportZoom, anchor: .center)
@@ -2145,7 +2257,7 @@ struct MirrorFullscreenStreamView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 18)
-                        .frame(minHeight: 42)
+                        .frame(minHeight: ControlDesign.minTouchTarget)
                         .background(Color.white, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -2251,20 +2363,8 @@ struct MirrorFullscreenStreamView: View {
         }
 
         if displayLayoutViewModel.displays.count > 1 {
-            Menu {
-                ForEach(displayLayoutViewModel.displays) { display in
-                    Button {
-                        requestDisplaySwitch(to: display.id)
-                    } label: {
-                        if displayLayoutViewModel.selectedDisplayID == display.id {
-                            Label(display.name, systemImage: "checkmark")
-                        } else {
-                            Text(display.name)
-                        }
-                    }
-                    .disabled(displayLayoutViewModel.selectedDisplayID == display.id)
-                }
-                Button(multiActive ? "Show one display" : "Show all displays", systemImage: "rectangle.on.rectangle", action: toggleMultiDisplay)
+            ControlUIKitMenu(accessibilityLabel: String(localized: "Displays")) {
+                displaysMenuItems
             } label: {
                 ControlSessionLabel(title: "Displays", symbol: "display.2")
             }
@@ -2274,6 +2374,7 @@ struct MirrorFullscreenStreamView: View {
         if let onOpenApps, sessionCoordinator.negotiatedCapabilities?.supportsAppStreaming == true {
             ControlSessionButton(title: "Apps", symbol: "macwindow") {
                 AppHaptics.selection()
+                exitMultiDisplay(notifyHost: true)
                 onOpenApps()
             }
         }
@@ -2312,154 +2413,196 @@ struct MirrorFullscreenStreamView: View {
         .tint(.white)
     }
 
-    private func mirrorMoreMenu<LabelContent: View>(
-        @ViewBuilder label: () -> LabelContent
-    ) -> some View {
-        Menu {
-            if let onSwitchMac, switchableMacs.count > 1 {
-                Menu {
-                    ForEach(switchableMacs) { option in
-                        Button {
-                            guard !option.isCurrent else { return }
-                            AppHaptics.selection()
-                            onSwitchMac(option.id)
-                        } label: {
-                            if option.isCurrent {
-                                Label("\(option.name) · \(option.subtitle)", systemImage: "checkmark")
-                            } else {
-                                Label("\(option.name) · \(option.subtitle)", systemImage: option.symbol)
-                            }
-                        }
-                        .disabled(option.isCurrent)
+    /// Mac switcher entries shared by the More menus.
+    @ControlMenuBuilder
+    private var switchMacMenuItems: [ControlMenuItem] {
+        if let onSwitchMac, switchableMacs.count > 1 {
+            ControlMenuItem.submenu(String(localized: "Switch Mac"), systemImage: "laptopcomputer.and.iphone") {
+                for option in switchableMacs {
+                    ControlMenuItem.action(
+                        "\(option.name) · \(option.subtitle)",
+                        systemImage: option.isCurrent ? "checkmark" : option.symbol,
+                        isDisabled: option.isCurrent
+                    ) {
+                        guard !option.isCurrent else { return }
+                        AppHaptics.selection()
+                        onSwitchMac(option.id)
                     }
-                } label: { Label("Switch Mac", systemImage: "laptopcomputer.and.iphone") }
-            }
-            Menu {
-                displayModeButton(.fitDisplay, label: "Fit Display", systemImage: "rectangle.arrowtriangle.2.inward")
-                displayModeButton(.fillScreen, label: "Fill Screen", systemImage: "rectangle.arrowtriangle.2.outward")
-                Button("Reset zoom", systemImage: "1.magnifyingglass") {
-                    viewportZoom = 1
-                    viewportOffset = .zero
                 }
-                Button("Take screenshot", systemImage: "camera", action: captureScreenshot)
-            } label: { Label("Picture", systemImage: "photo.on.rectangle") }
-            if RemotePictureInPictureController.isSupported {
-                Button(
-                    pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
-                    systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
-                ) {
-                    AppHaptics.selection()
-                    pictureInPicture.toggle()
-                }
-                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
             }
-            if effectiveSessionMode != .viewOnly {
-                Menu {
-                    Button("Terminal", systemImage: "terminal") { isTerminalModePresented = true }
-                    Button(isFullScreenTrackpadOnly ? "Exit Full-Screen Trackpad" : "Full-Screen Trackpad", systemImage: "rectangle.and.hand.point.up.left") {
+        }
+    }
+
+    private func displayModeMenuItem(
+        _ mode: DisplayMappingEngine.DisplayMode,
+        title: String,
+        systemImage: String
+    ) -> ControlMenuItem {
+        let isCurrent = interactionVM.displayMode == mode
+        return .action(title, systemImage: isCurrent ? "checkmark" : systemImage, isDisabled: isCurrent) {
+            AppHaptics.selection()
+            resetModernZoom()
+            interactionVM.displayMode = mode
+        }
+    }
+
+    @ControlMenuBuilder
+    private var displaysMenuItems: [ControlMenuItem] {
+        for display in displayLayoutViewModel.displays {
+            let isSelected = displayLayoutViewModel.selectedDisplayID == display.id
+            ControlMenuItem.action(display.name, systemImage: isSelected ? "checkmark" : nil, isDisabled: isSelected && !multiActive) {
+                requestDisplaySwitch(to: display.id)
+            }
+        }
+        if sessionCoordinator.negotiatedCapabilities?.supportsMultiDisplay == true {
+            ControlMenuItem.action(
+                multiActive ? String(localized: "Show one display") : String(localized: "Show all displays"),
+                systemImage: "rectangle.on.rectangle"
+            ) { toggleMultiDisplay() }
+        }
+    }
+
+    /// Built by UIKit each time the menu opens and never rebuilt while open, so the
+    /// constant session updates can no longer reset the menu or its Tools submenu.
+    @ControlMenuBuilder
+    private var mirrorMoreMenuItems: [ControlMenuItem] {
+        switchMacMenuItems
+        ControlMenuItem.submenu(String(localized: "Picture"), systemImage: "photo.on.rectangle") {
+            displayModeMenuItem(.fitDisplay, title: String(localized: "Fit Display"), systemImage: "rectangle.arrowtriangle.2.inward")
+            displayModeMenuItem(.fillScreen, title: String(localized: "Fill Screen"), systemImage: "rectangle.arrowtriangle.2.outward")
+            ControlMenuItem.action(String(localized: "Reset zoom"), systemImage: "1.magnifyingglass") {
+                viewportZoom = 1
+                viewportOffset = .zero
+            }
+            ControlMenuItem.action(String(localized: "Take screenshot"), systemImage: "camera") { captureScreenshot() }
+        }
+        if RemotePictureInPictureController.isSupported {
+            ControlMenuItem.action(
+                pictureInPicture.isActive ? String(localized: "Exit Picture in Picture") : String(localized: "Picture in Picture"),
+                systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter",
+                isDisabled: !pictureInPicture.isPossible && !pictureInPicture.isActive
+            ) {
+                AppHaptics.selection()
+                pictureInPicture.toggle()
+            }
+        }
+        if effectiveSessionMode != .viewOnly {
+            ControlMenuItem.submenu(String(localized: "Tools"), systemImage: "wrench.and.screwdriver") {
+                ControlMenuItem.section {
+                    ControlMenuItem.action(String(localized: "Terminal"), systemImage: "terminal") { isTerminalModePresented = true }
+                    ControlMenuItem.action(
+                        isFullScreenTrackpadOnly ? String(localized: "Exit Full-Screen Trackpad") : String(localized: "Full-Screen Trackpad"),
+                        systemImage: "rectangle.and.hand.point.up.left"
+                    ) {
                         AppHaptics.selection()
                         activeDeckMode = nil
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
                             isFullScreenTrackpadOnly.toggle()
                         }
                     }
-                    Button(isSimulatorTouchMode ? "Exit Simulator Touch Mode" : "iOS Simulator Touch Mode", systemImage: "hand.draw") {
+                    ControlMenuItem.action(
+                        isSimulatorTouchMode ? String(localized: "Exit Simulator Touch Mode") : String(localized: "iOS Simulator Touch Mode"),
+                        systemImage: "hand.draw"
+                    ) {
                         AppHaptics.selection()
                         isSimulatorTouchMode.toggle()
-                        screenshotStatus = isSimulatorTouchMode
+                        showTransientStatus(isSimulatorTouchMode
                             ? String(localized: "Simulator Touch on · 1-finger drag swipes directly")
-                            : String(localized: "Simulator Touch off")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { screenshotStatus = "" }
+                            : String(localized: "Simulator Touch off"), duration: 2.5)
                     }
-                    Button("Mission Control", systemImage: "macwindow.on.rectangle") {
+                    ControlMenuItem.action(String(localized: "Mission Control"), systemImage: "macwindow.on.rectangle") {
                         interactionVM.sendKey(keyCode: 126, action: .down, modifiers: [.control])
                         interactionVM.sendKey(keyCode: 126, action: .up, modifiers: [.control])
                     }
-                    Button("Previous Desktop", systemImage: "chevron.left.2") {
+                    ControlMenuItem.action(String(localized: "Previous Desktop"), systemImage: "chevron.left.2") {
                         interactionVM.sendKey(keyCode: 123, action: .down, modifiers: [.control])
                         interactionVM.sendKey(keyCode: 123, action: .up, modifiers: [.control])
                     }
-                    Button("Next Desktop", systemImage: "chevron.right.2") {
+                    ControlMenuItem.action(String(localized: "Next Desktop"), systemImage: "chevron.right.2") {
                         interactionVM.sendKey(keyCode: 124, action: .down, modifiers: [.control])
                         interactionVM.sendKey(keyCode: 124, action: .up, modifiers: [.control])
                     }
-                    Button(annotationStore.isVisible ? "Hide annotation" : "Annotate", systemImage: "pencil.tip") {
-                        annotationStore.isVisible.toggle()
-                    }
-                    Button("Send File to Mac…", systemImage: "arrow.up.doc") {
+                    ControlMenuItem.action(
+                        annotationStore.isVisible ? String(localized: "Hide annotation") : String(localized: "Annotate"),
+                        systemImage: "pencil.tip"
+                    ) { annotationStore.isVisible.toggle() }
+                    ControlMenuItem.action(String(localized: "Send File to Mac…"), systemImage: "arrow.up.doc") {
                         AppHaptics.selection()
                         fileTransfer.isImporterPresented = true
                     }
 #if canImport(PhotosUI) && os(iOS)
-                    Button("Send Photo or Video…", systemImage: "photo.on.rectangle") {
+                    ControlMenuItem.action(String(localized: "Send Photo or Video…"), systemImage: "photo.on.rectangle") {
                         AppHaptics.selection()
                         isPhotoPickerPresented = true
                     }
 #endif
-                    Button("Paste from iPhone (⌘V)", systemImage: "doc.on.clipboard.fill") {
+                    ControlMenuItem.action(String(localized: "Paste from iPhone (⌘V)"), systemImage: "doc.on.clipboard.fill") {
                         pastePhoneClipboardToMac()
                     }
-                    #if !VAMP_APP_STORE || VAMP_CONTROL_APP
-                    Button("Send clipboard to Mac", systemImage: "doc.on.clipboard") { clipboardSync.pushToHost() }
-                    Button("Get clipboard from Mac", systemImage: "arrow.down.doc") { clipboardSync.requestFromHost() }
-                    #endif
-                    Divider()
-                    Button("Lock Mac", systemImage: "lock") {
+#if !VAMP_APP_STORE || VAMP_CONTROL_APP
+                    ControlMenuItem.action(String(localized: "Send clipboard to Mac"), systemImage: "doc.on.clipboard") { clipboardSync.pushToHost() }
+                    ControlMenuItem.action(String(localized: "Get clipboard from Mac"), systemImage: "arrow.down.doc") { clipboardSync.requestFromHost() }
+#endif
+                }
+                ControlMenuItem.section {
+                    ControlMenuItem.action(String(localized: "Lock Mac"), systemImage: "lock") {
                         AppHaptics.selection()
                         _ = sessionCoordinator.sendShortcut(.lockScreen)
                     }
-                    Button("Put Mac to Sleep", systemImage: "moon.zzz") {
+                    ControlMenuItem.action(String(localized: "Put Mac to Sleep"), systemImage: "moon.zzz") {
                         AppHaptics.selection()
                         if sessionCoordinator.sendShortcut(.sleepMac) {
-                            screenshotStatus = String(localized: "Putting Mac to sleep…")
+                            showTransientStatus(String(localized: "Putting Mac to sleep…"))
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                                 onClose()
                             }
                         }
                     }
-                } label: { Label("Tools", systemImage: "wrench.and.screwdriver") }
-            }
-            if displayLayoutViewModel.displays.count > 1 {
-                Menu {
-                    ForEach(displayLayoutViewModel.displays) { display in
-                        Button {
-                            requestDisplaySwitch(to: display.id)
-                        } label: {
-                            if displayLayoutViewModel.selectedDisplayID == display.id {
-                                Label(display.name, systemImage: "checkmark")
-                            } else {
-                                Text(display.name)
-                            }
-                        }
-                        .disabled(displayLayoutViewModel.selectedDisplayID == display.id)
-                    }
-                    Button(multiActive ? "Show one display" : "Show all displays", systemImage: "rectangle.on.rectangle", action: toggleMultiDisplay)
-                } label: { Label("Displays", systemImage: "display.2") }
-            }
-            if let onOpenApps, sessionCoordinator.negotiatedCapabilities?.supportsAppStreaming == true {
-                Button("Apps", systemImage: "macwindow") {
-                    AppHaptics.selection()
-                    onOpenApps()
                 }
             }
-            Button("Mouse & keyboard", systemImage: "magicmouse") { isBluetoothStatusPresented = true }
-            Button(audioRenderer.isMuted ? "Unmute audio" : "Mute audio", systemImage: "speaker.wave.2") { audioRenderer.isMuted.toggle() }
-            if environment.showsStatsOverlay {
-                Button(isStatsVisible ? "Hide stats" : "Show stats", systemImage: "gauge.with.dots.needle.67percent") {
-                    isStatsVisible.toggle()
-                }
+        }
+        if displayLayoutViewModel.displays.count > 1 {
+            ControlMenuItem.submenu(String(localized: "Displays"), systemImage: "display.2") {
+                displaysMenuItems
             }
-            Button("Hide controls", systemImage: "eye.slash") {
-                activeDeckMode = nil
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { isControlsHidden = true }
-            }
-            Button("Controls & help", systemImage: "questionmark.circle") {
+        }
+        if let onOpenApps, sessionCoordinator.negotiatedCapabilities?.supportsAppStreaming == true {
+            ControlMenuItem.action(String(localized: "Apps"), systemImage: "macwindow") {
                 AppHaptics.selection()
-                sessionTipSeen = true
-                showsControlsHelp = true
+                exitMultiDisplay(notifyHost: true)
+                onOpenApps()
             }
-            Divider()
-            Button("Disconnect", systemImage: "xmark.circle", role: .destructive, action: onClose)
+        }
+        ControlMenuItem.action(String(localized: "Mouse & keyboard"), systemImage: "magicmouse") { isBluetoothStatusPresented = true }
+        ControlMenuItem.action(
+            audioRenderer.isMuted ? String(localized: "Unmute audio") : String(localized: "Mute audio"),
+            systemImage: "speaker.wave.2"
+        ) { audioRenderer.isMuted.toggle() }
+        if environment.showsStatsOverlay {
+            ControlMenuItem.action(
+                isStatsVisible ? String(localized: "Hide stats") : String(localized: "Show stats"),
+                systemImage: "gauge.with.dots.needle.67percent"
+            ) { isStatsVisible.toggle() }
+        }
+        ControlMenuItem.action(String(localized: "Hide controls"), systemImage: "eye.slash") {
+            activeDeckMode = nil
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { isControlsHidden = true }
+        }
+        ControlMenuItem.action(String(localized: "Controls & help"), systemImage: "questionmark.circle") {
+            AppHaptics.selection()
+            sessionTipSeen = true
+            showsControlsHelp = true
+        }
+        ControlMenuItem.section {
+            ControlMenuItem.action(String(localized: "Disconnect"), systemImage: "xmark.circle", isDestructive: true) { onClose() }
+        }
+    }
+
+    private func mirrorMoreMenu<LabelContent: View>(
+        @ViewBuilder label: () -> LabelContent
+    ) -> some View {
+        ControlUIKitMenu(accessibilityLabel: String(localized: "More options")) {
+            mirrorMoreMenuItems
         } label: {
             label()
         }
@@ -2472,9 +2615,13 @@ struct MirrorFullscreenStreamView: View {
     }()
 
     private func showTransientStatus(_ message: String, duration: TimeInterval = 3.0) {
-        screenshotStatus = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
-            if screenshotStatus == message { screenshotStatus = "" }
+        transientStatusTask?.cancel()
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { screenshotStatus = message }
+        AccessibilityNotification.Announcement(message).post()
+        transientStatusTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { screenshotStatus = "" }
         }
     }
 
@@ -2539,7 +2686,7 @@ struct MirrorFullscreenStreamView: View {
                         Text("Decline")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white.opacity(0.88))
-                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
                             .background(Color.white.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -2551,7 +2698,7 @@ struct MirrorFullscreenStreamView: View {
                         Text("Accept")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
                             .background(ControlDesign.primary, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -2650,6 +2797,7 @@ struct MirrorFullscreenStreamView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                                 .frame(width: 28, height: 28)
                                 .background(Color.white.opacity(0.12), in: Circle())
+                                .controlHitTarget()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Cancel transfer")
@@ -2665,6 +2813,7 @@ struct MirrorFullscreenStreamView: View {
                                     .padding(.horizontal, 12)
                                     .frame(minHeight: 28)
                                     .background(ControlDesign.primary, in: Capsule())
+                                    .controlHitTarget()
                             }
                             .buttonStyle(.plain)
                         }
@@ -2677,6 +2826,7 @@ struct MirrorFullscreenStreamView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                                 .frame(width: 28, height: 28)
                                 .background(Color.white.opacity(0.12), in: Circle())
+                                .controlHitTarget()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Dismiss")
@@ -2726,6 +2876,7 @@ struct MirrorFullscreenStreamView: View {
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 34, height: 34)
                     .background(Color.white.opacity(0.14), in: Circle())
+                    .controlHitTarget()
             }
             .buttonStyle(ControlPressStyle())
             .accessibilityLabel("Cancel dictation")
@@ -2740,6 +2891,7 @@ struct MirrorFullscreenStreamView: View {
                     .padding(.horizontal, 12)
                     .frame(minHeight: 34)
                     .background(ControlDesign.primary, in: Capsule())
+                    .controlHitTarget()
             }
             .buttonStyle(ControlPressStyle())
         }
@@ -2762,10 +2914,7 @@ struct MirrorFullscreenStreamView: View {
     private func pastePhoneClipboardToMac() {
         guard effectiveSessionMode != .viewOnly else { return }
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
-            screenshotStatus = String(localized: "Clipboard is empty")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                if screenshotStatus == String(localized: "Clipboard is empty") { screenshotStatus = "" }
-            }
+            showTransientStatus(String(localized: "Clipboard is empty"), duration: 2)
             return
         }
         AppHaptics.selection()
@@ -2782,10 +2931,7 @@ struct MirrorFullscreenStreamView: View {
         #else
         interactionVM.sendText(text)
         #endif
-        screenshotStatus = String(localized: "Pasted from iPhone")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            if screenshotStatus == String(localized: "Pasted from iPhone") { screenshotStatus = "" }
-        }
+        showTransientStatus(String(localized: "Pasted from iPhone"), duration: 2)
     }
 
     private func mirrorInputDeck(
@@ -2959,9 +3105,35 @@ struct MirrorFullscreenStreamView: View {
         }
     }
 
+    private func requestDesktopReturn(to displayID: String) {
+        guard sessionCoordinator.negotiatedCapabilities?.supportsAppStreaming == true,
+              let sessionID = sessionCoordinator.activeSessionID,
+              sessionCoordinator.phase == .receiving || sessionCoordinator.phase == .waitingForMedia else {
+            requestDisplaySwitch(to: displayID)
+            return
+        }
+        exitMultiDisplay(notifyHost: false)
+        displayLayoutViewModel.beginDisplaySwitch(to: displayID)
+        let request = StreamTargetSwitchRequestMessage(
+            sessionID: sessionID,
+            target: .display(displayID),
+            launchIfNeeded: false,
+            senderDeviceID: environment.clientIdentity.id
+        )
+        do {
+            try environment.webRTCSessionManager.sendDataMessage(try DataChannelEnvelope.streamTargetSwitch(request))
+        } catch {
+            displayLayoutViewModel.failDisplaySwitch(
+                reason: "Could not return to the desktop.",
+                fallbackID: displayLayoutViewModel.hostSelectedDisplayID
+            )
+        }
+    }
+
     private func requestDisplaySwitch(to displayID: String) {
         guard let sessionID = sessionCoordinator.activeSessionID else { return }
         guard sessionCoordinator.phase == .receiving || sessionCoordinator.phase == .waitingForMedia else { return }
+        exitMultiDisplay(notifyHost: false)
         displayLayoutViewModel.beginDisplaySwitch(to: displayID)
         let message = DisplaySwitchRequestMessage(
             sessionID: sessionID,

@@ -551,9 +551,20 @@ final class VideoFrameReassembler: @unchecked Sendable {
     private func evictExpired() {
         let cutoff = Date().addingTimeInterval(-2)
         assemblies = assemblies.filter { $0.value.createdAt >= cutoff }
-        if assemblies.count > 4 {
-            let oldest = assemblies.min { $0.value.createdAt < $1.value.createdAt }?.key
-            if let oldest { assemblies.removeValue(forKey: oldest) }
+        // Enforce a per-display cap of 4 in-flight frames so simultaneous multi-display
+        // IDR keyframes don't evict each other, plus a global safety ceiling of 16.
+        let perDisplayKeys = Dictionary(grouping: assemblies.keys, by: \.displayID)
+        for (_, keys) in perDisplayKeys where keys.count > 4 {
+            let sorted = keys.sorted {
+                (assemblies[$0]?.createdAt ?? .distantPast) < (assemblies[$1]?.createdAt ?? .distantPast)
+            }
+            for key in sorted.prefix(keys.count - 4) {
+                assemblies.removeValue(forKey: key)
+            }
+        }
+        while assemblies.count > 16 {
+            guard let oldest = assemblies.min(by: { $0.value.createdAt < $1.value.createdAt })?.key else { break }
+            assemblies.removeValue(forKey: oldest)
         }
     }
 }

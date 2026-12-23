@@ -132,7 +132,7 @@ struct MacKeyboardHelp: View {
             Text("Keyboard shortcuts").font(.title2.weight(.semibold))
             Text("Click the stream to send typing and arrows to the remote Mac. Click a local field or open a sheet to type on this Mac.")
             Text("Kept on this Mac").font(.headline)
-            Text("⌘Q Quit · ⌘M Minimize · ⌘H Hide · ⌘, Settings\n⇧⌘D Disconnect\n⌘R Refresh hosts (outside a session)")
+            Text("⌘Q Quit · ⌘M Minimize · ⌘H Hide · ⌘, Settings\n⇧⌘D Disconnect\n⌃⌥[ / ⌃⌥] Switch remote display\n⌘R Refresh hosts (outside a session)")
             Toggle("Use ⌘0 / ⌘1 / ⌘2 for local display sizing", isOn: $keepsDisplayShortcutsLocal)
             Text(keepsDisplayShortcutsLocal
                 ? "⌘0 Fit · ⌘1 Fill · ⌘2 Actual Size. Saved for this connection."

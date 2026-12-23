@@ -212,6 +212,14 @@ public struct AdaptiveStreamingController: Sendable {
         self.currentFrameRate = max(15, preferredFrameRate)
     }
 
+    /// Whether capture should wait instead of encoding another frame: half a second of video
+    /// is already queued to send. Skipping before the encoder costs frame rate; queueing costs
+    /// lag that grows without bound on a link slower than the minimum bitrate. The floor keeps
+    /// one keyframe burst from pausing a low-bitrate stream.
+    public static func shouldHoldCapture(bufferedBytes: UInt64, bitrate: Int) -> Bool {
+        bufferedBytes > UInt64(max(400_000, bitrate / 16))
+    }
+
     public mutating func observe(
         bufferedBytes: UInt64,
         lossPermille: Int = 0,

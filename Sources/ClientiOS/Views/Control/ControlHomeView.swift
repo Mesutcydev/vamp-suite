@@ -8,6 +8,7 @@ import SharedUtilities
 /// session as a little live preview of the Mac, then `ls macs`. Every row is a button.
 /// Sync, built-in Mac Screen Sharing, and Companion stay separate protocols; their rows share one library.
 struct ControlHomeView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let environment: ClientAppEnvironment
     @ObservedObject var appLock: AppLockService
     @ObservedObject private var hosts: HostsListViewModel
@@ -32,6 +33,10 @@ struct ControlHomeView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Set when leaving the app browser for the desktop, so the desktop view asks the host for its display back.
     @State private var restoresDesktop = false
+    /// Real desktop state captured before opening the app browser (protects against older hosts
+    /// that replace `displayLayout` with a synthetic window descriptor while streaming an app).
+    @State private var savedDesktopDisplayID: String?
+    @State private var savedDesktopLayout: DisplayLayout?
     @State private var showsAddMac = false
     /// Preferred tab when opening Add a Mac (e.g. from Screen Sharing checklist CTA).
     @State private var preferredAddMacSource: ControlMacSource? = nil
@@ -176,11 +181,11 @@ struct ControlHomeView: View {
                 }
             }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { layoutSize = $0 }
-            .animation(.smooth, value: fold)
-            .animation(.smooth, value: isWide)
-            .animation(.smooth, value: notice)
-            .animation(.smooth, value: isLive)
-            .animation(.smooth, value: isShowingConnectionProgress)
+            .controlAnimation(.smooth, value: fold)
+            .controlAnimation(.smooth, value: isWide)
+            .controlAnimation(.smooth, value: notice)
+            .controlAnimation(.smooth, value: isLive)
+            .controlAnimation(.smooth, value: isShowingConnectionProgress)
             .task(id: isLive) {
                 // Keeps each Mac's card close to its screen as the session ends. Desktop sessions
                 // only: an app-window session is not a picture of the Mac. Skip while backgrounded
@@ -295,7 +300,7 @@ struct ControlHomeView: View {
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .animation(.smooth, value: addsMacOnPage)
+        .controlAnimation(.smooth, value: addsMacOnPage)
         .onChange(of: fold) { _, fold in
             // Folding closed or into a laptop mid-flow carries on as the usual sheet.
             if addsMacOnPage, fold?.isVertical != true {
@@ -374,7 +379,9 @@ struct ControlHomeView: View {
                 MirrorFullscreenStreamView(environment: environment, rendererVM: renderer, statsVM: stats,
                                            pictureInPicture: pictureInPicture,
                                            onClose: closeSession, onOpenApps: openApps,
-                                           restoresDesktop: restoresDesktop, onMinimize: minimizeSession,
+                                           restoresDesktop: restoresDesktop,
+                                           restoreDisplayID: restoresDesktop ? savedDesktopDisplayID : nil,
+                                           onMinimize: minimizeSession,
                                            switchableMacs: switchableMacs, onSwitchMac: switchToMac)
                     .ignoresSafeArea(.container)
                     .preferredColorScheme(.dark)
@@ -558,6 +565,11 @@ struct ControlHomeView: View {
                     destination = .sync
                 }
                 AppHaptics.selection()
+            case .error where coordinator.isRecoveringTransport && destination == .sync && !pictureInPicture.isActive:
+                // A brief drop: the session stays open and says so itself. If the socket does
+                // not come back, the full reconnect moves to .idle and leaves through Home.
+                notice = coordinator.errorMessage
+                usage.stopSession()
             case .error:
                 connectingHost = nil
                 pendingPostConnectShortcut = nil
@@ -774,7 +786,7 @@ struct ControlHomeView: View {
                 onRefresh: { Task { await refresh() } },
                 onOpenGuide: { guideTopic = $0 },
                 onDismiss: {
-                    withAnimation(.snappy) { checklistDismissed = true }
+                    withAnimation(reduceMotion ? nil : .snappy) { checklistDismissed = true }
                 }
             )
             .controlAppear(appeared, delay: 0.14)
@@ -1489,12 +1501,21 @@ struct ControlHomeView: View {
         usage.stopSession()
         destination = nil
         activeScreenSharing = nil
+        savedDesktopDisplayID = nil
+        savedDesktopLayout = nil
         companion.disconnect()
         Task { await coordinator.endSession() }
     }
 
     /// Desktop → app windows, from the session's Apps control. The same session carries both.
     private func openApps() {
+        let layoutVM = environment.displayLayoutViewModel
+        if !layoutVM.displays.isEmpty {
+            savedDesktopLayout = layoutVM.layout
+        }
+        savedDesktopDisplayID = layoutVM.hostSelectedDisplayID
+            ?? layoutVM.selectedDisplayID
+            ?? layoutVM.primaryDisplay?.id
         restoresDesktop = false
         destination = .apps
     }
@@ -1505,6 +1526,11 @@ struct ControlHomeView: View {
               capabilities.supportsMultiDisplay, !coordinator.appStreamingOnlySession else {
             closeSession()
             return
+        }
+        if let savedDisplayID = savedDesktopDisplayID,
+           environment.displayLayoutViewModel.layout?.display(withID: savedDisplayID) == nil,
+           let savedLayout = savedDesktopLayout {
+            environment.displayLayoutViewModel.update(layout: savedLayout)
         }
         restoresDesktop = true
         destination = .sync
@@ -2038,8 +2064,8 @@ struct ControlConnectionProgress: View {
         }
         .foregroundStyle(ControlDesign.ink).padding(ControlDesign.inset)
         .frame(maxWidth: ControlDesign.maxWidth).controlGlass(emphasis: .elevated)
-        .animation(.smooth, value: isApproved)
-        .animation(.smooth, value: hostConfirmation)
+        .controlAnimation(.smooth, value: isApproved)
+        .controlAnimation(.smooth, value: hostConfirmation)
     }
 
     private func fingerprintBox(label: LocalizedStringKey, value: String, accessibilityLabel: LocalizedStringKey) -> some View {

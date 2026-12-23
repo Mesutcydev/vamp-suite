@@ -1465,7 +1465,9 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     }
 
     private var layerMenuButton: some View {
-        Menu {
+        ControlStableMenu.stable(token: AnyHashable([
+            String(describing: layer), String(describing: mode), String(describing: theme),
+        ])) {
             ForEach(ControlMacKeyboardLayer.allCases) { candidate in
                 Button {
                     AppHaptics.selection()
@@ -1558,7 +1560,12 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     }
 
     private var gearMenuButton: some View {
-        Menu {
+        ControlStableMenu.stable(token: AnyHashable([
+            String(describing: layer), String(describing: mode), String(describing: theme),
+            String(describing: trackpadSpeed), String(describing: style),
+            String(onPasteClipboard != nil), String(isInputEnabled), String(hasActiveModifiers),
+            String(onDismiss != nil),
+        ])) {
             Section("Keyboard Theme") {
                 ForEach(ControlKeyboardTheme.allCases) { candidate in
                     Button {

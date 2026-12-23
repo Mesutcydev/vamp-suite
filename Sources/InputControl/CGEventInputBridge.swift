@@ -141,15 +141,20 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             }
             anchor = currentEvent.location
         }
-        var newPoint = CGPoint(x: anchor.x + deltaX, y: anchor.y + deltaY)
-        // Clamp to the confinement rect when streaming a single window, or the union
-        // of all displays otherwise, so a fast flick can't escape the streamed region.
         let bounds: CGRect
         if let rect, rect.size.width > 0, rect.size.height > 0 {
             bounds = CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
         } else {
             bounds = Self.globalDisplayBounds()
         }
+        let seededAnchor: CGPoint
+        if rect != nil, !bounds.isInfinite, !bounds.isNull, !bounds.contains(anchor) {
+            // Cursor is on another display after a switch; start relative moves from the active display's center.
+            seededAnchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        } else {
+            seededAnchor = anchor
+        }
+        var newPoint = CGPoint(x: seededAnchor.x + deltaX, y: seededAnchor.y + deltaY)
         if !bounds.isInfinite, !bounds.isNull {
             let maxX = max(bounds.minX, bounds.maxX - 1)
             let maxY = max(bounds.minY, bounds.maxY - 1)
@@ -235,13 +240,19 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             // absolute move and resync the relative-move anchor.
             withStateLock { _lastPostedPoint = cgPoint }
         } else {
-            cgPoint = CGEvent(source: nil)?.location ?? .zero
+            cgPoint = withStateLock { _lastPostedPoint } ?? (CGEvent(source: nil)?.location ?? .zero)
         }
         if let rect, rect.size.width > 0, rect.size.height > 0 {
-            let maxX = max(rect.origin.x, rect.origin.x + rect.size.width - 1)
-            let maxY = max(rect.origin.y, rect.origin.y + rect.size.height - 1)
-            cgPoint.x = min(max(cgPoint.x, rect.origin.x), maxX)
-            cgPoint.y = min(max(cgPoint.y, rect.origin.y), maxY)
+            let bounds = CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+            if point == nil, !bounds.contains(cgPoint) {
+                cgPoint = CGPoint(x: bounds.midX, y: bounds.midY)
+                withStateLock { _lastPostedPoint = cgPoint }
+            } else {
+                let maxX = max(bounds.minX, bounds.maxX - 1)
+                let maxY = max(bounds.minY, bounds.maxY - 1)
+                cgPoint.x = min(max(cgPoint.x, bounds.minX), maxX)
+                cgPoint.y = min(max(cgPoint.y, bounds.minY), maxY)
+            }
         }
 
         let cgButton = cgMouseButton(for: button)

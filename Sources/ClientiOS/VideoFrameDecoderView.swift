@@ -988,13 +988,7 @@ struct VideoFrameRendererView: UIViewRepresentable {
         context.coordinator.pictureInPicture = pictureInPicture
         pictureInPicture?.attach(to: view)
         if let renderer {
-            // Frames are published on the main actor; subscribe directly (no extra hop).
-            context.coordinator.cancellable = renderer.framePublisher
-                .sink { [weak view] buffer in view?.display(pixelBuffer: buffer) }
-            // The publisher does not replay. A frame decoded just before this view existed
-            // was never drawn, and a Mac screen that is not changing sends no other, so the
-            // picture stayed black until something moved on the Mac.
-            if let latest = renderer.latestPixelBuffer { view.display(pixelBuffer: latest) }
+            syncRendererSubscription(renderer, in: view, coordinator: context.coordinator)
         }
         return view
     }
@@ -1008,9 +1002,27 @@ struct VideoFrameRendererView: UIViewRepresentable {
         pictureInPicture?.attach(to: uiView)
         // With a renderer wired, frames arrive via the publisher subscription; don't
         // also drive from the (coalesced) @Published value.
-        if renderer == nil {
+        if let renderer {
+            syncRendererSubscription(renderer, in: uiView, coordinator: context.coordinator)
+        } else {
+            context.coordinator.cancellable?.cancel()
+            context.coordinator.cancellable = nil
+            context.coordinator.subscribedRendererID = nil
             uiView.display(pixelBuffer: pixelBuffer)
         }
+    }
+
+    private func syncRendererSubscription(_ renderer: VideoRendererViewModel, in view: VideoDisplayUIView, coordinator: Coordinator) {
+        let id = ObjectIdentifier(renderer)
+        guard coordinator.subscribedRendererID != id else { return }
+        coordinator.cancellable?.cancel()
+        coordinator.subscribedRendererID = id
+        // Frames are published on the main actor; subscribe directly (no extra hop).
+        coordinator.cancellable = renderer.framePublisher
+            .sink { [weak view] buffer in view?.display(pixelBuffer: buffer) }
+        // The publisher does not replay. Draw the latest decoded frame immediately so
+        // switching focus between displays never waits for motion or an IDR.
+        view.display(pixelBuffer: renderer.latestPixelBuffer)
     }
 
     static func dismantleUIView(_ uiView: VideoDisplayUIView, coordinator: Coordinator) {
@@ -1020,15 +1032,18 @@ struct VideoFrameRendererView: UIViewRepresentable {
         if let pip = coordinator.pictureInPicture, pip.isOwningLayer(uiView.displayLayer) {
             pip.preserveActiveView(uiView, cancellable: coordinator.cancellable)
             coordinator.cancellable = nil
+            coordinator.subscribedRendererID = nil
             return
         }
         coordinator.cancellable?.cancel()
         coordinator.cancellable = nil
+        coordinator.subscribedRendererID = nil
         uiView.display(pixelBuffer: nil)
     }
 
     final class Coordinator {
         var cancellable: AnyCancellable?
+        var subscribedRendererID: ObjectIdentifier?
         weak var pictureInPicture: RemotePictureInPictureController?
     }
 }
@@ -1162,6 +1177,9 @@ final class RemotePictureInPictureController: NSObject, ObservableObject {
 
     private func configureController(for layer: AVSampleBufferDisplayLayer) {
         VideoLayerPresenter.configureControlTimebase(for: layer)
+        // Where Picture in Picture is unsupported the initializer returns nil through a
+        // non-optional type, and touching the result crashed every session as it opened.
+        guard Self.isSupported else { return }
         let source = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: layer,
             playbackDelegate: self
@@ -1435,27 +1453,42 @@ struct VideoFrameRendererViewMac: NSViewRepresentable {
     func makeNSView(context: Context) -> VideoDisplayNSView {
         let view = VideoDisplayNSView()
         if let renderer {
-            context.coordinator.cancellable = renderer.framePublisher
-                .sink { [weak view] buffer in view?.display(pixelBuffer: buffer) }
-            if let latest = renderer.latestPixelBuffer { view.display(pixelBuffer: latest) }
+            syncRendererSubscription(renderer, in: view, coordinator: context.coordinator)
         }
         return view
     }
 
     func updateNSView(_ nsView: VideoDisplayNSView, context: Context) {
-        if renderer == nil {
+        if let renderer {
+            syncRendererSubscription(renderer, in: nsView, coordinator: context.coordinator)
+        } else {
+            context.coordinator.cancellable?.cancel()
+            context.coordinator.cancellable = nil
+            context.coordinator.subscribedRendererID = nil
             nsView.display(pixelBuffer: pixelBuffer)
         }
+    }
+
+    private func syncRendererSubscription(_ renderer: VideoRendererViewModel, in view: VideoDisplayNSView, coordinator: Coordinator) {
+        let id = ObjectIdentifier(renderer)
+        guard coordinator.subscribedRendererID != id else { return }
+        coordinator.cancellable?.cancel()
+        coordinator.subscribedRendererID = id
+        coordinator.cancellable = renderer.framePublisher
+            .sink { [weak view] buffer in view?.display(pixelBuffer: buffer) }
+        view.display(pixelBuffer: renderer.latestPixelBuffer)
     }
 
     static func dismantleNSView(_ nsView: VideoDisplayNSView, coordinator: Coordinator) {
         coordinator.cancellable?.cancel()
         coordinator.cancellable = nil
+        coordinator.subscribedRendererID = nil
         nsView.display(pixelBuffer: nil)
     }
 
     final class Coordinator {
         var cancellable: AnyCancellable?
+        var subscribedRendererID: ObjectIdentifier?
     }
 }
 
@@ -1493,26 +1526,27 @@ final class VideoDisplayNSView: NSView {
 
 // MARK: - Multi-display demux (Tier 4a, client)
 
-/// Drives the additional displays the host streams in parallel. The primary display keeps
-/// the screen's existing renderer (we just pin its filter to wire ID 0 while multi is on);
-/// each secondary (wire ID 1, 2, …) gets its own `VideoRendererViewModel` that filters the
-/// shared frame stream to its display, so all displays decode at once (live thumbnails,
-/// instant focus). The screen owns this as a `@StateObject`.
+/// Drives the additional displays the host streams in parallel. Wire 0 stays permanently on
+/// the screen's `primary` renderer; each secondary (wire ID 1, 2, 3) keeps its own persistent
+/// `VideoRendererViewModel` so every display decodes continuously and focus swaps never tear
+/// down a running decoder or feed cross-display delta frames into the wrong VTDecompressionSession.
 @MainActor
 final class MultiDisplayRenderer: ObservableObject {
-    /// The non-focused displays, shown as thumbnails (one renderer each).
+    /// Host caps secondary streams to 3 (+1 primary = 4 total).
+    static let maxStreamedDisplays = 4
+
+    /// The non-focused displays, shown as thumbnails.
     @Published private(set) var secondaryWireIDs: [UInt8] = []
-    /// The display shown on the main surface; the primary renderer is filtered to it.
+    /// The wire ID currently presented on the main surface.
     @Published private(set) var focusedWireID: UInt8 = 0
+    /// Human-readable display labels keyed by wire ID.
+    @Published private(set) var displayLabels: [UInt8: String] = [:]
+
     private var activeWireIDs: [UInt8] = [0]
     private var renderers: [UInt8: VideoRendererViewModel] = [:]
     private let webRTCSessionManager: any WebRTCSessionManaging
     private weak var primary: VideoRendererViewModel?
-    /// Lets a secondary renderer ask the host for a fresh keyframe. Without this, a secondary
-    /// that missed the host's initial IDR (it starts streaming after the renderer subscribes)
-    /// has no way to request parameter sets and stays stuck on "waiting for frame" forever.
-    /// The view points this at the session's keyframe-refresh (host force-keyframes every
-    /// streamer, primary + secondaries).
+    /// Lets a secondary renderer ask the host for a fresh keyframe.
     var onNeedsKeyframe: (() -> Void)?
 
     init(webRTCSessionManager: any WebRTCSessionManaging, primary: VideoRendererViewModel) {
@@ -1520,51 +1554,68 @@ final class MultiDisplayRenderer: ObservableObject {
         self.primary = primary
     }
 
-    func renderer(for wireID: UInt8) -> VideoRendererViewModel? { renderers[wireID] }
+    /// Renderer for the display currently focused on the main surface.
+    var focusedRenderer: VideoRendererViewModel? {
+        focusedWireID == 0 ? primary : (renderers[focusedWireID] ?? primary)
+    }
 
-    /// `count` = total streamed displays incl. the primary (wire IDs 0..<count). 1 (or 0)
-    /// restores single-display (primary decodes everything).
-    func setActive(count: Int) {
-        activeWireIDs = count > 1 ? (0..<count).map { UInt8($0) } : [0]
+    func renderer(for wireID: UInt8) -> VideoRendererViewModel? {
+        wireID == 0 ? primary : renderers[wireID]
+    }
+
+    func label(for wireID: UInt8) -> String {
+        displayLabels[wireID] ?? "Display \(Int(wireID) + 1)"
+    }
+
+    /// `count` = total streamed displays incl. the primary (wire IDs 0..<count, capped to 4).
+    /// 1 (or 0) restores single-display (primary decodes everything).
+    func setActive(count: Int, labels: [UInt8: String] = [:]) {
+        let capped = min(max(count, 1), Self.maxStreamedDisplays)
+        activeWireIDs = capped > 1 ? (0..<capped).map { UInt8($0) } : [0]
+        displayLabels = labels
         if !activeWireIDs.contains(focusedWireID) { focusedWireID = 0 }
         reconfigure()
     }
 
-    /// Move the main surface to `wireID` (instant — every active display decodes continuously;
-    /// the caller nudges a keyframe so the newly-focused stream refreshes promptly).
+    /// Move the main surface to `wireID` instantaneously without restarting any decoder.
     func focus(_ wireID: UInt8) {
         guard activeWireIDs.contains(wireID), wireID != focusedWireID else { return }
         focusedWireID = wireID
-        reconfigure()
+        secondaryWireIDs = activeWireIDs.filter { $0 != focusedWireID }
+        if focusedRenderer?.hasDecodedFrame != true {
+            onNeedsKeyframe?()
+        }
     }
 
     private func reconfigure() {
         let multi = activeWireIDs.count > 1
-        // The main surface renders the primary renderer; pin it to the focused display.
-        primary?.displayIDFilter = multi ? focusedWireID : nil
-        let secondaries = activeWireIDs.filter { $0 != focusedWireID }
-        for (id, vm) in renderers where !secondaries.contains(id) {
+        // Keep wire 0 permanently bound to `primary` so switching focus never swaps the
+        // frame stream entering an existing VideoToolbox decompression session.
+        primary?.displayIDFilter = multi ? 0 : nil
+        let neededSecondaryWires = Set(activeWireIDs.filter { $0 != 0 })
+        for (id, vm) in renderers where !neededSecondaryWires.contains(id) {
             vm.stopReceiving()
             renderers[id] = nil
         }
-        for id in secondaries where renderers[id] == nil {
+        var createdAny = false
+        for id in neededSecondaryWires.sorted() where renderers[id] == nil {
             let vm = VideoRendererViewModel(webRTCSessionManager: webRTCSessionManager)
             vm.displayIDFilter = id
-            // Route this secondary's keyframe recovery up to the host (see `onNeedsKeyframe`).
             vm.onNeedsKeyframe = { [weak self] in self?.onNeedsKeyframe?() }
             vm.startReceiving()
             renderers[id] = vm
+            createdAny = true
         }
-        secondaryWireIDs = secondaries
-        // A just-activated secondary likely started after the host's initial IDR went out, so
-        // nudge one now rather than waiting ~2s for the decode watchdog to notice the stall.
-        if !secondaries.isEmpty { onNeedsKeyframe?() }
+        secondaryWireIDs = activeWireIDs.filter { $0 != focusedWireID }
+        // Only nudge a keyframe when a brand-new secondary decoder was spawned.
+        if createdAny { onNeedsKeyframe?() }
     }
 
     func stopAll() {
         renderers.values.forEach { $0.stopReceiving() }
         renderers.removeAll()
         secondaryWireIDs = []
+        displayLabels = [:]
         activeWireIDs = [0]
         focusedWireID = 0
         primary?.displayIDFilter = nil
@@ -1609,13 +1660,25 @@ struct MultiDisplayThumbnailStrip: View {
                 HStack(spacing: 8) {
                     ForEach(multi.secondaryWireIDs, id: \.self) { wireID in
                         if let vm = multi.renderer(for: wireID) {
+                            let displayLabel = multi.label(for: wireID)
                             DisplayThumbnailView(renderer: vm)
                                 .frame(width: 168, height: 104)
                                 .background(Color.black)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(alignment: .bottomLeading) {
+                                    Text(displayLabel)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .lineLimit(1)
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(.black.opacity(0.65), in: Capsule())
+                                        .padding(6)
+                                }
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.25))
                                 )
+                                .accessibilityLabel("Switch to \(displayLabel)")
                                 .onTapGesture { onFocus?(wireID) }
                         }
                     }

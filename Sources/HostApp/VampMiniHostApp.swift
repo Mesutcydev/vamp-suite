@@ -256,6 +256,10 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
             dotState = .none
         }
         statusDotView?.state = dotState
+        // The dot is color only; say the same thing in words.
+        let status = "\(VampProductIdentity.syncName): \(statusMenuTitle)"
+        statusItem?.button?.toolTip = status
+        statusItem?.button?.setAccessibilityLabel(status)
     }
 
     @objc private func statusItemPressed(_ sender: NSStatusBarButton) {
@@ -703,11 +707,13 @@ private struct VampSyncCompanionPopover: View {
     @State private var peerToRevoke: TrustedPeer?
     /// A stop or restart that would end a live client session, waiting for confirmation.
     @State private var pendingHostAction: PendingHostAction?
+    @State private var confirmsTerminalMode = false
     @State private var framesPerSecond: Int?
     @State private var contentHeight: CGFloat = 0
     @State private var networkHovering = false
     @State private var dismissedIncomingHistoryID: UUID?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("vampSyncAppearance") private var appearance = VampSyncAppearance.system
     @AppStorage("host.remoteUnlock.enabled") private var remoteUnlockEnabled = false
     @AppStorage(HostSessionTokenPolicy.legacyClientsDefaultsKey) private var allowLegacyClients = true
@@ -739,13 +745,16 @@ private struct VampSyncCompanionPopover: View {
     var body: some View {
         VampSyncMenuPanel {
             ScrollView {
-                Group {
+                // ZStack, not Group: while one page fades into the next, the panel is as tall as
+                // the taller of the two instead of their sum.
+                ZStack(alignment: .top) {
                     switch page {
-                    case .home: homePage
-                    case .devices: devicesPage
-                    case .access: accessPage
+                    case .home: VStack(alignment: .leading, spacing: 0) { homePage }.transition(.opacity)
+                    case .devices: devicesPage.transition(.opacity)
+                    case .access: accessPage.transition(.opacity)
                     }
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: page)
                 .background {
                     GeometryReader { proxy in
                         Color.clear.preference(
@@ -772,6 +781,20 @@ private struct VampSyncCompanionPopover: View {
         }
         .onChange(of: fileTransferStore.pendingPrompt?.id) { promptID in
             if promptID != nil { page = .home }
+        }
+        // An approved device is saved after its prompt closes, once the session starts.
+        .onChange(of: sessionCoordinator.phase) { _ in
+            Task { await refreshPeers() }
+        }
+        .confirmationDialog(
+            "Turn on Terminal Mode?",
+            isPresented: $confirmsTerminalMode,
+            titleVisibility: .visible
+        ) {
+            Button("Turn On") { environment.setTerminalModeEnabled(true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Paired devices, and the Safari terminal on this Mac's Tailscale address, will be able to open shells and run coding agents as you. Only turn it on if you use them.")
         }
         .confirmationDialog(
             pendingHostAction == .restart ? "Restart Vamp Sync?" : "Stop hosting?",
@@ -826,6 +849,7 @@ private struct VampSyncCompanionPopover: View {
             VampSyncMenuApproval(
                 deviceName: prompt.displayName,
                 fingerprint: prompt.fingerprint,
+                wasRevoked: prompt.wasRevoked,
                 onReject: {
                     guard environment.pendingTrustPrompt?.id == prompt.id else { return }
                     environment.resolveTrustPrompt(approved: false)
@@ -1293,15 +1317,23 @@ private struct VampSyncCompanionPopover: View {
                 .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
             }
 
+            VampSyncMenuDivider()
+            accessToggleRow(
+                title: "Open at Login",
+                detail: environment.startAtLoginErrorMessage ?? "Keeps this Mac reachable after a restart, once you log in.",
+                isOn: Binding(
+                    get: { environment.startAtLoginEnabled },
+                    set: { environment.setStartAtLogin($0) }
+                )
+            )
+            .onAppear { environment.refreshStartAtLoginState() }
+
             if environment.runtimePolicy.supportsTerminalSessions {
                 VampSyncMenuDivider()
                 accessToggleRow(
                     title: "Terminal Mode",
                     detail: "Allow remote shells, agent prompts, and browser terminal control.",
-                    isOn: Binding(
-                        get: { environment.terminalModeEnabled },
-                        set: { environment.setTerminalModeEnabled($0) }
-                    )
+                    isOn: terminalModeBinding
                 )
                 .help("Terminal Mode carries over from an older Vamp Host install, so it can be on without anything saying so.")
             }
@@ -1357,6 +1389,15 @@ private struct VampSyncCompanionPopover: View {
 
     private var statuses: [FriendlyPermissionStatus] { permissionsViewModel.statuses }
 
+    /// Turning it on lets paired devices run commands as this user, so it is confirmed first,
+    /// the same as in the menu bar's right-click menu.
+    private var terminalModeBinding: Binding<Bool> {
+        Binding(
+            get: { environment.terminalModeEnabled },
+            set: { if $0 { confirmsTerminalMode = true } else { environment.setTerminalModeEnabled(false) } }
+        )
+    }
+
     private func accessToggleRow(title: String, detail: String, isOn: Binding<Bool>) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
@@ -1398,10 +1439,7 @@ private struct VampSyncCompanionPopover: View {
         Button("Restart host") { restart() }
         Divider()
         if environment.runtimePolicy.supportsTerminalSessions {
-            Toggle("Terminal Mode", isOn: Binding(
-                get: { environment.terminalModeEnabled },
-                set: { environment.setTerminalModeEnabled($0) }
-            ))
+            Toggle("Terminal Mode", isOn: terminalModeBinding)
         }
         Toggle("Allow Older Vamp Apps (unsealed token)", isOn: $allowLegacyClients)
         Divider()
@@ -1416,9 +1454,9 @@ private struct VampSyncCompanionPopover: View {
             ))
         }
         Divider()
-        ForEach(VampSyncAppearance.allCases) { option in
-            Button { appearance = option } label: {
-                Label(option.title, systemImage: option.systemImage)
+        Picker("Appearance", selection: $appearance) {
+            ForEach(VampSyncAppearance.allCases) { option in
+                Label(option.title, systemImage: option.systemImage).tag(option)
             }
         }
         Divider()
@@ -1464,14 +1502,14 @@ private struct VampSyncCompanionPopover: View {
     }
 
     private var statusDetail: String {
-        let linkName = tailscaleInfo == nil ? "Private LAN" : "Tailscale"
-        let rate = framesPerSecond.map { "\($0) fps" } ?? "—"
+        // No network name here: Tailscale running does not mean this device came in through it.
+        let rate = framesPerSecond.map { " · \($0) fps" } ?? ""
         switch state {
         case .ready: return "Ready"
         case .stopped: return "Offline"
         case .starting: return "Starting…"
-        case .connected(let client): return "\(client) · \(linkName)"
-        case .streaming: return "Live · \(rate) · \(linkName)"
+        case .connected(let client): return client + rate
+        case .streaming(let application, let client): return "\(client) · \(application)\(rate)"
         case .permissionMissing(let permission): return "\(permission) required"
         case .error(let message): return message
         }

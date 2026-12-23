@@ -305,6 +305,9 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
             throw WebRTCSessionError.invalidState("A valid session token is required for the encrypted data transport.")
         }
         let tcp = NWProtocolTCP.Options()
+        // Pointer moves and key presses are tiny packets. Nagle would hold each one until the
+        // previous packet was acknowledged, adding up to a round trip to every input event.
+        tcp.noDelay = true
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 5
         tcp.keepaliveInterval = 5
@@ -586,7 +589,7 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
         transitionState(.connecting)
 
         // Use a serial queue so state callbacks are serialised
-        let connQueue = DispatchQueue(label: "com.remotedesktop.data.connect")
+        let connQueue = DispatchQueue(label: "com.remotedesktop.data.connect", qos: .userInteractive)
         conn.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {

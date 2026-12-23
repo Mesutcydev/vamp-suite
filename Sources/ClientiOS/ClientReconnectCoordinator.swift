@@ -139,22 +139,6 @@ final class ClientReconnectCoordinator: ObservableObject {
 
     private func handleDataChannelMessage(_ envelope: DataChannelEnvelope) {
         switch envelope.kind {
-        case .displayLayout:
-            if let layoutMsg = try? envelope.decodeDisplayLayout() {
-                displayLayoutViewModel.update(layout: layoutMsg.layout)
-                // Restore selected display if possible
-                if let lastID = lastSelectedDisplayID,
-                   layoutMsg.layout.display(withID: lastID) != nil {
-                    displayLayoutViewModel.selectDisplay(id: lastID)
-                }
-            }
-        case .hostStatus:
-            if let statusMsg = try? envelope.decodeHostStatus() {
-                if let layout = statusMsg.displayLayout {
-                    displayLayoutViewModel.update(layout: layout)
-                }
-                displayLayoutViewModel.markHostSelectedDisplay(id: statusMsg.selectedDisplayID)
-            }
         case .error:
             if let errorMsg = try? envelope.decodeError() {
                 if errorMsg.code == "permission_blocked" {

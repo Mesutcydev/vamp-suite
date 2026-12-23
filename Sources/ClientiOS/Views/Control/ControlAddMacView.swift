@@ -837,7 +837,7 @@ struct ControlAddMacView: View {
                             .foregroundStyle(ControlDesign.secondary)
                             .rotationEffect(.degrees(showsAdvancedVNC ? 90 : 0))
                     }
-                    .frame(minHeight: 40)
+                    .frame(minHeight: ControlDesign.minTouchTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

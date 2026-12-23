@@ -31,6 +31,68 @@ private struct AppLockPrivacyCover: View {
     }
 }
 
+#if canImport(UIKit)
+/// Puts App Lock in a window of its own. Sessions open in a full-screen cover and tools in
+/// sheets, both of which draw above anything the root view overlays, so an overlay there left
+/// an open Mac visible and usable while the app was locked, and in the app switcher.
+@MainActor
+private final class AppLockShield {
+    private var windows: [ObjectIdentifier: UIWindow] = [:]
+    private var observers: Set<AnyCancellable> = []
+
+    func install(_ appLock: AppLockService) {
+        guard observers.isEmpty else { return }
+        // UIKit posts these on the main thread, before the app-switcher snapshot is taken.
+        let center = NotificationCenter.default
+        center.publisher(for: UIScene.willDeactivateNotification)
+            .sink { [weak self] note in self?.update(note.object, appLock: appLock, locked: appLock.isLocked, active: false) }
+            .store(in: &observers)
+        center.publisher(for: UIScene.didEnterBackgroundNotification)
+            .sink { _ in appLock.handleSceneBackground() }
+            .store(in: &observers)
+        center.publisher(for: UIScene.didActivateNotification)
+            .sink { [weak self] note in
+                // Decide on locking first, so the desktop never flashes before the lock does.
+                appLock.handleSceneActive()
+                self?.update(note.object, appLock: appLock, locked: appLock.isLocked, active: true)
+            }
+            .store(in: &observers)
+        appLock.$isLocked
+            .sink { [weak self] locked in
+                BluetoothInputController.isSuspended = locked
+                for scene in UIApplication.shared.connectedScenes {
+                    self?.update(scene, appLock: appLock, locked: locked, active: scene.activationState == .foregroundActive)
+                }
+            }
+            .store(in: &observers)
+    }
+
+    private func update(_ object: Any?, appLock: AppLockService, locked: Bool, active: Bool) {
+        guard let scene = object as? UIWindowScene else { return }
+        let id = ObjectIdentifier(scene)
+        guard locked || (appLock.isEnabled && !active) else {
+            guard let window = windows.removeValue(forKey: id) else { return }
+            window.isHidden = true
+            return
+        }
+        // Face ID itself deactivates the scene: leave the lock screen that asked for it alone.
+        if locked, windows[id]?.rootViewController is UIHostingController<ControlLockView> { return }
+        let window = windows[id] ?? UIWindow(windowScene: scene)
+        window.windowLevel = .alert + 1
+        // A separate window does not inherit the appearance chosen in Settings.
+        let appearance = UserDefaults.standard.string(forKey: ControlAppearance.storageKey).flatMap(ControlAppearance.init)
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyle(appearance?.colorScheme)
+        window.rootViewController = locked
+            ? UIHostingController(rootView: ControlLockView(lockService: appLock))
+            : UIHostingController(rootView: AppLockPrivacyCover())
+        window.isHidden = false
+        // A focused field behind the shield would keep taking keystrokes.
+        if locked { scene.windows.forEach { $0.endEditing(true) } }
+        windows[id] = window
+    }
+}
+#endif
+
 @main
 struct ClientiOSApp: App {
     #if os(iOS)
@@ -40,6 +102,9 @@ struct ClientiOSApp: App {
     @StateObject private var environment = ClientAppEnvironment.makeDefault(clientName: "Vamp Control", requestsDesktop: true)
     @StateObject private var keepaliveService = BackgroundKeepaliveService()
     @StateObject private var appLock = AppLockService()
+    #if canImport(UIKit)
+    @State private var lockShield = AppLockShield()
+    #endif
     @State private var observersInstalled = false
     @State private var launchIsVisible = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -71,19 +136,17 @@ struct ClientiOSApp: App {
                 }
             }
             .overlay {
-                if appLock.isLocked {
-                    ControlLockView(lockService: appLock)
-                        .transition(.opacity)
-                } else if appLock.isEnabled && scenePhase != .active {
-                    // Privacy cover so the streamed desktop isn't captured into the iOS
-                    // app-switcher snapshot (taken on .inactive) while App Lock is enabled.
-                    // Independent of isLocked so handleSceneActive's 15s grace is preserved.
-                    // No transition/animation: it must be on screen synchronously before the
-                    // snapshot, or an unobscured frame could still be captured mid-fade.
+                // Backs `AppLockShield`, which asks for the unlock: at launch this covers Home for
+                // the moment before the scene activates. Independent of isLocked so
+                // handleSceneActive's 15s grace is preserved.
+                if appLock.isLocked || (appLock.isEnabled && scenePhase != .active) {
                     AppLockPrivacyCover()
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: appLock.isLocked)
+            #if canImport(UIKit)
+            .onAppear { lockShield.install(appLock) }
+            #endif
             // SF Pro for reading; monospace only where it carries meaning (labels, codes, the shell screen).
             .task {
                 #if SCREENSHOTS && canImport(UIKit)

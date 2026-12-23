@@ -41,6 +41,13 @@ public final class WebRTCSessionManager: @unchecked Sendable {
     fileprivate var _hasLoggedFirstVideoBytes = false
     fileprivate var _videoFragmentationEnabled = false
     fileprivate var _videoFECEnabled = false
+    /// Sender-side: last sequence number sent per display, and the displays whose stream has
+    /// a hole in it. A delta after a hole decodes to garbage, so none is sent until a keyframe.
+    private var _lastSentVideoSequence: [UInt8: UInt64] = [:]
+    private var _displaysAwaitingKeyframe: Set<UInt8> = []
+    /// Set by each refused delta rather than derived from the set above, so a display that
+    /// stopped streaming with a hole cannot keep asking for keyframes.
+    private var _needsKeyframeRepair = false
     // Receiver-side downlink loss estimate: EMA of the gap (frames skipped) before each
     // received frame. For steady loss p this converges to p/(1-p), so permille = g/(g+1)·1000
     // recovers p·1000. Decays to 0 once frames are contiguous again.
@@ -174,6 +181,9 @@ public final class WebRTCSessionManager: @unchecked Sendable {
         _hasLoggedFirstVideoBytes = false
         _videoFragmentationEnabled = false
         _videoFECEnabled = false
+        _lastSentVideoSequence = [:]
+        _displaysAwaitingKeyframe = []
+        _needsKeyframeRepair = false
         _lossGapEMA = 0
         _lossLastSeq = nil
         _lastClientLossPermille = 0
@@ -221,6 +231,9 @@ public final class WebRTCSessionManager: @unchecked Sendable {
         _hasLoggedFirstVideoBytes = false
         _videoFragmentationEnabled = false
         _videoFECEnabled = false
+        _lastSentVideoSequence = [:]
+        _displaysAwaitingKeyframe = []
+        _needsKeyframeRepair = false
         _lossGapEMA = 0
         _lossLastSeq = nil
         _lastClientLossPermille = 0
@@ -563,8 +576,18 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
         guard let vc, vc.readyState == .open else {
             throw WebRTCSessionError.dataChannelUnavailable
         }
-        if !frame.isKeyframe, vc.bufferedAmount > 8 * 1024 * 1024 {
-            throw WebRTCSessionError.invalidState("Video channel backpressure limit reached")
+        if !frame.isKeyframe {
+            let isBackedUp = vc.bufferedAmount > 8 * 1024 * 1024
+            let isUndecodable = withLock { () -> Bool in
+                let hasHole = _lastSentVideoSequence[frame.displayID].map { frame.sequenceNumber != $0 &+ 1 } ?? false
+                if isBackedUp || hasHole { _displaysAwaitingKeyframe.insert(frame.displayID) }
+                guard _displaysAwaitingKeyframe.contains(frame.displayID) else { return false }
+                _needsKeyframeRepair = true
+                return true
+            }
+            if isUndecodable {
+                throw WebRTCSessionError.invalidState("Video frame dropped; waiting for a keyframe")
+            }
         }
         let packets = fragmentationEnabled
             ? frame.wirePackets(maxPacketBytes: maxVideoPacketBytes, fec: fecEnabled)
@@ -578,6 +601,10 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
                 throw WebRTCSessionError.dataChannelUnavailable
             }
             bytesSent += packet.count
+        }
+        withLock {
+            _lastSentVideoSequence[frame.displayID] = frame.sequenceNumber
+            if frame.isKeyframe { _displaysAwaitingKeyframe.remove(frame.displayID) }
         }
         recordSentVideoFrame(byteCount: bytesSent)
     }
@@ -629,6 +656,13 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
 
     public var videoBufferedAmount: UInt64 {
         withLock { _videoChannel?.bufferedAmount ?? 0 }
+    }
+
+    public func takeKeyframeRepairRequest() -> Bool {
+        withLock {
+            defer { _needsKeyframeRepair = false }
+            return _needsKeyframeRepair
+        }
     }
 
     public func configureVideoTransport(fragmentationEnabled: Bool, fecEnabled: Bool) {

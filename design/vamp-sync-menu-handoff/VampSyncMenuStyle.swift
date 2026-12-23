@@ -321,6 +321,7 @@ struct VampSyncMenuFingerprintText: View {
     let fingerprint: String
     @State private var expanded: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(fingerprint: String, initiallyExpanded: Bool = false) {
         self.fingerprint = fingerprint
@@ -331,7 +332,7 @@ struct VampSyncMenuFingerprintText: View {
         let palette = VampSyncMenuPalette(colorScheme: colorScheme)
         let chunks = vampSyncMenuChunks(fingerprint)
         Button {
-            withAnimation(.easeOut(duration: 0.22)) { expanded.toggle() }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { expanded.toggle() }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 if expanded {
@@ -442,6 +443,8 @@ struct VampSyncMenuPairSection<QR: View>: View {
 struct VampSyncMenuApproval: View {
     let deviceName: String
     let fingerprint: String
+    /// The user revoked this device earlier: approving undoes that, so say it.
+    var wasRevoked = false
     let onReject: () -> Void
     let onApprove: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -456,6 +459,12 @@ struct VampSyncMenuApproval: View {
                 Text("Wants to connect to this Mac. Nothing is shared until you approve.")
                     .font(VampSyncMenuFont.text(13))
                     .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if wasRevoked {
+                Label("You revoked this device before. Approve only if you want it back.", systemImage: "exclamationmark.triangle.fill")
+                    .font(VampSyncMenuFont.text(12, .semibold))
+                    .foregroundStyle(palette.attentionInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VampSyncMenuFingerprintGrid(fingerprint: fingerprint)

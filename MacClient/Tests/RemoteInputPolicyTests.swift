@@ -57,6 +57,12 @@ final class RemoteInputPolicyTests: XCTestCase {
         // Session actions use ⌃⌥ precisely so they do not take ⌘ keys from the host.
         XCTAssertFalse(RemoteKeyEquivalentPolicy.staysLocal(characters: "0", modifiers: [.command, .option]))
         XCTAssertFalse(RemoteKeyEquivalentPolicy.staysLocal(characters: "q", modifiers: [.command, .control]))
+        XCTAssertFalse(RemoteKeyEquivalentPolicy.staysLocal(characters: "p", modifiers: [.command, .control, .shift]))
+    }
+
+    func testFloatOnTopShortcutStaysLocal() {
+        // ⌃⌘P is in the View menu, but the stream used to forward it to the host.
+        XCTAssertTrue(RemoteKeyEquivalentPolicy.staysLocal(characters: "p", modifiers: [.command, .control]))
     }
 }
 

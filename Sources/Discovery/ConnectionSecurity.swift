@@ -77,6 +77,7 @@ public enum ConnectionSecurity {
     /// (NAT timeout, peer power loss) fail within ~15 s instead of hanging.
     public static func keepaliveTCPOptions() -> NWProtocolTCP.Options {
         let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 5
         tcp.keepaliveInterval = 5

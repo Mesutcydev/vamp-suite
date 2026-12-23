@@ -110,6 +110,10 @@ public protocol WebRTCSessionManaging: AnyObject {
     /// underlying transport.
     var videoBufferedAmount: UInt64 { get }
 
+    /// True once after a frame was dropped and its display needs a keyframe to continue.
+    /// Reading clears it; the next refused delta sets it again.
+    func takeKeyframeRepairRequest() -> Bool
+
     /// Enables the fragmented video packet format and, when the client negotiated it,
     /// XOR FEC parity packets — after peer capability negotiation. Older peers continue
     /// receiving whole-frame packets with no parity.
@@ -145,6 +149,7 @@ public protocol WebRTCSessionManaging: AnyObject {
 
 public extension WebRTCSessionManaging {
     var videoBufferedAmount: UInt64 { 0 }
+    func takeKeyframeRepairRequest() -> Bool { false }
     func configureVideoTransport(fragmentationEnabled: Bool, fecEnabled: Bool) {}
     var recentVideoLossPermille: Int { 0 }
     func recordClientLossReport(_ permille: Int) {}

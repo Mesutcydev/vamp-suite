@@ -6,6 +6,7 @@ import UIKit
 /// own `StreamLibraryHeader` and rows; this draws that list in Control's language: the ambient
 /// canvas, clear glass surfaces, monospaced meta labels, capsule actions, and color only for status.
 struct ControlAppLibrary: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let macName: String
     /// Already filtered and ordered by the caller, so the list and its count agree.
     let apps: [RemoteApplication]
@@ -119,7 +120,7 @@ struct ControlAppLibrary: View {
                 ForEach(StreamLibraryFilter.allCases) { option in
                     let selected = option == filter
                     Button {
-                        withAnimation(.smooth) { filter = option }
+                        withAnimation(reduceMotion ? nil : .smooth) { filter = option }
                     } label: {
                         ControlMono(text: option.title, size: 9.5,
                                     color: selected ? ControlDesign.buttonInk : ControlDesign.secondary)

@@ -106,6 +106,7 @@ final class MockDataChannel: DataChannelProtocol, @unchecked Sendable {
     let label: String
     var readyState: DataChannelState = .open
     var sentData: [Data] = []
+    var bufferedAmount: UInt64 = 0
     var isClosed = false
     private weak var delegate: (any DataChannelDelegate)?
 
@@ -421,5 +422,55 @@ final class WebRTCSessionManagerTests: XCTestCase {
 
         let result = await candidateTask.value
         XCTAssertEqual(result?.candidate, "candidate:test123")
+    }
+}
+
+// MARK: - Dropped frame recovery
+
+final class VideoFrameHoleTests: XCTestCase {
+    func testDeltasAfterAHoleWaitForAKeyframe() async throws {
+        let provider = MockPeerConnectionProvider()
+        let manager = WebRTCSessionManager(peerConnectionProvider: provider)
+        try await manager.prepareSession(id: UUID(), role: .host)
+        let channel = try XCTUnwrap(provider.lastCreatedConnection?.dataChannels["video"])
+        func frame(_ sequence: UInt64, key: Bool = false, display: UInt8 = 0) -> VideoFrameData {
+            VideoFrameData(codec: .hevc, data: Data([1, 2, 3]), isKeyframe: key, presentationTimestamp: 0,
+                           width: 16, height: 16, sequenceNumber: sequence, displayID: display)
+        }
+
+        try manager.sendVideoFrame(frame(0, key: true))
+        try manager.sendVideoFrame(frame(1))
+        XCTAssertFalse(manager.takeKeyframeRepairRequest())
+
+        // Frame 2 was lost before it got here: 3 and 4 refer to it and must not be sent.
+        XCTAssertThrowsError(try manager.sendVideoFrame(frame(3)))
+        XCTAssertThrowsError(try manager.sendVideoFrame(frame(4)))
+        XCTAssertEqual(channel.sentData.count, 2)
+        XCTAssertTrue(manager.takeKeyframeRepairRequest())
+        XCTAssertFalse(manager.takeKeyframeRepairRequest(), "One request per refused frame")
+
+        // Another display is unaffected, and a keyframe repairs this one.
+        try manager.sendVideoFrame(frame(9, key: true, display: 1))
+        try manager.sendVideoFrame(frame(5, key: true))
+        try manager.sendVideoFrame(frame(6))
+        XCTAssertEqual(channel.sentData.count, 5)
+    }
+
+    func testFullQueueStopsDeltasUntilAKeyframe() async throws {
+        let provider = MockPeerConnectionProvider()
+        let manager = WebRTCSessionManager(peerConnectionProvider: provider)
+        try await manager.prepareSession(id: UUID(), role: .host)
+        let channel = try XCTUnwrap(provider.lastCreatedConnection?.dataChannels["video"])
+        func frame(_ sequence: UInt64, key: Bool = false) -> VideoFrameData {
+            VideoFrameData(codec: .hevc, data: Data([1]), isKeyframe: key, presentationTimestamp: 0,
+                           width: 16, height: 16, sequenceNumber: sequence)
+        }
+        try manager.sendVideoFrame(frame(0, key: true))
+        channel.bufferedAmount = 9 * 1024 * 1024
+        XCTAssertThrowsError(try manager.sendVideoFrame(frame(1)))
+        channel.bufferedAmount = 0
+        XCTAssertThrowsError(try manager.sendVideoFrame(frame(2)), "The queue drained but frame 1 is still missing")
+        try manager.sendVideoFrame(frame(3, key: true))
+        XCTAssertNoThrow(try manager.sendVideoFrame(frame(4)))
     }
 }

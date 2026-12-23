@@ -64,11 +64,7 @@ struct MacVideoStreamView: NSViewRepresentable {
         view.displayMode = displayMode
         input.isEnabled = isInputEnabled
         input.updateDisplayMode(displayMode)
-        context.coordinator.cancellable = renderer.framePublisher
-            .sink { [weak view] buffer in view?.display(pixelBuffer: buffer) }
-        // The publisher does not replay: draw the frame already decoded, or a Mac screen
-        // that is not changing leaves this view black until something moves.
-        if let latest = renderer.latestPixelBuffer { view.display(pixelBuffer: latest) }
+        syncRendererSubscription(renderer, in: view, coordinator: context.coordinator)
         return view
     }
 
@@ -82,10 +78,26 @@ struct MacVideoStreamView: NSViewRepresentable {
         // also suppressed in view-only mode, not just the event handlers.
         input.isEnabled = isInputEnabled
         input.updateDisplayMode(displayMode)
+        syncRendererSubscription(renderer, in: nsView, coordinator: context.coordinator)
+    }
+
+    private func syncRendererSubscription(_ renderer: VideoRendererViewModel, in view: RemoteStreamNSView, coordinator: Coordinator) {
+        let id = ObjectIdentifier(renderer)
+        guard coordinator.subscribedRendererID != id else { return }
+        coordinator.cancellable?.cancel()
+        coordinator.subscribedRendererID = id
+        coordinator.cancellable = renderer.framePublisher
+            .sink { [weak view] buffer in view?.display(pixelBuffer: buffer) }
+        // Draw the latest decoded frame immediately so switching focus between displays
+        // never leaves the surface black until motion or a fresh IDR.
+        view.display(pixelBuffer: renderer.latestPixelBuffer)
+        view.refreshActualSizeLayout()
     }
 
     static func dismantleNSView(_ nsView: RemoteStreamNSView, coordinator: Coordinator) {
         coordinator.cancellable?.cancel()
+        coordinator.cancellable = nil
+        coordinator.subscribedRendererID = nil
         nsView.stopInputCapture()
         nsView.isInputEnabled = false
         nsView.input?.isEnabled = false
@@ -95,6 +107,7 @@ struct MacVideoStreamView: NSViewRepresentable {
 
     final class Coordinator {
         var cancellable: AnyCancellable?
+        var subscribedRendererID: ObjectIdentifier?
     }
 }
 

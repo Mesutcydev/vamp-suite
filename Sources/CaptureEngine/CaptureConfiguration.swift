@@ -95,8 +95,9 @@ extension CaptureConfiguration {
         // preserves old frames and converts temporary encoder pressure into
         // permanent latency. Three surfaces are enough to absorb scheduling jitter
         // at every preset/frame rate — so depth is intentionally preset-independent
-        // (the `preset` parameter was unused and has been dropped).
-        3
+        // (the `preset` parameter was unused and has been dropped). The fourth is the
+        // newest frame the encoder bridge keeps for keyframe repair on a still screen.
+        4
     }
 }
 #endif

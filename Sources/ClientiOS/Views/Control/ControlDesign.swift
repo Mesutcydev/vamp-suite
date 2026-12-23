@@ -456,6 +456,7 @@ struct ControlSerifWordmark: View {
 /// a mono eyebrow, the benefit and its honest catch, and a light capsule that never competes
 /// with the screen's primary action. Opens the browser only.
 struct ControlPromoCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var title: LocalizedStringKey = "Reach another Mac"
     var detail: LocalizedStringKey = "Put Vamp Sync on it, approve this device once, and it shows up here."
     /// Set once the person confirms Vamp Sync is on their Mac. Every promo card then stays hidden;
@@ -475,7 +476,7 @@ struct ControlPromoCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: ControlDesign.radius + 4, style: .continuous))
                 }
                 .controlGlass(radius: ControlDesign.radius + 4)
-                .animation(.snappy, value: confirming)
+                .controlAnimation(.snappy, value: confirming)
         }
     }
 
@@ -544,7 +545,7 @@ struct ControlPromoCard: View {
                 }
             }
             ControlFlowLayout(spacing: ControlDesign.stack, rowSpacing: ControlDesign.gap) {
-                Button { withAnimation(.snappy) { syncInstalled = true } } label: {
+                Button { withAnimation(reduceMotion ? nil : .snappy) { syncInstalled = true } } label: {
                     lightCapsule("Hide card", symbol: "checkmark")
                 }
                 .buttonStyle(ControlPressStyle())
@@ -763,6 +764,28 @@ struct ControlPrompt: View {
     }
 }
 
+/// `.animation(_:value:)` that turns itself off under Reduce Motion.
+private struct ControlAnimation<Value: Equatable>: ViewModifier {
+    let animation: Animation
+    let value: Value
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
+extension View {
+    func controlAnimation<Value: Equatable>(_ animation: Animation, value: Value) -> some View {
+        modifier(ControlAnimation(animation: animation, value: value))
+    }
+
+    /// Grows a compact control's touch area to the 44 pt minimum without changing how it looks.
+    func controlHitTarget() -> some View {
+        frame(minWidth: ControlDesign.minTouchTarget, minHeight: ControlDesign.minTouchTarget)
+            .contentShape(Rectangle())
+    }
+}
+
 /// Lines inside a glass block light up under the finger instead of shrinking.
 struct ControlRowPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -774,9 +797,10 @@ struct ControlRowPressStyle: ButtonStyle {
 
 /// Tiles shrink slightly under the finger instead of flashing.
 struct ControlPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.975 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
             .opacity(configuration.isPressed ? 0.9 : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
     }
@@ -1139,6 +1163,38 @@ struct ControlFlowLayout: Layout {
             currentX += size.width
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+/// A `Menu` that only rebuilds when its `token` changes.
+///
+/// Session screens re-render many times per second (stats, renderer, cursor,
+/// transfer progress). A plain SwiftUI `Menu` inside such a body is rebuilt on
+/// every pass, and UIKit then replaces the open `UIMenu`, which collapses an
+/// expanded submenu (e.g. Tools) back to the root while the user is reading it.
+/// Wrapping the menu in an `EquatableView` keyed on the values it actually shows
+/// keeps the presented menu stable. Actions still run against live state because
+/// `@State`/`@StateObject` storage is shared across view-struct copies.
+struct ControlStableMenu<Content: View, MenuLabel: View>: View, Equatable {
+    let token: AnyHashable
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let label: () -> MenuLabel
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.token == rhs.token }
+
+    var body: some View {
+        Menu(content: content, label: label)
+    }
+}
+
+extension ControlStableMenu {
+    /// Equatable-wrapped instance; use this rather than the bare initializer.
+    static func stable(
+        token: AnyHashable,
+        @ViewBuilder content: @escaping () -> Content,
+        @ViewBuilder label: @escaping () -> MenuLabel
+    ) -> EquatableView<ControlStableMenu> {
+        EquatableView(content: ControlStableMenu(token: token, content: content, label: label))
     }
 }
 

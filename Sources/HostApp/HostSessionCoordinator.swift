@@ -234,7 +234,14 @@ final class HostSessionCoordinator: ObservableObject {
     /// keeps the existing pipeline (wire displayID 0); these get wire IDs 1, 2, … in the
     /// order the client requested via SetActiveDisplays.
     private var secondaryStreamers: [String: SecondaryDisplayStreamer] = [:]
+    private var setActiveDisplaysTask: Task<Void, Never>?
+    private var pendingSetActiveDisplays: SetActiveDisplaysMessage?
     #endif
+    /// Last real desktop display streamed before switching to an app window, so desktop-capable
+    /// sessions keep reporting a valid desktop display ID while browsing or streaming an app.
+    private var lastDesktopDisplayID: String?
+    /// Encodes the newest captured frame again, so a requested keyframe goes out on a still screen.
+    var resendLastFrame: (@Sendable () -> Void)?
     /// Returns the current host lock state. Set by HostAppEnvironment on macOS.
     /// Defaults to unlocked so non-macOS targets and tests work without wiring.
     var lockStateProvider: @Sendable () -> HostLockState = { .unlockedActiveSession }
@@ -587,6 +594,7 @@ final class HostSessionCoordinator: ObservableObject {
         activeClientUsesLegacyToken = false
         latestObservedLayout = nil
         activeStreamDisplayRestartKey = nil
+        lastDesktopDisplayID = nil
         isApplyingPerformanceProfile = false
         needsPerformanceProfileReapply = false
         requestedDynamicRange = .sdr
@@ -890,7 +898,9 @@ final class HostSessionCoordinator: ObservableObject {
         requestedDynamicRange = offer.preferredDynamicRange ?? .sdr
         webRTCSessionManager.configureVideoTransport(
             fragmentationEnabled: offer.clientCapabilities?.contains(.supportsVideoFragmentation) == true,
-            fecEnabled: offer.clientCapabilities?.contains(.supportsVideoFEC) == true
+            // The data transport is TCP, which already retransmits: a parity packet can never
+            // recover anything here, it only makes every large frame bigger.
+            fecEnabled: false
         )
         webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: sessionTokenHex)
         // Set only now that this offer owns the session: releasing the previous device's session
@@ -1156,17 +1166,15 @@ final class HostSessionCoordinator: ObservableObject {
 
             // Get display layout
             let layout = try await displayLayoutProvider.currentDisplayLayout()
-            let displayID = offer.requestedDisplayID ?? layout.primaryDisplayID ?? layout.displays.first?.id
             let qualityPreset = performanceStateController.setActivePreset(offer.qualityPreset)
+            let resolvedDisplay = offer.requestedDisplayID.flatMap { layout.display(withID: $0) }
+                ?? layout.primaryDisplayID.flatMap { layout.display(withID: $0) }
+                ?? layout.displays.first
 
-            guard let displayID else {
+            guard let display = resolvedDisplay else {
                 throw CaptureEngineError.displayNotFound("No display available")
             }
-
-            // Configure and start encoder
-            guard let display = layout.display(withID: displayID) else {
-                throw CaptureEngineError.displayNotFound("Display \(displayID) not found in layout")
-            }
+            let displayID = display.id
             try await encoderPipeline.configure(
                 for: display,
                 qualityPreset: qualityPreset,
@@ -1283,7 +1291,6 @@ final class HostSessionCoordinator: ObservableObject {
 
         logger.warning("Capture started but produced no frames — restarting capture once")
         connectionDebugger.mark("capture produced no frames — restarting capture once")
-        (captureEngine as? ScreenCaptureEngine)?.legacyCaptureProbe()
         await captureEngine.stopCapture()
         try await captureEngine.startCapture(
             displayID: displayID,
@@ -1618,6 +1625,7 @@ final class HostSessionCoordinator: ObservableObject {
         if let last = lastKeyframeRequestAt, now.timeIntervalSince(last) < 1.0 { return }
         lastKeyframeRequestAt = now
         encoderPipeline.forceKeyframe()
+        resendLastFrame?()
         #if os(macOS)
         // Refresh secondary displays too, so a client focus-switch shows the newly-focused
         // display promptly rather than waiting for its next GOP.
@@ -1643,8 +1651,16 @@ final class HostSessionCoordinator: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, !Task.isCancelled else { return }
+                let buffered = self.webRTCSessionManager.videoBufferedAmount
+                // An encoded delta was lost, so nothing after it can be decoded. Repair with a
+                // keyframe as soon as the queue has room, not at the next scheduled one.
+                // Leave the request in place while the one-second limit would swallow it.
+                let mayRequest = self.lastKeyframeRequestAt.map { Date().timeIntervalSince($0) >= 1 } ?? true
+                if mayRequest, buffered < 1_000_000, self.webRTCSessionManager.takeKeyframeRepairRequest() {
+                    self.handleKeyframeRequest()
+                }
                 let decision = controller.observe(
-                    bufferedBytes: self.webRTCSessionManager.videoBufferedAmount,
+                    bufferedBytes: buffered,
                     lossPermille: self.webRTCSessionManager.lastReportedClientLossPermille,
                     now: Date().timeIntervalSinceReferenceDate
                 )
@@ -1679,6 +1695,7 @@ final class HostSessionCoordinator: ObservableObject {
 
     private func markActiveStreamDisplay(_ display: DisplayDescriptor) {
         activeStreamDisplayRestartKey = displayRestartKey(for: display)
+        lastDesktopDisplayID = display.id
     }
 
     private func currentDisplayStreamConfiguration(
@@ -1810,9 +1827,21 @@ final class HostSessionCoordinator: ObservableObject {
         guard let display = layout.display(withID: requestedDisplayID)
             ?? layout.primaryDisplayID.flatMap({ layout.display(withID: $0) })
             ?? layout.displays.first else {
+            #if os(macOS)
+            await stopAllSecondaryStreamers()
+            #endif
             _ = sendDisplayStateMessages(layout: layout, sessionID: sessionID, reason: "layout_changed_missing_display")
             return
         }
+
+        #if os(macOS)
+        // Reconcile secondary streamers on hotplug: stop any that are gone or that the
+        // primary pipeline has failed over onto (otherwise two streamers capture one display).
+        for (id, streamer) in secondaryStreamers where id == display.id || layout.display(withID: id) == nil {
+            await streamer.stop()
+            secondaryStreamers[id] = nil
+        }
+        #endif
 
         let requiresRestart = requestedDisplayID != display.id
             || activeStreamDisplayRestartKey == nil
@@ -1977,6 +2006,7 @@ final class HostSessionCoordinator: ObservableObject {
         connectedClientName = nil
         activeClientUsesLegacyToken = false
         advertisedClientCapabilities = nil
+        lastDesktopDisplayID = nil
         requestedDynamicRange = .sdr
         hasPublishedInitialSessionState = false
         hasSentInitialDataChannelState = false
@@ -2297,15 +2327,21 @@ final class HostSessionCoordinator: ObservableObject {
             let displayLayout = try await displayLayoutProvider.currentDisplayLayout()
             #if os(macOS)
             let activeWindow = activeWindowTarget
-            let layout = activeWindow.map {
-                DisplayLayout(
-                    displays: [$0.descriptor],
-                    primaryDisplayID: $0.descriptor.id,
-                    virtualBounds: $0.descriptor.frame
+            let layout: DisplayLayout
+            let selectedDisplayID: String?
+            if sessionStartsWithAppBrowser, let activeWindow {
+                // Dedicated app-streaming sessions expose only the active window descriptor.
+                layout = DisplayLayout(
+                    displays: [activeWindow.descriptor],
+                    primaryDisplayID: activeWindow.descriptor.id,
+                    virtualBounds: activeWindow.descriptor.frame
                 )
-            } ?? displayLayout
-            let selectedDisplayID = activeWindow?.descriptor.id
-                ?? captureEngine.diagnostics.currentDisplayID ?? layout.primaryDisplayID
+                selectedDisplayID = activeWindow.descriptor.id
+            } else {
+                layout = displayLayout
+                selectedDisplayID = (activeWindow != nil ? lastDesktopDisplayID : captureEngine.diagnostics.currentDisplayID)
+                    ?? displayLayout.primaryDisplayID
+            }
             #else
             let layout = displayLayout
             let selectedDisplayID = captureEngine.diagnostics.currentDisplayID ?? layout.primaryDisplayID
@@ -2336,6 +2372,26 @@ final class HostSessionCoordinator: ObservableObject {
     /// 1..n are streamed concurrently on wire IDs 1..n (capped to bound HW encoders).
     private func handleSetActiveDisplays(_ message: SetActiveDisplaysMessage) async {
         #if os(macOS)
+        if setActiveDisplaysTask != nil {
+            pendingSetActiveDisplays = message
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            var next: SetActiveDisplaysMessage? = message
+            while let current = next, let self, !Task.isCancelled {
+                self.pendingSetActiveDisplays = nil
+                await self.reconcileActiveDisplays(current)
+                next = self.pendingSetActiveDisplays
+            }
+            self?.setActiveDisplaysTask = nil
+        }
+        setActiveDisplaysTask = task
+        await task.value
+        #endif
+    }
+
+    #if os(macOS)
+    private func reconcileActiveDisplays(_ message: SetActiveDisplaysMessage) async {
         // Every step below logs to the event store (which the user can export) so a silently
         // dropped multi-display request names its exact reason instead of a black/blank screen.
         await eventLogStore.append(EventLogItem(
@@ -2354,7 +2410,22 @@ final class HostSessionCoordinator: ObservableObject {
                 message: "Multi-display request ignored: the peer didn't negotiate multi-display support"))
             return
         }
-        let secondaryIDs = Array(message.displayIDs.dropFirst().prefix(3))
+        guard activeWindowTarget == nil, !sessionStartsWithAppBrowser else {
+            await stopAllSecondaryStreamers(cancellingPendingTask: false)
+            await eventLogStore.append(EventLogItem(
+                severity: .info, category: "Display",
+                message: "Multi-display request ignored while streaming an application window"))
+            return
+        }
+        let primaryID = captureEngine.diagnostics.currentDisplayID ?? message.displayIDs.first
+        var seen = Set<String>()
+        if let primaryID { seen.insert(primaryID) }
+        let secondaryIDs = Array(
+            message.displayIDs
+                .dropFirst()
+                .filter { seen.insert($0).inserted }
+                .prefix(3)
+        )
 
         // Stop streamers that are no longer requested.
         for (id, streamer) in secondaryStreamers where !secondaryIDs.contains(id) {
@@ -2377,6 +2448,7 @@ final class HostSessionCoordinator: ObservableObject {
             severity: .info, category: "Display",
             message: "Host sees \(layout.displays.count) display(s): [\(layout.displays.map { $0.id }.joined(separator: ", "))]; starting secondaries [\(secondaryIDs.joined(separator: ", "))]"))
         let preset = minQualityPreset(performanceStateController.profile.effectivePreset, .balanced)
+        let showsCursor = !negotiatedCapabilities.supportsCursorlessCapture
 
         var updated: [String: SecondaryDisplayStreamer] = [:]
         for (offset, displayID) in secondaryIDs.enumerated() {
@@ -2399,7 +2471,13 @@ final class HostSessionCoordinator: ObservableObject {
             let streamer = SecondaryDisplayStreamer(
                 wireDisplayID: wireID, displayID: displayID, webRTCSessionManager: webRTCSessionManager)
             do {
-                try await streamer.start(display: display, preset: preset, codec: negotiatedEncoderCodec, dynamicRange: captureDynamicRange)
+                try await streamer.start(
+                    display: display,
+                    preset: preset,
+                    codec: negotiatedEncoderCodec,
+                    dynamicRange: captureDynamicRange,
+                    showsCursor: showsCursor
+                )
                 updated[displayID] = streamer
                 await eventLogStore.append(EventLogItem(
                     severity: .info, category: "Display",
@@ -2413,11 +2491,17 @@ final class HostSessionCoordinator: ObservableObject {
         }
         for (_, streamer) in secondaryStreamers { await streamer.stop() }
         secondaryStreamers = updated
-        #endif
     }
+    #endif
 
-    private func stopAllSecondaryStreamers() async {
+    private func stopAllSecondaryStreamers(cancellingPendingTask: Bool = true) async {
         #if os(macOS)
+        if cancellingPendingTask {
+            pendingSetActiveDisplays = nil
+            setActiveDisplaysTask?.cancel()
+            await setActiveDisplaysTask?.value
+            setActiveDisplaysTask = nil
+        }
         for (_, streamer) in secondaryStreamers { await streamer.stop() }
         secondaryStreamers.removeAll()
         #endif
@@ -2444,6 +2528,9 @@ final class HostSessionCoordinator: ObservableObject {
             }
             return
         }
+        // Always exit simultaneous multi-display before a single-display switch so wire IDs
+        // never duplicate or shift out from under the client.
+        await stopAllSecondaryStreamers()
         let currentDisplayID = captureEngine.diagnostics.currentDisplayID
         #if os(macOS)
         let previousWindow = activeWindowTarget
@@ -2684,6 +2771,9 @@ extension HostSessionCoordinator {
         // an invisible window between app selections.
         if activeWindowTarget != nil {
             await stopActiveWindowStream()
+            if !sessionStartsWithAppBrowser {
+                await publishHostStatusUpdate()
+            }
         }
         if let envelope = Self.applicationListEnvelope(
             applications: applicationListSnapshot,
@@ -3042,6 +3132,7 @@ extension HostSessionCoordinator {
 
     private func beginWindowStream(window rawWindow: WindowInfo, bundleID: String, name: String, request: StreamTargetSwitchRequestMessage, startTime: Date) async {
         guard !Task.isCancelled, activeSessionID == request.sessionID, !lockStateProvider().blocksRemoteInput else { return }
+        await stopAllSecondaryStreamers()
         // Drain a canceled geometry restart before replacing its capture pipeline.
         let previousTracking = windowTrackingTask
         previousTracking?.cancel()

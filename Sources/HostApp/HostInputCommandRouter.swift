@@ -656,9 +656,60 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handleSetActiveDisplaysEnvelope(_ envelope: DataChannelEnvelope) async {
-        guard validateControlEnvelopeAuth(envelope) else { return }
-        guard let message = try? envelope.decodeSetActiveDisplays() else { return }
+        guard envelope.hasAcceptableTimestamp else {
+            rejectCommand(reason: "Set active displays timestamp out of acceptable window")
+            return
+        }
+        guard validateControlEnvelopeAuth(envelope) else {
+            rejectCommand(reason: "Set active displays authentication required")
+            return
+        }
+        guard let message = try? envelope.decodeSetActiveDisplays() else {
+            rejectCommand(reason: "Set active displays decode failed")
+            return
+        }
+        guard let commandSessionID = message.sessionID else {
+            rejectCommand(reason: "Set active displays missing session ID")
+            return
+        }
+        let rejection = InputCommandValidation.validateRouting(
+            commandSessionID: commandSessionID,
+            activeSessionID: activeSessionID,
+            isRouterEnabled: isEnabled,
+            connectionState: webRTCSessionManager.connectionState
+        )
+        if let rejection {
+            rejectCommand(reason: "Set active displays rejected: \(rejection)")
+            return
+        }
+        // Always allow tearing down secondary streams (count <= 1), even when locked.
+        if message.displayIDs.count > 1 {
+            let currentLockState = lockStateProvider()
+            if currentLockState.blocksRemoteInput {
+                rejectCommand(reason: "Mac is locked: \(currentLockState.rawValue)")
+                return
+            }
+        }
         await onSetActiveDisplays?(message)
+    }
+
+    private func sendDisplaySwitchRejection(
+        sessionID: UUID,
+        targetDisplayID: String,
+        senderDeviceID: UUID,
+        reason: String
+    ) {
+        let result = DisplaySwitchResultMessage(
+            sessionID: sessionID,
+            selectedDisplayID: targetDisplayID,
+            senderDeviceID: senderDeviceID,
+            status: .rejected,
+            reason: reason,
+            startedAt: Date()
+        )
+        if let envelope = try? DataChannelEnvelope.displaySwitchResult(result) {
+            try? webRTCSessionManager.sendDataMessage(envelope)
+        }
     }
 
     private func handleKeyframeRequestEnvelope(_ envelope: DataChannelEnvelope) async {
@@ -1007,14 +1058,20 @@ final class HostInputCommandRouter: @unchecked Sendable {
             rejectCommand(reason: "Display switch authentication required")
             return
         }
+        guard let message = try? envelope.decodeDisplaySwitchRequest() else {
+            rejectCommand(reason: "Display switch decode failed")
+            return
+        }
         // Lock-screen guard — don't let a locked Mac be remotely reconfigured (matches handleInputEnvelope).
         let currentLockState = lockStateProvider()
         if currentLockState.blocksRemoteInput {
             rejectCommand(reason: "Mac is locked: \(currentLockState.rawValue)")
-            return
-        }
-        guard let message = try? envelope.decodeDisplaySwitchRequest() else {
-            rejectCommand(reason: "Display switch decode failed")
+            sendDisplaySwitchRejection(
+                sessionID: message.sessionID,
+                targetDisplayID: message.targetDisplayID,
+                senderDeviceID: message.senderDeviceID,
+                reason: "Unlock your Mac to switch displays."
+            )
             return
         }
 
@@ -1031,10 +1088,22 @@ final class HostInputCommandRouter: @unchecked Sendable {
 
         guard shouldAllowDisplaySwitch() else {
             rejectCommand(reason: "Display switch rate-limited")
+            sendDisplaySwitchRejection(
+                sessionID: message.sessionID,
+                targetDisplayID: message.targetDisplayID,
+                senderDeviceID: message.senderDeviceID,
+                reason: "Wait a moment before switching displays again."
+            )
             return
         }
         guard let onDisplaySwitchRequest else {
             rejectCommand(reason: "Display switch handler unavailable")
+            sendDisplaySwitchRejection(
+                sessionID: message.sessionID,
+                targetDisplayID: message.targetDisplayID,
+                senderDeviceID: message.senderDeviceID,
+                reason: "Display switching is unavailable."
+            )
             return
         }
 
@@ -1086,14 +1155,22 @@ final class HostInputCommandRouter: @unchecked Sendable {
             rejectCommand(reason: "Stream target switch authentication required")
             return
         }
+        guard let message = try? envelope.decodeStreamTargetSwitchRequest() else {
+            rejectCommand(reason: "Stream target switch decode failed")
+            return
+        }
         // Launching/activating apps + retargeting capture must not run on a locked Mac.
         let currentLockState = lockStateProvider()
         if currentLockState.blocksRemoteInput {
             rejectCommand(reason: "Mac is locked: \(currentLockState.rawValue)")
-            return
-        }
-        guard let message = try? envelope.decodeStreamTargetSwitchRequest() else {
-            rejectCommand(reason: "Stream target switch decode failed")
+            if message.target.kind == .display {
+                sendDisplaySwitchRejection(
+                    sessionID: message.sessionID,
+                    targetDisplayID: message.target.identifier,
+                    senderDeviceID: message.senderDeviceID,
+                    reason: "Unlock your Mac to switch displays."
+                )
+            }
             return
         }
         let rejection = InputCommandValidation.validateRouting(
@@ -1109,10 +1186,26 @@ final class HostInputCommandRouter: @unchecked Sendable {
         // Reuse the display-switch rate limiter: both are "retarget the live stream" operations.
         guard shouldAllowDisplaySwitch() else {
             rejectCommand(reason: "Stream target switch rate-limited")
+            if message.target.kind == .display {
+                sendDisplaySwitchRejection(
+                    sessionID: message.sessionID,
+                    targetDisplayID: message.target.identifier,
+                    senderDeviceID: message.senderDeviceID,
+                    reason: "Wait a moment before switching displays again."
+                )
+            }
             return
         }
         guard let onStreamTargetSwitchRequest else {
             rejectCommand(reason: "Stream target switch handler unavailable")
+            if message.target.kind == .display {
+                sendDisplaySwitchRejection(
+                    sessionID: message.sessionID,
+                    targetDisplayID: message.target.identifier,
+                    senderDeviceID: message.senderDeviceID,
+                    reason: "Display switching is unavailable."
+                )
+            }
             return
         }
         await onStreamTargetSwitchRequest(message)

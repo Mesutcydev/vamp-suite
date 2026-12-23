@@ -147,3 +147,25 @@ public enum RFBKeySymMapper {
         59: controlLeft
     ]
 }
+
+/// Remembers what each held key pressed on the remote Mac, so letting go releases exactly that.
+/// Working it out again from the modifiers at release time left Shift (or ⌘) stuck down whenever
+/// it came up before the letter, which is how most people type.
+struct RFBHeldKeys {
+    private var held: [UInt16: (sym: UInt32, modifiers: [UInt32])] = [:]
+
+    mutating func events(keyCode: UInt16, action: KeyAction, modifiers: KeyboardModifierFlags) -> [(sym: UInt32, down: Bool)] {
+        guard action == .down else {
+            guard let key = held.removeValue(forKey: keyCode) else { return [] }
+            // Another key may still be holding the same modifier.
+            let free = key.modifiers.filter { mod in !held.values.contains { $0.modifiers.contains(mod) } }
+            return [(key.sym, false)] + free.reversed().map { ($0, false) }
+        }
+        guard let sym = RFBKeySymMapper.keySym(forMacKeyCode: keyCode, shifted: modifiers.contains(.shift)) else { return [] }
+        // A repeat of a held key: press it again, but keep releasing what the first press sent.
+        if let key = held[keyCode] { return [(key.sym, true)] }
+        let mods = RFBKeySymMapper.modifierKeySyms(for: modifiers)
+        held[keyCode] = (sym, mods)
+        return mods.map { ($0, true) } + [(sym, true)]
+    }
+}

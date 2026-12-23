@@ -277,4 +277,71 @@ final class EncoderConfigurationTests: XCTestCase {
         XCTAssertNil(frameRateDecision)
         XCTAssertEqual(controller.currentFrameRate, 30)
     }
+
+    func testCaptureHoldsOnlyWhenHalfASecondIsQueued() {
+        XCTAssertFalse(AdaptiveStreamingController.shouldHoldCapture(bufferedBytes: 0, bitrate: 20_000_000))
+        XCTAssertFalse(AdaptiveStreamingController.shouldHoldCapture(bufferedBytes: 1_200_000, bitrate: 20_000_000))
+        XCTAssertTrue(AdaptiveStreamingController.shouldHoldCapture(bufferedBytes: 1_300_000, bitrate: 20_000_000))
+        // A single keyframe must not pause a low-bitrate stream.
+        XCTAssertFalse(AdaptiveStreamingController.shouldHoldCapture(bufferedBytes: 390_000, bitrate: 2_000_000))
+        XCTAssertTrue(AdaptiveStreamingController.shouldHoldCapture(bufferedBytes: 410_000, bitrate: 2_000_000))
+    }
 }
+
+#if os(macOS)
+import CoreMedia
+@testable import HostApp
+
+/// A still screen delivers no new capture, so a requested keyframe has to come from the last one.
+final class StillScreenKeyframeTests: XCTestCase {
+    private final class Receiver: EncodedFrameReceiver, @unchecked Sendable {
+        let frames = AsyncStream<EncodedFrame>.makeStream()
+        func didEncode(_ frame: EncodedFrame) { frames.continuation.yield(frame) }
+    }
+
+    private func sampleBuffer(width: Int, height: Int) throws -> CMSampleBuffer {
+        var pixels: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixels)
+        let image = try XCTUnwrap(pixels)
+        let format = try CMVideoFormatDescription(imageBuffer: image)
+        let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(value: 1, timescale: 1), decodeTimeStamp: .invalid)
+        return try CMSampleBuffer(imageBuffer: image, formatDescription: format, sampleTiming: timing)
+    }
+
+    func testRepairResendsTheLastFrameButNeverAfterCaptureStops() async throws {
+        let encoder = VideoToolboxEncoder()
+        let receiver = Receiver()
+        encoder.setEncodedFrameReceiver(receiver)
+        let display = DisplayDescriptor(
+            id: "test", name: "Test",
+            frame: DesktopRect(origin: DesktopPoint(x: 0, y: 0), size: DesktopSize(width: 640, height: 480)),
+            pixelSize: DesktopSize(width: 640, height: 480), scaleFactor: 1, isPrimary: true)
+        do {
+            try await encoder.configure(for: display, qualityPreset: .balanced, codec: .h264, dynamicRange: .sdr)
+            try await encoder.startEncoding()
+        } catch { throw XCTSkip("No hardware encoder here: \(error)") }
+        let bridge = EncoderCaptureFrameBridge(encoder: encoder)
+        var frames = receiver.frames.stream.makeAsyncIterator()
+
+        bridge.didCaptureFrame(try sampleBuffer(width: 640, height: 480), displayID: "test")
+        let first = await frames.next()
+        XCTAssertEqual(first?.isKeyframe, true)
+
+        encoder.forceKeyframe()
+        bridge.resendLastFrame()
+        let repair = await frames.next()
+        XCTAssertEqual(repair?.isKeyframe, true)
+        XCTAssertEqual(repair?.sequenceNumber, first.map { $0.sequenceNumber + 1 })
+
+        // Another window may be streamed next: the kept picture must be gone.
+        bridge.captureDidStop()
+        bridge.resendLastFrame()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await encoder.stopEncoding()
+        receiver.frames.continuation.finish()
+        let extra = await frames.next()
+        XCTAssertNil(extra)
+    }
+}
+#endif

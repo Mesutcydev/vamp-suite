@@ -119,7 +119,9 @@ public struct DisplayMappingEngine: Sendable, Hashable {
         case 90:
             return quarterTurnRotationNeedsTransform ? .quarterTurnClockwise : .none
         case 180:
-            return .halfTurn
+            // ScreenCaptureKit delivers 180°-rotated displays upright in display-logical
+            // coordinates, so applying `.halfTurn` inverted all pointer input.
+            return .none
         case 270:
             return quarterTurnRotationNeedsTransform ? .quarterTurnCounterclockwise : .none
         default:
@@ -320,11 +322,15 @@ public struct DisplayMappingEngine: Sendable, Hashable {
         let rect = contentRect
         let capture = captureRect
         guard rect.size.width > 0, rect.size.height > 0 else { return .zero }
-        let scaled = DesktopPoint(
-            x: dx * (capture.size.width / rect.size.width),
-            y: dy * (capture.size.height / rect.size.height)
+        let normalizedDelta = DesktopPoint(
+            x: dx / rect.size.width,
+            y: dy / rect.size.height
         )
-        return rotateDisplayDeltaIfNeeded(scaled)
+        let captureNormalized = rotateNormalizedDeltaIfNeeded(normalizedDelta)
+        return DesktopPoint(
+            x: captureNormalized.x * capture.size.width,
+            y: captureNormalized.y * capture.size.height
+        )
     }
 
     private func centeredRect(width: Double, height: Double, in rect: DesktopRect) -> DesktopRect {
@@ -363,7 +369,7 @@ public struct DisplayMappingEngine: Sendable, Hashable {
         }
     }
 
-    private func rotateDisplayDeltaIfNeeded(_ delta: DesktopPoint) -> DesktopPoint {
+    private func rotateNormalizedDeltaIfNeeded(_ delta: DesktopPoint) -> DesktopPoint {
         switch rotationTransform {
         case .none:
             return delta

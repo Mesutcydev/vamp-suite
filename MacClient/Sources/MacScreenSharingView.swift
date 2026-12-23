@@ -15,7 +15,8 @@ final class MacScreenSharingSessionModel: ObservableObject {
 
     private var tunnelForwarder: SSHTunnelForwarder?
     private var lastPassword: String = ""
-    private var didMarkConnected = false
+    /// True once this connection has shown the remote Mac, so an error can say it dropped.
+    private(set) var didMarkConnected = false
 
     var isConnectedOrConnecting: Bool {
         activeHost != nil
@@ -54,6 +55,8 @@ final class MacScreenSharingSessionModel: ObservableObject {
                 guard let self else { return }
                 do {
                     let localPort = try await forwarder.start()
+                    // Cancelled, or replaced by another Mac, while the tunnel was opening.
+                    guard self.tunnelForwarder === forwarder else { return forwarder.stop() }
                     self.tunnelStatus = nil
                     self.rfbSession.connect(
                         host: "127.0.0.1",
@@ -62,6 +65,7 @@ final class MacScreenSharingSessionModel: ObservableObject {
                         viewOnly: saved.viewOnly
                     )
                 } catch {
+                    guard self.tunnelForwarder === forwarder else { return forwarder.stop() }
                     self.tunnelStatus = nil
                     self.tunnelError = error.localizedDescription
                     forwarder.stop()
@@ -91,6 +95,7 @@ final class MacScreenSharingSessionModel: ObservableObject {
 
     func showClipboardToast(_ message: String) {
         clipboardToast = message
+        MacBrand.announce(message)
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
             if self?.clipboardToast == message {
@@ -149,9 +154,45 @@ struct MacRFBCanvasView: NSViewRepresentable {
             CATransaction.commit()
         }
 
+        /// Keys and modifiers the remote Mac currently has down. AppKit sends no key-up for ⌘
+        /// shortcuts, nor for anything released in another app, so releases are tracked here.
+        private var heldKeys: [UInt16: UInt32] = [:]
+        private var heldModifiers: [UInt32] = []
+        private var resignKeyObserver: NSObjectProtocol?
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            releaseHeldKeys()
+            if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
+            resignKeyObserver = newWindow.map { window in
+                NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.releaseHeldKeys() }
+                }
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             window?.makeFirstResponder(self)
+        }
+
+        override func resignFirstResponder() -> Bool {
+            releaseHeldKeys()
+            return super.resignFirstResponder()
+        }
+
+        private func releaseHeldKeys() {
+            for sym in heldKeys.values { session?.sendKeySym(sym, down: false) }
+            heldKeys.removeAll()
+            syncModifiers([])
+        }
+
+        /// Holds the same modifiers on the remote Mac as here, so ⌘-click and ⇧-drag work too.
+        private func syncModifiers(_ flags: NSEvent.ModifierFlags) {
+            let wanted = RFBKeySymMapper.modifierKeySyms(for: keyboardModifiers(from: flags))
+            for sym in heldModifiers where !wanted.contains(sym) { session?.sendKeySym(sym, down: false) }
+            for sym in wanted where !heldModifiers.contains(sym) { session?.sendKeySym(sym, down: true) }
+            heldModifiers = wanted
         }
 
         override func updateTrackingAreas() {
@@ -167,7 +208,7 @@ struct MacRFBCanvasView: NSViewRepresentable {
             trackingArea = area
         }
 
-        private func normalizedPoint(for event: NSEvent) -> (Double, Double)? {
+        private func normalizedPoint(for event: NSEvent, clampToBounds: Bool = false) -> (Double, Double)? {
             guard let session else { return nil }
             let visible = session.visibleDesktopRect.size
             guard visible.width > 0, visible.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
@@ -181,6 +222,10 @@ struct MacRFBCanvasView: NSViewRepresentable {
             let pt = convert(event.locationInWindow, from: nil)
             let nx = (pt.x - originX) / drawW
             let ny = (pt.y - originY) / drawH
+            if !clampToBounds {
+                guard nx >= 0, nx <= 1, ny >= 0, ny <= 1 else { return nil }
+                return (Double(nx), Double(ny))
+            }
             return (min(max(Double(nx), 0), 1), min(max(Double(ny), 0), 1))
         }
 
@@ -192,36 +237,51 @@ struct MacRFBCanvasView: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
             guard let (x, y) = normalizedPoint(for: event) else { return }
+            syncModifiers(event.modifierFlags)
             session?.sendPointerNormalized(x: x, y: y, buttonMask: RFBMouseButtonMask.left)
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let (x, y) = normalizedPoint(for: event) else { return }
+            guard let (x, y) = normalizedPoint(for: event, clampToBounds: true) else { return }
             session?.sendPointerNormalized(x: x, y: y, buttonMask: RFBMouseButtonMask.left)
         }
 
         override func mouseUp(with event: NSEvent) {
-            guard let (x, y) = normalizedPoint(for: event) else { return }
+            guard let (x, y) = normalizedPoint(for: event, clampToBounds: true) else { return }
             session?.sendPointerNormalized(x: x, y: y, buttonMask: 0)
         }
 
+        override func rightMouseDragged(with event: NSEvent) {
+            guard let (x, y) = normalizedPoint(for: event, clampToBounds: true) else { return }
+            session?.sendPointerNormalized(x: x, y: y, buttonMask: RFBMouseButtonMask.right)
+        }
+
+        override func otherMouseDragged(with event: NSEvent) {
+            guard let (x, y) = normalizedPoint(for: event, clampToBounds: true) else { return }
+            session?.sendPointerNormalized(x: x, y: y, buttonMask: RFBMouseButtonMask.middle)
+        }
+
         override func rightMouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(self)
             guard let (x, y) = normalizedPoint(for: event) else { return }
+            syncModifiers(event.modifierFlags)
             session?.sendPointerNormalized(x: x, y: y, buttonMask: RFBMouseButtonMask.right)
         }
 
         override func rightMouseUp(with event: NSEvent) {
-            guard let (x, y) = normalizedPoint(for: event) else { return }
+            guard let (x, y) = normalizedPoint(for: event, clampToBounds: true) else { return }
             session?.sendPointerNormalized(x: x, y: y, buttonMask: 0)
         }
 
         override func otherMouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(self)
             guard let (x, y) = normalizedPoint(for: event) else { return }
+            syncModifiers(event.modifierFlags)
             session?.sendPointerNormalized(x: x, y: y, buttonMask: RFBMouseButtonMask.middle)
         }
 
         override func otherMouseUp(with event: NSEvent) {
-            guard let (x, y) = normalizedPoint(for: event) else { return }
+            guard let (x, y) = normalizedPoint(for: event, clampToBounds: true) else { return }
             session?.sendPointerNormalized(x: x, y: y, buttonMask: 0)
         }
 
@@ -230,19 +290,35 @@ struct MacRFBCanvasView: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) {
-            session?.sendMacKey(
-                keyCode: event.keyCode,
-                action: .down,
-                modifiers: keyboardModifiers(from: event.modifierFlags)
-            )
+            syncModifiers(event.modifierFlags)
+            guard let sym = heldKeys[event.keyCode]
+                ?? RFBKeySymMapper.keySym(forMacKeyCode: event.keyCode, shifted: event.modifierFlags.contains(.shift)) else { return }
+            heldKeys[event.keyCode] = sym
+            session?.sendKeySym(sym, down: true)
         }
 
         override func keyUp(with event: NSEvent) {
-            session?.sendMacKey(
-                keyCode: event.keyCode,
-                action: .up,
-                modifiers: keyboardModifiers(from: event.modifierFlags)
-            )
+            guard let sym = heldKeys.removeValue(forKey: event.keyCode) else { return }
+            session?.sendKeySym(sym, down: false)
+        }
+
+        override func flagsChanged(with event: NSEvent) {
+            syncModifiers(event.modifierFlags)
+        }
+
+        /// ⌘ shortcuts go to the remote Mac, except the ones this app shows in its own menus.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard event.type == .keyDown, event.modifierFlags.contains(.command),
+                  session?.isViewOnly == false,
+                  window?.isKeyWindow == true, window?.firstResponder === self,
+                  !RemoteKeyEquivalentPolicy.staysLocal(
+                      characters: event.charactersIgnoringModifiers ?? "",
+                      modifiers: event.modifierFlags,
+                      keepsDisplayShortcutsLocal: false
+                  ) else { return false }
+            keyDown(with: event)
+            keyUp(with: event)
+            return true
         }
 
         private func keyboardModifiers(from flags: NSEvent.ModifierFlags) -> KeyboardModifierFlags {
@@ -261,6 +337,8 @@ struct MacScreenSharingRemoteView: View {
     @ObservedObject var model: MacScreenSharingSessionModel
     @ObservedObject private var session: RFBClientSession
     @State private var showsEditSheet = false
+    /// Keeps this Mac's display awake while the remote one is on screen.
+    @State private var activity: NSObjectProtocol?
 
     init(model: MacScreenSharingSessionModel) {
         self.model = model
@@ -289,11 +367,21 @@ struct MacScreenSharingRemoteView: View {
                     .transition(.opacity)
             }
         }
+        .animation(MacBrand.motion(.easeOut(duration: 0.18)), value: model.clipboardToast)
         .onChange(of: session.state) { newState in
             if case .connected = newState {
                 model.markConnectedIfNeeded()
+                if activity == nil {
+                    activity = ProcessInfo.processInfo.beginActivity(
+                        options: [.idleDisplaySleepDisabled, .userInitiatedAllowingIdleSystemSleep],
+                        reason: "Active Screen Sharing session"
+                    )
+                }
+            } else {
+                endActivity()
             }
         }
+        .onDisappear(perform: endActivity)
         .sheet(isPresented: $showsEditSheet) {
             MacScreenSharingConnectSheet(
                 model: model,
@@ -317,7 +405,10 @@ struct MacScreenSharingRemoteView: View {
                     Text(model.activeHost?.displayName ?? "Screen Sharing")
                         .font(.headline)
                     if session.stats.width > 0 {
-                        Text("\(session.stats.width)×\(session.stats.height) · \(Int(session.stats.fps.rounded())) fps")
+                        let visibleSize = session.visibleDesktopRect.size
+                        let w = visibleSize.width > 0 ? Int(visibleSize.width) : session.stats.width
+                        let h = visibleSize.height > 0 ? Int(visibleSize.height) : session.stats.height
+                        Text("\(w)×\(h) · \(Int(session.stats.fps.rounded())) fps")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
@@ -339,7 +430,7 @@ struct MacScreenSharingRemoteView: View {
                                 session.selectScreen(screen.id)
                             } label: {
                                 HStack {
-                                    Text("Display \(idx + 1)")
+                                    Text(screen.displayTitle(index: idx))
                                     if session.selectedScreenID == screen.id { Image(systemName: "checkmark") }
                                 }
                             }
@@ -462,6 +553,11 @@ struct MacScreenSharingRemoteView: View {
         }
     }
 
+    private func endActivity() {
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+    }
+
     private func errorTip(for message: String, isSSH: Bool) -> String {
         let lower = message.lowercased()
         if isSSH {
@@ -505,7 +601,9 @@ struct MacScreenSharingRemoteView: View {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 36, weight: .light))
                     .foregroundStyle(.orange)
-                Text("Couldn’t connect to \(model.activeHost?.displayName ?? "Mac")").font(.headline)
+                Text(model.didMarkConnected
+                     ? "Lost the connection to \(model.activeHost?.displayName ?? "Mac")"
+                     : "Couldn’t connect to \(model.activeHost?.displayName ?? "Mac")").font(.headline)
                 Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
                 Text(errorTip(for: message, isSSH: false))
                     .font(.caption)
@@ -515,7 +613,7 @@ struct MacScreenSharingRemoteView: View {
                 HStack(spacing: 10) {
                     Button("Edit Credentials") { showsEditSheet = true }
                         .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
-                    Button("Try Again") { model.retry() }
+                    Button(model.didMarkConnected ? "Reconnect" : "Try Again") { model.retry() }
                         .buttonStyle(MacCapsuleButtonStyle(kind: .primary))
                     Button("Back to Macs") { model.disconnect() }
                         .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))

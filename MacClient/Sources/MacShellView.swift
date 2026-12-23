@@ -98,6 +98,7 @@ struct MacShellView: View {
         }
         .tint(MacBrand.accent)
         .focusedSceneObject(assistant)
+        .focusedSceneObject(screenSharing)
         .focusedSceneValue(\.remoteFloatsOnTop, showsStreamChrome ? $floatsOnTop : nil)
         .background(MacClientWindowConfigurator(
             extendsUnderTitleBar: !showsStreamChrome,

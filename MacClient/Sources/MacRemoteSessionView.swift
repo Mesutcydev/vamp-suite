@@ -52,6 +52,8 @@ struct MacRemoteSessionView: View {
     /// Transient confirmation toast (e.g. after saving a screenshot).
     @State private var sessionToast: String?
     @State private var sessionToastIsError = false
+    @State private var sessionToastTask: Task<Void, Never>?
+    @State private var confirmsForgetUnlockPassword = false
 
     /// Remote login-screen unlock: when the host reports it's locked, the client
     /// shows a password field and sends it over the control channel (the host
@@ -160,10 +162,14 @@ struct MacRemoteSessionView: View {
                  viewOnly: environment.prefersViewOnly)
     }
 
+    private var activeVideoRenderer: VideoRendererViewModel {
+        (multiActive && appStream.streamedWindow == nil) ? (multiDisplay.focusedRenderer ?? rendererVM) : rendererVM
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             MacVideoStreamView(
-                renderer: rendererVM,
+                renderer: activeVideoRenderer,
                 input: inputController,
                 isInputEnabled: inputReadiness.canSendInput,
                 usesLocalCursor: coordinator.negotiatedCapabilities?.supportsCursorlessCapture == true,
@@ -194,7 +200,19 @@ struct MacRemoteSessionView: View {
 
             if !showsAppBrowser && !reconnectCoordinator.isReconnecting && coordinator.phase != .error {
                 VStack(spacing: 8) {
-                    MacKeyboardFocusHint(readiness: inputReadiness, keyboardFocused: keyboardFocused)
+                    if displayLayoutVM.isSwitchingDisplay && rendererVM.isReceiving {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Switching display…")
+                                .font(.callout)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.regularMaterial, in: Capsule())
+                        .allowsHitTesting(false)
+                    } else {
+                        MacKeyboardFocusHint(readiness: inputReadiness, keyboardFocused: keyboardFocused)
+                    }
 
                     if let warning = displayLayoutVM.mappingWarningMessage, appStream.streamedWindow == nil {
                         Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -229,6 +247,7 @@ struct MacRemoteSessionView: View {
         .toolbar { sessionWindowToolbar.compactSessionChrome() }
         .focusedSceneValue(\.remoteDisplayMode, $preferences.displayModeRaw)
         .focusedSceneValue(\.keepsDisplayShortcutsLocal, preferences.keepsDisplayShortcutsLocal)
+        .focusedSceneValue(\.cycleRemoteDisplay, cycleRemoteDisplayHandler)
         .onAppear(perform: loadPreferences)
         .onChange(of: preferences.displayModeRaw) { raw in
             if raw == DisplayMappingEngine.DisplayMode.actualSize.rawValue { resizeWindowToActualSize() }
@@ -323,7 +342,8 @@ struct MacRemoteSessionView: View {
             unlockWatchdogTask?.cancel()
             unlockWatchdogTask = nil
             recordThumbnail()
-            multiDisplay.stopAll()
+            let connected = coordinator.phase == .receiving || coordinator.phase == .waitingForMedia
+            exitMultiDisplay(notifyHost: connected)
             appStream.stop()
             stopSession()
         }
@@ -375,8 +395,34 @@ struct MacRemoteSessionView: View {
             }
         }
         .onChange(of: appStream.streamedWindow) { _ in refreshMapping() }
-        .onChange(of: displayLayoutVM.selectedDisplayID) { _ in refreshMapping() }
+        .onChange(of: displayLayoutVM.layout) { _ in
+            if appStream.streamedWindow == nil && !showsAppBrowser && !displayLayoutVM.displays.isEmpty {
+                desktopDisplays = []
+            }
+            if multiActive {
+                let displays = displayLayoutVM.displays
+                if displays.count <= 1 {
+                    exitMultiDisplay(notifyHost: true)
+                } else {
+                    let ordered = multiDisplayOrdered(from: displays)
+                    multiDisplay.setActive(count: ordered.count, labels: multiDisplayLabels(for: ordered))
+                }
+            }
+            refreshMapping()
+        }
+        .onChange(of: displayLayoutVM.selectedDisplayID) { _ in
+            didAutoFitActualSize = false
+            refreshMapping()
+            if let sessionID = coordinator.activeSessionID {
+                recordReconnectState(sessionID: sessionID)
+            }
+        }
         .onChange(of: displayLayoutVM.streamConfiguration) { _ in refreshMapping() }
+        .onChange(of: displayLayoutVM.switchFailureReason) { reason in
+            guard let reason, !reason.isEmpty else { return }
+            showSessionToast(reason, isError: true)
+            displayLayoutVM.clearSwitchFailure()
+        }
         .onChange(of: rendererVM.frameSize) { frameSize in
             guard let frameSize else { return }
             if displayMode == .actualSize, !didAutoFitActualSize, rendererVM.isReceiving {
@@ -388,10 +434,14 @@ struct MacRemoteSessionView: View {
                 refreshMapping()
                 return
             }
-            if displayLayoutVM.reconcileStreamFrameSize(frameSize) {
-                coordinator.requestKeyframeRefresh(reason: "display mapping frame size mismatch")
-            } else {
-                displayLayoutVM.noteMissingStreamConfigurationIfNeeded(frameSize: frameSize)
+            // Only reconcile primary's stream configuration when viewing wire 0; otherwise
+            // secondary display dimensions would overwrite the primary display mapping.
+            if !multiActive || multiDisplay.focusedWireID == 0 {
+                if displayLayoutVM.reconcileStreamFrameSize(frameSize) {
+                    coordinator.requestKeyframeRefresh(reason: "display mapping frame size mismatch")
+                } else {
+                    displayLayoutVM.noteMissingStreamConfigurationIfNeeded(frameSize: frameSize)
+                }
             }
             refreshMapping()
         }
@@ -420,7 +470,7 @@ struct MacRemoteSessionView: View {
                 guard !Task.isCancelled else { return }
                 if fileTransferManager.pendingReceivedFile == nil,
                    case .completed = fileTransferManager.activeTransfer?.status {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(MacBrand.motion(.easeOut(duration: 0.2))) {
                         fileTransferManager.dismissTransfer()
                     }
                 }
@@ -468,11 +518,18 @@ struct MacRemoteSessionView: View {
                 if !isAppStreamingOnlyHost {
                     let availableDisplays = desktopDisplays.isEmpty ? displayLayoutVM.displays : desktopDisplays
                     ForEach(availableDisplays) { display in
+                        let isSelected = !showsAppBrowser
+                            && appStream.streamedWindow == nil
+                            && displayLayoutVM.selectedDisplayID == display.id
                         Button { requestDesktop(to: display.id) } label: {
-                            Label(display.name, systemImage: "display")
+                            Label(display.name, systemImage: isSelected ? "checkmark" : "display")
                         }
+                        .disabled(isSelected && !multiActive)
                     }
-                    if availableDisplays.count > 1, !showsAppBrowser, appStream.streamedWindow == nil {
+                    if availableDisplays.count > 1,
+                       !showsAppBrowser,
+                       appStream.streamedWindow == nil,
+                       coordinator.negotiatedCapabilities?.supportsMultiDisplay == true {
                         Divider()
                         Button(action: toggleMultiDisplay) {
                             Label(multiActive ? "Show One Display" : "Show All Displays",
@@ -726,6 +783,9 @@ struct MacRemoteSessionView: View {
         if let window = appStream.streamedWindow {
             size = DesktopSize(width: window.pointWidth * window.scale,
                                height: window.pointHeight * window.scale)
+        } else if multiActive && multiDisplay.focusedWireID != 0 {
+            size = activeVideoRenderer.frameSize
+                ?? multiDisplayDescriptor(forWireID: multiDisplay.focusedWireID)?.pixelSize
         } else {
             size = displayLayoutVM.selectedStreamConfiguration?.streamSize
                 ?? displayLayoutVM.selectedDisplay?.pixelSize
@@ -737,7 +797,7 @@ struct MacRemoteSessionView: View {
     }
 
     private func matchWindowToDisplay() {
-        guard let frameSize = rendererVM.frameSize,
+        guard let frameSize = activeVideoRenderer.frameSize,
               frameSize.width > 0,
               frameSize.height > 0,
               let window = NSApp.keyWindow,
@@ -776,7 +836,7 @@ struct MacRemoteSessionView: View {
     /// area, the window clamps to the largest aspect-preserving size that
     /// fits — the same fallback the content-rect mapper uses.
     private func resizeWindowToActualSize(in target: NSWindow? = nil) {
-        guard let frameSize = rendererVM.frameSize,
+        guard let frameSize = activeVideoRenderer.frameSize,
               frameSize.width > 0,
               frameSize.height > 0,
               let window = target ?? NSApp.keyWindow,
@@ -815,51 +875,77 @@ struct MacRemoteSessionView: View {
 
     // MARK: - Multi-display (Tier 4a)
 
-    @ViewBuilder private var multiDisplayToggle: some View {
-        let displays = displayLayoutVM.layout?.displays ?? []
-        if displays.count > 1 {
-            Button(action: toggleMultiDisplay) {
-                Label(multiActive ? "Showing All Displays" : "Show All Displays",
-                      systemImage: multiActive ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .macGlassSurface(in: Capsule(), isInteractive: true)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
     private var currentPrimaryDisplayID: String? {
         displayLayoutVM.hostSelectedDisplayID
             ?? displayLayoutVM.layout?.displays.first(where: \.isPrimary)?.id
             ?? displayLayoutVM.layout?.displays.first?.id
     }
 
+    private func multiDisplayOrdered(from displays: [DisplayDescriptor]) -> [DisplayDescriptor] {
+        let primary = currentPrimaryDisplayID
+        return Array(
+            (displays.filter { $0.id == primary } + displays.filter { $0.id != primary })
+                .prefix(MultiDisplayRenderer.maxStreamedDisplays)
+        )
+    }
+
+    private func multiDisplayLabels(for ordered: [DisplayDescriptor]) -> [UInt8: String] {
+        var labels: [UInt8: String] = [:]
+        for (index, display) in ordered.enumerated() {
+            labels[UInt8(index)] = "\(display.name) · \(Int(display.frame.size.width))×\(Int(display.frame.size.height))"
+        }
+        return labels
+    }
+
+    private func exitMultiDisplay(notifyHost: Bool) {
+        let hadMulti = multiActive || multiDisplay.focusedWireID != 0 || !multiDisplay.secondaryWireIDs.isEmpty
+        multiActive = false
+        multiDisplay.stopAll()
+        refreshMapping()
+        if notifyHost, hadMulti, let primary = currentPrimaryDisplayID {
+            coordinator.setStreamedDisplays([primary])
+        }
+    }
+
     private func toggleMultiDisplay() {
         let displays = displayLayoutVM.layout?.displays ?? []
-        guard displays.count > 1, let primary = currentPrimaryDisplayID else { return }
+        guard displays.count > 1,
+              coordinator.negotiatedCapabilities?.supportsMultiDisplay == true,
+              currentPrimaryDisplayID != nil else { return }
         if multiActive {
-            multiActive = false
-            multiDisplay.setActive(count: 1)
-            coordinator.setStreamedDisplays([primary])
-            // The picture is back on the primary display; without this, clicks kept
-            // mapping to whichever secondary had been focused.
-            refreshMapping()
+            exitMultiDisplay(notifyHost: true)
         } else {
-            let ordered = [primary] + displays.map(\.id).filter { $0 != primary }
-            coordinator.setStreamedDisplays(ordered)
-            multiDisplay.setActive(count: ordered.count)
+            let ordered = multiDisplayOrdered(from: displays)
+            coordinator.setStreamedDisplays(ordered.map(\.id))
+            multiDisplay.setActive(count: ordered.count, labels: multiDisplayLabels(for: ordered))
             multiActive = true
         }
     }
 
     private func focusDisplay(_ wireID: UInt8) {
         multiDisplay.focus(wireID)
-        // The main surface now shows a different display's stream; keep the pointer
-        // mapping on the same display, or clicks land on the previously selected one.
         refreshMapping()
-        coordinator.requestKeyframeRefresh(reason: "multi-display focus")
+        didAutoFitActualSize = false
+        if displayMode == .actualSize {
+            resizeWindowToActualSize()
+        }
+    }
+
+    private var cycleRemoteDisplayHandler: ((Int) -> Void)? {
+        let availableDisplays = desktopDisplays.isEmpty ? displayLayoutVM.displays : desktopDisplays
+        guard !isAppStreamingOnlyHost,
+              !showsAppBrowser,
+              appStream.streamedWindow == nil,
+              availableDisplays.count > 1 else { return nil }
+        return { delta in
+            guard !displayLayoutVM.isSwitchingDisplay else { return }
+            let count = availableDisplays.count
+            let currentIdx = displayLayoutVM.selectedDisplayID.flatMap { id in
+                availableDisplays.firstIndex(where: { $0.id == id })
+            } ?? 0
+            let nextIdx = ((currentIdx + delta) % count + count) % count
+            requestDesktop(to: availableDisplays[nextIdx].id)
+        }
     }
 
     /// The display whose stream rides the given wire ID in multi-display mode:
@@ -869,10 +955,9 @@ struct MacRemoteSessionView: View {
         guard multiActive else { return nil }
         let displays = displayLayoutVM.layout?.displays ?? []
         guard displays.count > 1 else { return nil }
-        let primaryID = currentPrimaryDisplayID
-        let ordered = [primaryID].compactMap { $0 } + displays.map(\.id).filter { $0 != primaryID }
+        let ordered = multiDisplayOrdered(from: displays)
         guard Int(wireID) < ordered.count else { return nil }
-        return displays.first { $0.id == ordered[Int(wireID)] }
+        return ordered[Int(wireID)]
     }
 
     /// Bridges the manager's optional prompt to the alert's Bool binding; a
@@ -994,6 +1079,9 @@ struct MacRemoteSessionView: View {
         // flow (so phase transitions back to .receiving cleanly), mirroring iOS.
         reconnectCoordinator.onPerformReconnect = { [weak coordinator] in
             guard let coordinator else { throw ReconnectError.coordinatorDeallocated }
+            // A network change can restore the session before this retry fires; starting over
+            // would drop a session that works. A lost one is always in `.error`.
+            if coordinator.phase == .receiving || coordinator.phase == .waitingForMedia { return }
             try await coordinator.forceReconnectLast()
         }
         // When reconnect is exhausted or the user cancels it, end the session.
@@ -1046,7 +1134,9 @@ struct MacRemoteSessionView: View {
             for await envelope in environment.webRTCSessionManager.receiveDataMessages() {
                 guard !Task.isCancelled else { break }
                 guard envelope.kind == .displaySwitch,
-                      let result = try? envelope.decodeDisplaySwitchResult() else { continue }
+                      let result = try? envelope.decodeDisplaySwitchResult(),
+                      result.sessionID == coordinator.activeSessionID,
+                      result.senderDeviceID == environment.clientIdentity.id else { continue }
                 handleDisplaySwitchResult(result)
             }
         }
@@ -1160,14 +1250,24 @@ struct MacRemoteSessionView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))
 
-                        Button("Forget Saved") {
-                            if let key = unlockHostKey {
-                                MacUnlockCredentialStore.deletePassword(for: key)
+                        Button("Forget Saved") { confirmsForgetUnlockPassword = true }
+                        .confirmationDialog(
+                            "Forget the saved password for \(macName)?",
+                            isPresented: $confirmsForgetUnlockPassword,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Forget Password", role: .destructive) {
+                                if let key = unlockHostKey {
+                                    MacUnlockCredentialStore.deletePassword(for: key)
+                                }
+                                hasSavedUnlockPassword = false
+                                showsManualUnlockField = true
+                                unlockAuthError = nil
+                                focusUnlockPasswordField()
                             }
-                            hasSavedUnlockPassword = false
-                            showsManualUnlockField = true
-                            unlockAuthError = nil
-                            focusUnlockPasswordField()
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("You will need to type it again to unlock this Mac from here.")
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12))
@@ -1450,6 +1550,7 @@ struct MacRemoteSessionView: View {
         if appStream.streamedWindow == nil && !showsAppBrowser {
             desktopDisplays = displayLayoutVM.displays
         }
+        exitMultiDisplay(notifyHost: true)
         browsingApps = true
         appStream.start()
         appStream.backToApps()
@@ -1462,6 +1563,7 @@ struct MacRemoteSessionView: View {
             requestDisplaySwitch(to: displayID)
             return
         }
+        exitMultiDisplay(notifyHost: false)
         pendingDesktopID = displayID
         displayLayoutVM.beginDisplaySwitch(to: displayID)
         do {
@@ -1480,6 +1582,7 @@ struct MacRemoteSessionView: View {
     private func requestDisplaySwitch(to displayID: String) {
         guard let sessionID = coordinator.activeSessionID else { return }
         guard coordinator.phase == .receiving || coordinator.phase == .waitingForMedia else { return }
+        exitMultiDisplay(notifyHost: false)
         displayLayoutVM.beginDisplaySwitch(to: displayID)
         let message = DisplaySwitchRequestMessage(
             sessionID: sessionID,
@@ -1497,6 +1600,8 @@ struct MacRemoteSessionView: View {
     }
 
     private func handleDisplaySwitchResult(_ result: DisplaySwitchResultMessage) {
+        // `ClientSessionCoordinator` owns `displayLayoutVM` updates for validated
+        // `.displaySwitch` results; here we reconcile view-local app-browser state.
         switch result.status {
         case .accepted:
             break
@@ -1505,15 +1610,11 @@ struct MacRemoteSessionView: View {
                 appStream.stop()
                 browsingApps = false
                 pendingDesktopID = nil
+                desktopDisplays = []
             }
-            displayLayoutVM.completeDisplaySwitch(selectedID: result.selectedDisplayID)
             refreshMapping()
         case .rejected, .failed:
             pendingDesktopID = nil
-            displayLayoutVM.failDisplaySwitch(
-                reason: result.reason ?? "The host could not switch displays.",
-                fallbackID: displayLayoutVM.hostSelectedDisplayID
-            )
         }
     }
 
@@ -1530,7 +1631,7 @@ struct MacRemoteSessionView: View {
     /// Capture the current remote frame as a PNG and let the user choose where to
     /// save it. A no-op until at least one frame has been decoded.
     private func captureScreenshot() {
-        guard let pixelBuffer = rendererVM.latestPixelBuffer else { return }
+        guard let pixelBuffer = activeVideoRenderer.latestPixelBuffer else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         guard let cgImage = Self.screenshotContext.createCGImage(ciImage, from: ciImage.extent) else { return }
         let rep = NSBitmapImageRep(cgImage: cgImage)
@@ -1564,15 +1665,17 @@ struct MacRemoteSessionView: View {
     // MARK: - Session toast
 
     private func showSessionToast(_ message: String, isError: Bool) {
-        withAnimation(.easeOut(duration: 0.18)) {
+        withAnimation(MacBrand.motion(.easeOut(duration: 0.18))) {
             sessionToast = message
             sessionToastIsError = isError
         }
-        Task {
+        MacBrand.announce(message)
+        // Restart the clock, so a repeated message is not cut short by the first one's timer.
+        sessionToastTask?.cancel()
+        sessionToastTask = Task {
             try? await Task.sleep(for: .seconds(2.5))
-            if sessionToast == message {
-                withAnimation(.easeOut(duration: 0.25)) { sessionToast = nil }
-            }
+            guard !Task.isCancelled else { return }
+            withAnimation(MacBrand.motion(.easeOut(duration: 0.25))) { sessionToast = nil }
         }
     }
 
@@ -1620,10 +1723,8 @@ struct MacRemoteSessionView: View {
                 return
             }
             do {
-                if FileManager.default.fileExists(atPath: url.path) {
-                    try FileManager.default.removeItem(at: url)
-                }
-                try FileManager.default.copyItem(at: pending.url, to: url)
+                // Atomic: a file being replaced survives until the new one is completely written.
+                try Data(contentsOf: pending.url, options: .mappedIfSafe).write(to: url, options: .atomic)
                 fileTransferManager.handleReceivedFileSaveResult(.success(url))
             } catch {
                 fileTransferManager.handleReceivedFileSaveResult(.failure(error))
@@ -1876,7 +1977,7 @@ struct SessionToolbarIconButtonStyle: ButtonStyle {
                     .fill(backgroundFill(pressed: configuration.isPressed))
             }
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(MacBrand.motion(.easeOut(duration: 0.12)), value: configuration.isPressed)
             .onHover { hovering = $0 }
     }
 
@@ -1907,8 +2008,8 @@ struct SessionToolbarToggleButtonStyle: ButtonStyle {
                     )
             }
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: active)
+            .animation(MacBrand.motion(.easeOut(duration: 0.12)), value: configuration.isPressed)
+            .animation(MacBrand.motion(.easeOut(duration: 0.12)), value: active)
             .onHover { hovering = $0 }
     }
 

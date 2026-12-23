@@ -1,4 +1,6 @@
+#if VAMP_TESTFLIGHT
 import CryptoKit
+#endif
 import Foundation
 import SharedModels
 import StoreKit
@@ -19,36 +21,59 @@ final class StreamingUnlockStore: ObservableObject {
     /// builds stay unlimited, as their Open Source copy says.
     static var isEnforced: Bool { VampProductIdentity.enforcesProUnlock }
 
-    /// The password unlock exists for internal testing of the paywall on TestFlight
-    /// betas only. App Store release builds (channel `app-store`) never offer it and
-    /// never accept the password, and website/sideload builds have nothing to unlock.
-    static var allowsSecretUnlock: Bool { VampProductIdentity.distributionChannel == "testflight" }
+    /// The password unlock exists ONLY in TestFlight builds (`VAMP_TESTFLIGHT` +
+    /// `VampDistributionChannel == "testflight"`). App Store and Release builds compile
+    /// all secret-unlock logic and UI out completely.
+    static var allowsSecretUnlock: Bool {
+        #if VAMP_TESTFLIGHT
+        VampProductIdentity.distributionChannel == "testflight"
+        #else
+        false
+        #endif
+    }
 
-    /// SHA-256 of the TestFlight unlock password. The plaintext never ships in any binary.
+    #if VAMP_TESTFLIGHT
+    /// SHA-256 of the TestFlight unlock password. Compiled into TestFlight builds only.
     private static let secretUnlockPasswordHash: Data = Data([
         0xfc, 0xb2, 0x13, 0xb1, 0x99, 0x14, 0xa3, 0x1c, 0xde, 0x42, 0xa9, 0x84, 0x40, 0xd4, 0x07, 0x69,
         0x61, 0x33, 0x9e, 0xa4, 0x55, 0x47, 0x07, 0x68, 0xb3, 0x90, 0x15, 0x8e, 0xc7, 0x18, 0x87, 0x15,
     ])
     private static let secretUnlockDefaultsKey = "client.pro.betaUnlock"
+    #endif
 
     @Published private(set) var product: Product?
     @Published private(set) var isPurchased = false
     @Published private(set) var isLoading = false
+    #if DEBUG
     @Published private(set) var debugUnlockEnabled = false
+    #endif
+    #if VAMP_TESTFLIGHT
     @Published private(set) var betaUnlockEnabled = false
+    #endif
     @Published var purchaseError: String?
     @Published var purchaseNotice: String?
 
     private var updatesTask: Task<Void, Never>?
 
-    /// Debug builds can simulate Pro without a purchase. Release builds never set
-    /// `debugUnlockEnabled`, and only TestFlight builds can set `betaUnlockEnabled`.
-    var isEffectivelyUnlocked: Bool { isPurchased || debugUnlockEnabled || betaUnlockEnabled }
+    /// Debug builds can simulate Pro without a purchase, and TestFlight builds can
+    /// toggle `betaUnlockEnabled` via the secret password unlock. Release / App Store
+    /// builds evaluate only `isPurchased`.
+    var isEffectivelyUnlocked: Bool {
+        #if DEBUG
+        if debugUnlockEnabled { return true }
+        #endif
+        #if VAMP_TESTFLIGHT
+        if betaUnlockEnabled { return true }
+        #endif
+        return isPurchased
+    }
 
     init() {
+        #if VAMP_TESTFLIGHT
         if Self.allowsSecretUnlock {
             betaUnlockEnabled = UserDefaults.standard.bool(forKey: Self.secretUnlockDefaultsKey)
         }
+        #endif
         guard Self.isEnforced else { return }
         updatesTask = Task { [weak self] in
             for await update in Transaction.updates {
@@ -116,20 +141,19 @@ final class StreamingUnlockStore: ObservableObject {
         }
     }
 
+    #if DEBUG
     func enableDebugUnlock() {
-        #if DEBUG
         debugUnlockEnabled = true
-        #endif
     }
 
     func disableDebugUnlock() {
-        #if DEBUG
         debugUnlockEnabled = false
-        #endif
     }
+    #endif
 
-    /// TestFlight-only password unlock. No-ops (returns false) on every other channel,
-    /// including the App Store release build, regardless of the password given.
+    #if VAMP_TESTFLIGHT
+    /// TestFlight-only password unlock. Compiled out of App Store and Release builds,
+    /// and additionally checks the runtime distribution channel.
     @discardableResult
     func attemptSecretUnlock(password: String) -> Bool {
         guard Self.allowsSecretUnlock else { return false }
@@ -145,6 +169,7 @@ final class StreamingUnlockStore: ObservableObject {
         betaUnlockEnabled = false
         UserDefaults.standard.set(false, forKey: Self.secretUnlockDefaultsKey)
     }
+    #endif
 
     private func refreshEntitlements() async {
         var owned = false

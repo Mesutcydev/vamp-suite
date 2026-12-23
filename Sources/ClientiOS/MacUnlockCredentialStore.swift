@@ -7,9 +7,29 @@ import Security
 ///
 /// Passwords live strictly on this device (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`,
 /// never synced to iCloud) and are only read after `LAContext` authenticates the device
-/// owner with Face ID, Touch ID, Optic ID, or the device passcode.
+/// owner with Face ID, Touch ID, Optic ID, or the device passcode. The Keychain enforces the
+/// same check itself (`.userPresence`), so the password stays sealed even if the app is not
+/// the one asking.
 enum MacUnlockCredentialStore {
+    /// Items the Keychain itself guards. Written under their own name so an older item is only
+    /// removed once its guarded copy exists.
+    private static let guardedService = "com.mesutcy.remotedesktop.macunlock.password.guarded"
+    /// Items from before the Keychain check. Still written by the website Mac app, whose
+    /// signature carries no Keychain entitlement (`errSecMissingEntitlement`).
     private static let service = "com.mesutcy.remotedesktop.macunlock.password"
+
+    private static func baseQuery(service: String, account: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        #if os(macOS)
+        // Access control exists only in the data protection Keychain.
+        if service == guardedService { query[kSecUseDataProtectionKeychain as String] = true }
+        #endif
+        return query
+    }
 
     enum BiometryKind: Equatable {
         case faceID
@@ -93,16 +113,18 @@ enum MacUnlockCredentialStore {
     static func hasSavedPassword(for hostKey: String) -> Bool {
         let normalized = normalizedKey(hostKey)
         guard !normalized.isEmpty else { return false }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: normalized,
-            kSecReturnAttributes as String: true,
-            kSecReturnData as String: false,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: CFTypeRef?
-        return SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess
+        return [guardedService, service].contains { name in
+            let silent = LAContext()
+            silent.interactionNotAllowed = true
+            var query = baseQuery(service: name, account: normalized)
+            query[kSecReturnAttributes as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            query[kSecUseAuthenticationContext as String] = silent
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            // "Interaction not allowed" means it is there and would have to ask.
+            return status == errSecSuccess || status == errSecInteractionNotAllowed
+        }
     }
 
     @discardableResult
@@ -111,26 +133,42 @@ enum MacUnlockCredentialStore {
         guard !normalized.isEmpty, !password.isEmpty, let data = password.data(using: .utf8) else {
             return false
         }
-        deletePassword(for: normalized)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: normalized,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data
-        ]
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        let status = saveGuarded(data, account: normalized)
+        #if os(macOS)
+        guard status == errSecMissingEntitlement else { return status == errSecSuccess }
+        SecItemDelete(baseQuery(service: service, account: normalized) as CFDictionary)
+        var plain = baseQuery(service: service, account: normalized)
+        plain[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        plain[kSecValueData as String] = data
+        return SecItemAdd(plain as CFDictionary, nil) == errSecSuccess
+        #else
+        return status == errSecSuccess
+        #endif
+    }
+
+    /// Stores the password behind the Keychain's own user check, then drops the older item.
+    /// On failure the older item is left as it was.
+    private static func saveGuarded(_ data: Data, account: String) -> OSStatus {
+        guard let access = SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .userPresence, nil
+        ) else { return errSecParam }
+        SecItemDelete(baseQuery(service: guardedService, account: account) as CFDictionary)
+        var guarded = baseQuery(service: guardedService, account: account)
+        guarded[kSecAttrAccessControl as String] = access
+        guarded[kSecValueData as String] = data
+        let status = SecItemAdd(guarded as CFDictionary, nil)
+        if status == errSecSuccess {
+            SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+        }
+        return status
     }
 
     static func deletePassword(for hostKey: String) {
         let normalized = normalizedKey(hostKey)
         guard !normalized.isEmpty else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: normalized
-        ]
-        SecItemDelete(query as CFDictionary)
+        for name in [guardedService, service] {
+            SecItemDelete(baseQuery(service: name, account: normalized) as CFDictionary)
+        }
     }
 
     /// Prompts Face ID / Touch ID (with native passcode fallback) and returns the stored password.
@@ -140,8 +178,11 @@ enum MacUnlockCredentialStore {
         guard hasSavedPassword(for: normalized) else {
             throw AuthError.noSavedPassword
         }
-        try await authenticateDeviceOwner(reason: "Unlock \(macName)")
-        guard let password = loadPasswordUnchecked(for: normalized), !password.isEmpty else {
+        let context = try await authenticateDeviceOwner(reason: "Unlock \(macName)")
+        // Off the main thread: the Keychain may have to ask again, and that call blocks.
+        let (status, password) = await Task.detached { loadPassword(for: normalized, context: context) }.value
+        if status == errSecUserCanceled { throw AuthError.cancelled }
+        guard let password, !password.isEmpty else {
             throw AuthError.noSavedPassword
         }
         return password
@@ -151,7 +192,8 @@ enum MacUnlockCredentialStore {
     /// Useful when authenticating before submitting credentials already held in memory for a
     /// Screen Sharing session.
     @MainActor
-    static func authenticateDeviceOwner(reason: String) async throws {
+    @discardableResult
+    static func authenticateDeviceOwner(reason: String) async throws -> LAContext {
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
         var policyError: NSError?
@@ -164,6 +206,7 @@ enum MacUnlockCredentialStore {
             if !ok {
                 throw AuthError.cancelled
             }
+            return context
         } catch let laError as LAError {
             switch laError.code {
             case .userCancel, .appCancel, .systemCancel:
@@ -182,18 +225,23 @@ enum MacUnlockCredentialStore {
         }
     }
 
-    private static func loadPasswordUnchecked(for normalizedKey: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: normalizedKey,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+    /// `context` has just authenticated the owner, so a guarded item opens without a second prompt.
+    private static func loadPassword(for normalizedKey: String, context: LAContext) -> (OSStatus, String?) {
+        func read(_ name: String) -> (OSStatus, String?) {
+            var query = baseQuery(service: name, account: normalizedKey)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            query[kSecUseAuthenticationContext as String] = context
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            return (status, (item as? Data).flatMap { String(data: $0, encoding: .utf8) })
+        }
+        let guarded = read(guardedService)
+        guard guarded.0 == errSecItemNotFound || guarded.0 == errSecMissingEntitlement else { return guarded }
+        let older = read(service)
+        // Move it under the Keychain's own check. On failure the older item simply stays.
+        if let password = older.1, !password.isEmpty { _ = saveGuarded(Data(password.utf8), account: normalizedKey) }
+        return older
     }
 
     private static func normalizedKey(_ raw: String) -> String {

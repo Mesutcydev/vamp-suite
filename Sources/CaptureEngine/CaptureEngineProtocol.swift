@@ -43,6 +43,13 @@ public struct CaptureDiagnostics: Sendable, Hashable {
 
 public protocol CaptureFrameReceiver: AnyObject, Sendable {
     func didCaptureFrame(_ sampleBuffer: CMSampleBuffer, displayID: String)
+    /// Capture is not running (stopped, failed, or about to start on another target). Frames
+    /// kept from before must not be used any more.
+    func captureDidStop()
+}
+
+public extension CaptureFrameReceiver {
+    func captureDidStop() {}
 }
 
 // MARK: - Audio Output

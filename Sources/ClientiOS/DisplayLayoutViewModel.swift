@@ -137,11 +137,15 @@ final class DisplayLayoutViewModel: ObservableObject {
 
     func noteFirstFrameAfterSwitch() {
         guard isSwitchingDisplay else { return }
+        switchTimeoutTask?.cancel()
+        switchTimeoutTask = nil
         firstFrameReceivedAfterSwitch = true
         isSwitchingDisplay = false
     }
 
     func completeDisplaySwitch(selectedID: String) {
+        switchTimeoutTask?.cancel()
+        switchTimeoutTask = nil
         hostSelectedDisplayID = selectedID
         selectedDisplayID = selectedID
         viewMode = .singleDisplay(selectedID)
@@ -152,6 +156,8 @@ final class DisplayLayoutViewModel: ObservableObject {
     }
 
     func failDisplaySwitch(reason: String, fallbackID: String?) {
+        switchTimeoutTask?.cancel()
+        switchTimeoutTask = nil
         if let fallbackID {
             selectedDisplayID = fallbackID
             hostSelectedDisplayID = fallbackID
@@ -160,6 +166,25 @@ final class DisplayLayoutViewModel: ObservableObject {
         isSwitchingDisplay = false
         firstFrameReceivedAfterSwitch = false
         switchFailureReason = reason
+    }
+
+    func clearSwitchFailure() {
+        switchFailureReason = nil
+    }
+
+    func reset() {
+        switchTimeoutTask?.cancel()
+        switchTimeoutTask = nil
+        layout = nil
+        viewMode = .unifiedDesktop
+        selectedDisplayID = nil
+        hostSelectedDisplayID = nil
+        streamConfiguration = nil
+        mappingWarningMessage = nil
+        isSwitchingDisplay = false
+        switchFailureReason = nil
+        switchStartTime = nil
+        firstFrameReceivedAfterSwitch = false
     }
 
     func noteMissingStreamConfigurationIfNeeded(frameSize: DesktopSize?) {

@@ -66,6 +66,29 @@ if args.product == 'sync':
             binary.seek(0)
             data = binary.read()
         assert not any(value in data for value in forbidden_lock_dependencies), f'Undocumented lock dependency in Store binary: {path}'
+if args.product in ('control-ios', 'control') and args.channel == 'app-store':
+    # Release / App Store builds must never compile TestFlight secret-unlock code,
+    # UI identifiers, UserDefaults keys, or password hash bytes into the binary.
+    forbidden_secret_markers = (
+        b'client.pro.betaUnlock',
+        b'paywall.secretPassword',
+        b'paywall.secretUnlock',
+        b'paywall.secretLock',
+        b'attemptSecretUnlock',
+        b'disableSecretUnlock',
+        bytes.fromhex('fcb213b19914a31cde42a98440d4076961339ea455470768b390158ec7188715'),
+    )
+    macho_magic = {bytes.fromhex(value) for value in ('feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
+    for path in args.app.rglob('*'):
+        if not path.is_file():
+            continue
+        with path.open('rb') as binary:
+            if binary.read(4) not in macho_magic:
+                continue
+            binary.seek(0)
+            data = binary.read()
+        found = [marker for marker in forbidden_secret_markers if marker in data]
+        assert not found, f'TestFlight secret unlock compiled into App Store binary {path}: {found!r}'
 if (contents / '_CodeSignature').exists():
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(args.app)], check=True)
     result = subprocess.run(['codesign', '-d', '--entitlements', '-', '--xml', str(args.app)], capture_output=True, check=True)

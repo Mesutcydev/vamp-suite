@@ -141,6 +141,11 @@ public struct RFBScreen: Equatable, Hashable, Identifiable, Sendable {
         self.height = height
         self.flags = flags
     }
+
+    public func displayTitle(index: Int) -> String {
+        let primaryTag = (x == 0 && y == 0) ? " (Primary)" : ""
+        return "Display \(index + 1)\(primaryTag) · \(width)×\(height)"
+    }
 }
 
 public enum RFBMouseButtonMask {

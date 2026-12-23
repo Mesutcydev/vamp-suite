@@ -723,7 +723,7 @@ struct AppStreamBrowserView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.black)
                                     .padding(.horizontal, 18)
-                                    .frame(minHeight: 42)
+                                    .frame(minHeight: 44)
                                     .background(Color.white, in: Capsule())
                             }
                             .buttonStyle(.plain)

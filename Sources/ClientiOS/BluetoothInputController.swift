@@ -39,6 +39,10 @@ final class BluetoothInputController: ObservableObject {
 
     /// The session this device drives. Either client's input controller.
     weak var sink: (any RemotePointerInputSink)?
+    /// GameController delivers hardware keys and clicks whatever window is in front, so App Lock
+    /// has to stop them here or a locked app would go on controlling the Mac.
+    static var isSuspended = false
+    private var activeSink: (any RemotePointerInputSink)? { Self.isSuspended ? nil : sink }
     private var notificationObservers: [NSObjectProtocol] = []
     private var isObserving = false
 
@@ -144,7 +148,7 @@ final class BluetoothInputController: ObservableObject {
             return  // modifiers don't generate key events on their own
         }
 
-        guard let sink,
+        guard let sink = activeSink,
               let macCode = Self.gcToMacKeyCode[keyCode] else { return }
 
         sink.sendKey(keyCode: macCode, action: pressed ? .down : .up, modifiers: activeModifiers)
@@ -162,25 +166,25 @@ final class BluetoothInputController: ObservableObject {
 
         mouse.mouseInput?.leftButton.pressedChangedHandler = { [weak self] _, _, pressed in
             Task { @MainActor [weak self] in
-                self?.sink?.sendPointerButton(.left, action: pressed ? .down : .up)
+                self?.activeSink?.sendPointerButton(.left, action: pressed ? .down : .up)
             }
         }
 
         mouse.mouseInput?.rightButton?.pressedChangedHandler = { [weak self] _, _, pressed in
             Task { @MainActor [weak self] in
-                self?.sink?.sendPointerButton(.right, action: pressed ? .down : .up)
+                self?.activeSink?.sendPointerButton(.right, action: pressed ? .down : .up)
             }
         }
 
         mouse.mouseInput?.middleButton?.pressedChangedHandler = { [weak self] _, _, pressed in
             Task { @MainActor [weak self] in
-                self?.sink?.sendPointerButton(.middle, action: pressed ? .down : .up)
+                self?.activeSink?.sendPointerButton(.middle, action: pressed ? .down : .up)
             }
         }
 
         mouse.mouseInput?.scroll.valueChangedHandler = { [weak self] _, xValue, yValue in
             Task { @MainActor [weak self] in
-                guard let self, let sink = self.sink else { return }
+                guard let self, let sink = self.activeSink else { return }
                 let scale = self.scrollSensitivity
                 sink.sendScrollInput(deltaX: Double(xValue) * scale,
                                      deltaY: Double(yValue) * scale)

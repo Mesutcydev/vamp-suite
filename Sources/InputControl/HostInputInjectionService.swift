@@ -55,7 +55,16 @@ public final class HostInputInjectionService: InputInjectionServiceProtocol, @un
 
         switch InputCoordinateTranslator.translateToGlobal(command, layout: layout) {
         case .success(let translated):
-            let confinement = confinesPointerToLayout() ? layout.virtualBounds : nil
+            let confinement: DesktopRect?
+            if confinesPointerToLayout() {
+                confinement = layout.virtualBounds
+            } else if case .pointerMove(let move) = command, !move.isAbsolute {
+                confinement = layout.display(withID: move.displayID)?.frame
+            } else if case .pointerButton(let btn) = command, btn.location == nil, let displayID = btn.displayID {
+                confinement = layout.display(withID: displayID)?.frame
+            } else {
+                confinement = nil
+            }
             let confined = confinement.map { InputCoordinateTranslator.clamp(translated, to: $0) } ?? translated
             try executeCommand(confined, confinedTo: confinement)
         case .failure(let error):

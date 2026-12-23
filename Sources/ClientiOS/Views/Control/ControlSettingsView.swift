@@ -409,8 +409,8 @@ struct ControlPage<Content: View, Trailing: View>: View {
             .frame(maxWidth: .infinity)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { layoutWidth = $0 }
-        .animation(.smooth, value: fold)
-        .animation(.smooth, value: showsTwoColumns)
+        .controlAnimation(.smooth, value: fold)
+        .controlAnimation(.smooth, value: showsTwoColumns)
         .background { ControlBackground() }
     }
 
@@ -484,7 +484,7 @@ struct ControlToggleStyle: ToggleStyle {
                 .foregroundStyle(tint)
                 .frame(width: 72, height: ControlDesign.smallButtonHeight)
                 .background(tint.opacity(configuration.isOn ? 0.14 : 0.08), in: Capsule())
-                .animation(.snappy(duration: 0.18), value: configuration.isOn)
+                .controlAnimation(.snappy(duration: 0.18), value: configuration.isOn)
             }
             .frame(minHeight: ControlDesign.lineHeight)
             .contentShape(Rectangle())
@@ -533,7 +533,7 @@ struct ControlChoiceRow<Value: Hashable>: View {
                         .minimumScaleFactor(0.82)
                         .padding(.horizontal, 6)
                         .foregroundStyle(isOn ? ControlDesign.buttonInk : ControlDesign.ink)
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
                         .background(isOn ? ControlDesign.accent : .clear, in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -543,7 +543,7 @@ struct ControlChoiceRow<Value: Hashable>: View {
         }
         .padding(4)
         .background(ControlDesign.ink.opacity(0.06), in: Capsule())
-        .animation(.snappy(duration: 0.2), value: selection)
+        .controlAnimation(.snappy(duration: 0.2), value: selection)
     }
 
     private var wrappedGridOptions: some View {
@@ -562,7 +562,7 @@ struct ControlChoiceRow<Value: Hashable>: View {
                         .minimumScaleFactor(0.8)
                         .foregroundStyle(isOn ? ControlDesign.buttonInk : ControlDesign.ink)
                         .padding(.horizontal, 10)
-                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
                         .background(isOn ? ControlDesign.accent : ControlDesign.ink.opacity(0.06), in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -570,7 +570,7 @@ struct ControlChoiceRow<Value: Hashable>: View {
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }
-        .animation(.snappy(duration: 0.2), value: selection)
+        .controlAnimation(.snappy(duration: 0.2), value: selection)
     }
 
     private var verticalOptions: some View {
@@ -606,7 +606,7 @@ struct ControlChoiceRow<Value: Hashable>: View {
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }
-        .animation(.snappy(duration: 0.2), value: selection)
+        .controlAnimation(.snappy(duration: 0.2), value: selection)
     }
 }
 

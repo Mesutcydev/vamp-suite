@@ -7,6 +7,22 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.4 (build 101), Vamp Control iOS 4.1.3 (build 90), Vamp Control macOS 2.1.2 (build 82)
+
+- Streaming: small updates go out at once, the host holds only the newest picture when the
+  network falls behind, and a lost frame is repaired with a full picture, also on a still screen.
+- Sync: a device you revoked is marked when it asks to pair again, Terminal Mode asks before it
+  turns on from any menu, and Open at Login is in the menu. A leftover capture diagnostic that
+  could write a desktop picture to /tmp is gone.
+- Control iOS: fixes a crash when a session opened without Picture in Picture support. App Lock
+  covers open sessions, and a dropped session stays open while it reconnects.
+- Control macOS: Screen Sharing sends Command shortcuts to the remote Mac, no longer leaves keys
+  held down, and supports right-button drags. Saving a received file over an existing one keeps
+  the old file if the save fails. A retry no longer drops a session that already recovered.
+- Saved Mac passwords are also guarded by the Keychain (`.userPresence`) in every edition whose
+  signature allows it. The website Mac app keeps the previous storage. Existing items move over
+  the next time they are used.
+
 ### Vamp Sync 4.0.0 (build 96), Vamp Control macOS 2.0.0 (build 79), Vamp Control iOS 4.0.2 (build 68)
 
 - A revoked device that scans the Mac's pairing QR again now shows the

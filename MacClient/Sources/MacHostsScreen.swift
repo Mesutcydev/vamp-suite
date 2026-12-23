@@ -893,14 +893,15 @@ struct MacHostsScreen: View {
 
     private func showWakeFeedback(_ outcome: WakeCoordinator.Outcome) {
         let message = outcome.userMessage
-        withAnimation(.easeOut(duration: 0.2)) {
+        MacBrand.announce(message)
+        withAnimation(MacBrand.motion(.easeOut(duration: 0.2))) {
             wakeFeedback = message
             wakeFeedbackIsError = outcome.isError
         }
         Task {
             try? await Task.sleep(for: .seconds(5))
             if wakeFeedback == message {
-                withAnimation(.easeOut(duration: 0.25)) { wakeFeedback = nil }
+                withAnimation(MacBrand.motion(.easeOut(duration: 0.25))) { wakeFeedback = nil }
             }
         }
     }
@@ -1143,7 +1144,7 @@ private struct MacHostCard: View {
                     .allowsHitTesting(false)
             }
         }
-        .animation(.easeOut(duration: 0.15), value: isHovering)
+        .animation(MacBrand.motion(.easeOut(duration: 0.15)), value: isHovering)
         .onHover { isHovering = $0 }
         .contextMenu {
             Button("Rename…", action: onRename)

@@ -796,7 +796,9 @@ final class HostAppEnvironment: ObservableObject {
             streamWindowGeometry: streamWindowGeometry
         )
         #if os(macOS)
+        encoderBridge?.queuedVideoBytes = { [weak webRTCSessionManager] in webRTCSessionManager?.videoBufferedAmount ?? 0 }
         environment.encoderCaptureFrameBridge = encoderBridge
+        environment.sessionCoordinator.resendLastFrame = { [weak encoderBridge] in encoderBridge?.resendLastFrame() }
         #endif
         HostAppEnvironment.shared = environment
         // Settle whether this Mac accepts apps that send an unsealed token (see HostSessionTokenPolicy).

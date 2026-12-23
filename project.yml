@@ -57,8 +57,8 @@ targetTemplates:
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_MINI_HOST"
-        MARKETING_VERSION: "4.0.3"
-        CURRENT_PROJECT_VERSION: 100
+        MARKETING_VERSION: "4.0.4"
+        CURRENT_PROJECT_VERSION: 101
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.host
         PRODUCT_NAME: Vamp Sync
         GENERATE_INFOPLIST_FILE: NO
@@ -187,8 +187,8 @@ targets:
             CFBundleURLSchemes: [vampcontrol]
     settings:
       base:
-        MARKETING_VERSION: "4.1"
-        CURRENT_PROJECT_VERSION: 82
+        MARKETING_VERSION: "4.1.3"
+        CURRENT_PROJECT_VERSION: 90
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
         # The App Store build sets app-store; it is the only build that sells Vamp Pro.
@@ -212,8 +212,9 @@ targets:
           PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)"
         TestFlight:
           # Store-signed beta: identical gates and entitlements, Pro not enforced.
+          # VAMP_TESTFLIGHT compiles the secret unlock UI/code ONLY into TestFlight.
           VAMP_DISTRIBUTION_CHANNEL: testflight
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_CONTROL_APP VAMP_APP_STORE"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_CONTROL_APP VAMP_APP_STORE VAMP_TESTFLIGHT"
           CODE_SIGN_ENTITLEMENTS: Configuration/ClientiOS-AppStore.entitlements
           PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE)"
     dependencies:
@@ -259,8 +260,8 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        MARKETING_VERSION: "4.1"
-        CURRENT_PROJECT_VERSION: 82
+        MARKETING_VERSION: "4.1.3"
+        CURRENT_PROJECT_VERSION: 90
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios.liveactivity
         PRODUCT_NAME: iOSRemoteLiveActivity
         INFOPLIST_FILE: Configuration/ClientiOSLiveActivity-Info.plist

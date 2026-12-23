@@ -178,6 +178,7 @@ final class ClientSessionCoordinator: ObservableObject {
         didSet {
             guard phase != oldValue else { return }
             connectionDebugger.record("phase", phase.rawValue)
+            if phase != .error { isRecoveringTransport = false }
         }
     }
     @Published private(set) var activeSessionID: UUID?
@@ -226,6 +227,9 @@ final class ClientSessionCoordinator: ObservableObject {
     /// The Mac client uses this to keep its session view mounted during the brief
     /// `.idle` phase produced by `disconnect()` inside a reconnect attempt.
     @Published private(set) var isReconnectInProgress = false
+    /// The socket of a live session dropped and is being reopened for the same session, so the
+    /// session screen can wait in place instead of closing. Ends with any other phase.
+    @Published private(set) var isRecoveringTransport = false
     /// Whether this device currently has a satisfied network path. Lets the UI
     /// distinguish "your phone is offline" from "the Mac is quiet" while a
     /// reconnect is in flight, instead of showing one generic spinner.
@@ -248,6 +252,10 @@ final class ClientSessionCoordinator: ObservableObject {
     /// The session ID preserved across transport reconnects so the host can
     /// reattach terminals to the same PTYs instead of spawning new shells.
     private var resumableSessionID: UUID?
+    /// Last confirmed desktop display ID preserved across automatic reconnects.
+    private var preferredReconnectDisplayID: String?
+    /// Called on MainActor when a validated `DisplaySwitchResultMessage` arrives.
+    var onDisplaySwitchResult: ((DisplaySwitchResultMessage) -> Void)?
     /// Highest journal sequence applied for the active session. Live events
     /// at or below this are duplicates (replay overlap) and are dropped.
     /// A live event ABOVE `lastApplied + 1` reveals a gap — the coordinator
@@ -374,6 +382,8 @@ final class ClientSessionCoordinator: ObservableObject {
     private var offerSentForSessionID: UUID?
     /// Last NWPath satisfaction state — used to detect heal transitions.
     private var lastPathWasSatisfied = true
+    /// Interface the system currently prefers (en0, pdp_ip0…); a change means a new route.
+    private var lastPreferredInterface: String?
     /// Consecutive recomputeQuality() calls that returned `.poor`.
     private var consecutivePoorQualitySamples: Int = 0
     private var consecutiveGoodQualitySamples: Int = 0
@@ -663,6 +673,7 @@ final class ClientSessionCoordinator: ObservableObject {
             // persisted baseline).
             if !isReconnect {
                 lastAppliedJournalSequence = 0
+                preferredReconnectDisplayID = nil
             } else {
                 lastAppliedJournalSequence = max(
                     lastAppliedJournalSequence,
@@ -695,7 +706,7 @@ final class ClientSessionCoordinator: ObservableObject {
             var offer = try await webRTCSessionManager.createOffer(
                 sessionID: sessionID,
                 qualityPreset: effectiveQualityPreset,
-                displayID: nil
+                displayID: isReconnect ? preferredReconnectDisplayID : nil
             )
             let sessionTokenHex = ConnectionSecurity.tokenToHex(ConnectionSecurity.generateSessionToken())
             offerWasSealed = false
@@ -1009,6 +1020,7 @@ final class ClientSessionCoordinator: ObservableObject {
             let interfaces = path.availableInterfaces
                 .map { String(describing: $0.type) }
                 .joined(separator: ",")
+            let preferredInterface = path.availableInterfaces.first?.name
             Task { @MainActor in
                 // Network path flaps (Wi-Fi → cellular, VPN up/down) right before a
                 // drop are the most common root cause — keep them on the timeline.
@@ -1024,11 +1036,22 @@ final class ClientSessionCoordinator: ObservableObject {
                 let pathRecovered = !self.lastPathWasSatisfied && pathStatus == "satisfied"
                 self.lastPathWasSatisfied = pathStatus == "satisfied"
                 self.isNetworkPathSatisfied = pathStatus == "satisfied"
+                let interfaceChanged = self.lastPreferredInterface != nil && preferredInterface != nil
+                    && preferredInterface != self.lastPreferredInterface
+                if let preferredInterface { self.lastPreferredInterface = preferredInterface }
+                if interfaceChanged, self.webRTCSessionManager.connectionState == .connected {
+                    // Wi-Fi ↔ cellular while the path stays satisfied: the old socket may be
+                    // dead without knowing it. Ask now instead of waiting out the full timeout.
+                    self.expectPongSoon()
+                    self.sendLatencyProbe()
+                }
                 if oldStatus == .inactive && self.tailscaleVPNStatus == .active {
                     if self.phase == .error || self.phase == .idle {
                         await self.reconnectLast()
                     }
-                } else if pathRecovered, self.phase == .error || self.phase == .idle, self.lastEndpoint != nil {
+                } else if self.lastEndpoint != nil,
+                          self.phase == .error || (pathRecovered && self.phase == .idle),
+                          pathRecovered || interfaceChanged {
                     // Network heal (Wi-Fi back, cellular up) after the reconnect
                     // loop gave up — retry instead of waiting for user action.
                     self.connectionDebugger.mark("network path recovered — attempting reconnect")
@@ -1047,6 +1070,7 @@ final class ClientSessionCoordinator: ObservableObject {
         resumeTask = nil
         lastEndpoint = nil
         resumableSessionID = nil
+        preferredReconnectDisplayID = nil
         lastAppliedJournalSequence = 0
         syncRequestedForSessionID = nil
         await disconnect()
@@ -1062,6 +1086,9 @@ final class ClientSessionCoordinator: ObservableObject {
         // host-busy response and resume triggers can fight in a tight loop.
         // A deliberate user connect clears the flag.
         guard !autoReconnectSuppressed else { return }
+        // `forceReconnectLast()` (the Mac app's retry loop) is already on it. Between two
+        // addresses it looks stranded, and a second attempt would tear its connection down.
+        if isReconnectInProgress, resumeTask == nil { return }
 
         switch phase {
         case .receiving, .waitingForMedia, .negotiating, .signalingConnected, .connecting:
@@ -1072,6 +1099,9 @@ final class ClientSessionCoordinator: ObservableObject {
 
         beginReconnectOperation()
         defer { endReconnectOperation() }
+        preferredReconnectDisplayID = displayLayoutViewModel.hostSelectedDisplayID
+            ?? displayLayoutViewModel.selectedDisplayID
+            ?? preferredReconnectDisplayID
 
         if let existing = resumeTask, !existing.isCancelled {
             await existing.value
@@ -1128,6 +1158,9 @@ final class ClientSessionCoordinator: ObservableObject {
 
         beginReconnectOperation()
         defer { endReconnectOperation() }
+        preferredReconnectDisplayID = displayLayoutViewModel.hostSelectedDisplayID
+            ?? displayLayoutViewModel.selectedDisplayID
+            ?? preferredReconnectDisplayID
 
         resumeTask?.cancel()
         resumeTask = nil
@@ -1308,6 +1341,10 @@ final class ClientSessionCoordinator: ObservableObject {
         self.negotiatedCapabilities = nil
         self.terminalOnlySession = false
         self.appStreamingOnlySession = false
+        self.displayLayoutViewModel.reset()
+        if !self.isReconnectInProgress {
+            self.preferredReconnectDisplayID = nil
+        }
         self.phase = .idle
 
         await self.eventLogStore.append(EventLogItem(
@@ -1595,6 +1632,7 @@ final class ClientSessionCoordinator: ObservableObject {
                     // phase == .idle || .error) refuse to run and the user is
                     // left on a frozen frame. A transient drop that recovers
                     // clears this in the .connected case above.
+                    self.isRecoveringTransport = self.lastEndpoint != nil && !self.autoReconnectSuppressed
                     self.phase = .error
                     self.errorMessage = self.lastEndpoint != nil
                         ? "Connection lost — reconnecting…"
@@ -1607,6 +1645,7 @@ final class ClientSessionCoordinator: ObservableObject {
                     ))
                 case .failed:
                     self.connectionDebugger.connectionLost(reason: "Peer connection failed — transport-level error")
+                    self.isRecoveringTransport = self.lastEndpoint != nil && !self.autoReconnectSuppressed
                     self.phase = .error
                     self.armReconnectFallback(sessionID: sessionID)
                     // When we still know where the host lives, reconnect will sweep its
@@ -1657,12 +1696,14 @@ final class ClientSessionCoordinator: ObservableObject {
             let startedWaiting = Date()
             var diagnosticFiredAt5s = false
             var keyframeRequestSentAt: Date?
+            var hasReportedFirstFrame = false
 
             while !Task.isCancelled {
                 guard self.activeSessionID == sessionID else { break }
                 let diag = self.webRTCSessionManager.streamDiagnostics
 
-                if diag.firstFrameReceivedAt != nil {
+                if diag.firstFrameReceivedAt != nil, !hasReportedFirstFrame {
+                    hasReportedFirstFrame = true
                     self.phase = .receiving
                     self.blockedState = nil
                     self.sessionStartedAt = self.sessionStartedAt ?? Date()
@@ -1786,6 +1827,25 @@ final class ClientSessionCoordinator: ObservableObject {
                         }
                         self.displayLayoutViewModel.updateStreamConfiguration(message.configuration)
                         self.displayLayoutViewModel.markHostSelectedDisplay(id: message.configuration.displayID)
+                        self.preferredReconnectDisplayID = message.configuration.displayID
+                    }
+                case .displaySwitch:
+                    if let result = try? envelope.decodeDisplaySwitchResult(),
+                       result.sessionID == sessionID,
+                       result.senderDeviceID == self.clientIdentity.id {
+                        switch result.status {
+                        case .accepted:
+                            break
+                        case .completed:
+                            self.preferredReconnectDisplayID = result.selectedDisplayID
+                            self.displayLayoutViewModel.completeDisplaySwitch(selectedID: result.selectedDisplayID)
+                        case .rejected, .failed:
+                            self.displayLayoutViewModel.failDisplaySwitch(
+                                reason: result.reason ?? "The host could not switch displays.",
+                                fallbackID: self.displayLayoutViewModel.hostSelectedDisplayID
+                            )
+                        }
+                        self.onDisplaySwitchResult?(result)
                     }
                 case .hostStatus:
                     if let message = try? envelope.decodeHostStatus() {
@@ -1793,6 +1853,10 @@ final class ClientSessionCoordinator: ObservableObject {
                             self.displayLayoutViewModel.update(layout: layout)
                         }
                         self.displayLayoutViewModel.markHostSelectedDisplay(id: message.selectedDisplayID)
+                        if let selectedID = message.selectedDisplayID,
+                           self.displayLayoutViewModel.layout?.display(withID: selectedID) != nil {
+                            self.preferredReconnectDisplayID = selectedID
+                        }
                         if let sessionMode = message.sessionMode {
                             self.sessionMode = sessionMode
                         }
@@ -2137,14 +2201,17 @@ final class ClientSessionCoordinator: ObservableObject {
         latencyProbeTask?.cancel()
         latencyProbeTask = Task { [weak self] in
             guard let self else { return }
+            var lastTick = Date()
             while !Task.isCancelled {
+                // iOS froze the app between two ticks. The silence was ours, not the Mac's, so
+                // the old pong time says nothing: give the Mac a moment to answer a new ping.
+                if Date().timeIntervalSince(lastTick) > 6 {
+                    self.pendingPings.removeAll()
+                    self.expectPongSoon()
+                }
+                lastTick = Date()
                 if self.webRTCSessionManager.connectionState == .connected {
-                    let ping = PingMessage(lossPermille: self.webRTCSessionManager.recentVideoLossPermille)
-                    self.pendingPings[ping.id] = ping.sentAt
-                    self.sentPingCount += 1
-                    if let envelope = try? DataChannelEnvelope.ping(ping) {
-                        try? self.webRTCSessionManager.sendDataMessage(envelope)
-                    }
+                    self.sendLatencyProbe()
                     self.pruneExpiredPings(now: Date())
                     self.recomputeQuality()
                     self.checkLiveness(now: Date())
@@ -2152,6 +2219,22 @@ final class ClientSessionCoordinator: ObservableObject {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+    }
+
+    private func sendLatencyProbe() {
+        let ping = PingMessage(lossPermille: webRTCSessionManager.recentVideoLossPermille)
+        pendingPings[ping.id] = ping.sentAt
+        sentPingCount += 1
+        if let envelope = try? DataChannelEnvelope.ping(ping) {
+            try? webRTCSessionManager.sendDataMessage(envelope)
+        }
+    }
+
+    /// Restart the silence clock with 4 s left on it: enough for any usable link to answer,
+    /// and much sooner than the full timeout when the socket really is dead.
+    private func expectPongSoon() {
+        guard lastPongReceivedAt != nil else { return }
+        lastPongReceivedAt = Date().addingTimeInterval(4 - Self.livenessTimeoutSeconds)
     }
 
     /// Half-open-connection watchdog. The transport can sit in `.connected`
@@ -2273,7 +2356,8 @@ final class ClientSessionCoordinator: ObservableObject {
         // Upgrade trigger: after 8 consecutive good samples (~16 s) try to
         // restore one preset toward the user's originally-selected target.
         // Caps at lastQualityPreset so we never exceed what the user asked for.
-        if consecutiveGoodQualitySamples >= 8 {
+        // Not while Picture in Picture holds the stream down on purpose.
+        if consecutiveGoodQualitySamples >= 8, preOverrideQualityPreset == nil {
             if let targetPreset = nextUpgradedPreset(from: activeQualityPreset, ceiling: lastQualityPreset),
                targetPreset != lastUpgradeRequestPreset {
                 lastUpgradeRequestPreset = targetPreset

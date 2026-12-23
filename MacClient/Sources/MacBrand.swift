@@ -10,6 +10,18 @@ import CoreImage
 /// rather than a fixed brand color. Tokens map to system colors so everything
 /// adapts for free.
 enum MacBrand {
+    /// `nil` while Reduce Motion is on, so the change lands at once.
+    @MainActor static func motion(_ animation: Animation) -> Animation? {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : animation
+    }
+
+    /// Reads a short status aloud: a toast is gone before VoiceOver would reach it.
+    @MainActor static func announce(_ message: String) {
+        NSAccessibility.post(element: NSApp.mainWindow ?? NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue
+        ])
+    }
+
     static let accent = Color.accentColor
 
     /// Neutral adaptive page backdrop — the native window background, no wash.
@@ -660,7 +672,7 @@ struct MacSyncPromoCard: View {
                 .overlay(alignment: .topTrailing) { dismiss }
             }
         }
-        .animation(.snappy, value: confirming)
+        .animation(MacBrand.motion(.snappy), value: confirming)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -767,7 +779,7 @@ struct MacSyncPromoCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Not Yet") { confirming = false }
                 .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
-            Button { withAnimation(.snappy) { syncInstalled = true } } label: {
+            Button { withAnimation(MacBrand.motion(.snappy)) { syncInstalled = true } } label: {
                 Label("Yes, It’s Installed", systemImage: "checkmark")
                     .labelStyle(MacTrailingIconLabelStyle())
             }
