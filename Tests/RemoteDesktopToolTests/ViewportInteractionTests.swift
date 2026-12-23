@@ -771,3 +771,14 @@ final class GestureInterpreterTests: XCTestCase {
         }
     }
 }
+
+final class ComposedDraftTests: XCTestCase {
+    func testDraftSplitsIntoTextAndReturn() {
+        XCTAssertEqual(ComposedDraft.steps(for: "Hi Sam"), ["Hi Sam"])
+        XCTAssertEqual(ComposedDraft.steps(for: "a\n\nb\r\n"), ["a", nil, nil, "b", nil])
+        XCTAssertEqual(ComposedDraft.steps(for: "\n"), [nil])
+        XCTAssertEqual(ComposedDraft.steps(for: "a\u{0}\u{7F}\u{FFFC}\tb"), ["a\tb"])
+        XCTAssertEqual(ComposedDraft.steps(for: "ab👩‍👩‍👧c", maxRun: 2), ["ab", "👩‍👩‍👧c"])
+        XCTAssertEqual(ComposedDraft.steps(for: ""), [])
+    }
+}

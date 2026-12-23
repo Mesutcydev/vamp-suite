@@ -211,3 +211,26 @@ public struct GestureInterpreter: Sendable {
         .key(KeyCommand(keyCode: keyCode, action: action, modifiers: modifiers))
     }
 }
+
+/// Splits a composed draft into what the Mac can accept, in order: runs of text, and `nil` for a
+/// press of Return. The host refuses a whole text command that is over 2,000 characters or holds
+/// a control character, so an unsplit draft could vanish after the field was cleared.
+public enum ComposedDraft {
+    public static func steps(for draft: String, maxRun: Int = 2_000) -> [String?] {
+        var steps: [String?] = []
+        let lines = draft.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        for (index, line) in lines.enumerated() {
+            if index > 0 { steps.append(nil) }
+            // Keep tab; drop other control characters, DEL, and the attachment placeholder.
+            let scalars = line.unicodeScalars.filter {
+                $0.value == 9 || ($0.value >= 32 && $0.value != 127 && $0.value != 0xFFFC)
+            }
+            var rest = Substring(String(String.UnicodeScalarView(scalars)))
+            while !rest.isEmpty {
+                steps.append(String(rest.prefix(maxRun)))
+                rest = rest.dropFirst(maxRun)
+            }
+        }
+        return steps
+    }
+}

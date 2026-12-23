@@ -197,6 +197,8 @@ struct ScreenSharingSessionView: View {
     @State private var deckDragOffset: CGFloat = 0
     @State private var duoDeckMode: ControlDeckSurfaceMode = .trackpad
     @State private var isSystemKeyboardVisible = false
+    /// Written on the iPhone keyboard, not sent yet. In memory only.
+    @State private var composerDraft = ""
     @State private var showsShortcuts = false
     @State private var adjustsViewport = false
     @State private var controlsHidden = false
@@ -688,18 +690,32 @@ struct ScreenSharingSessionView: View {
 
     // MARK: - Standard Fullscreen Layout
 
+    /// The iPhone keyboard shrinks the view by about 300 pt, which alone must not read as landscape.
+    private func heightWithoutKeyboard(_ viewSize: CGSize) -> CGFloat {
+        viewSize.height + (isSystemKeyboardVisible ? 300 : 0)
+    }
+
+    private func isCompactHeight(_ viewSize: CGSize) -> Bool {
+        heightWithoutKeyboard(viewSize) < 520
+    }
+
     private func portraitDeckGeometry(
         viewSize: CGSize,
         safeAreaInsets: EdgeInsets
     ) -> (trackpadWellHeight: CGFloat?, desktopOffsetY: CGFloat, desktopScale: CGFloat) {
-        let isPortrait = (viewSize.height + (isSystemKeyboardVisible ? 300 : 0)) >= viewSize.width
+        let isPortrait = heightWithoutKeyboard(viewSize) >= viewSize.width
         guard isConnected,
-              isPortrait,
               let mode = activeDeckMode,
               !session.isViewOnly,
               !pictureInPicture.isActive
         else {
             return (nil, 0, 1.0)
+        }
+        guard isPortrait else {
+            // Wide screens: the picture gives up just the composer bar's height (54).
+            guard mode == .systemKeyboard, !fillScreen else { return (nil, 0, 1.0) }
+            let barHeight = 54 + (isSystemKeyboardVisible ? 0 : safeAreaInsets.bottom)
+            return (nil, -barHeight / 2, max(viewSize.height - barHeight, 1) / max(viewSize.height, 1))
         }
 
         let aspect: CGFloat = {
@@ -722,12 +738,15 @@ struct ScreenSharingSessionView: View {
         }
         let deckTotalH = ControlInputDeckView<EmptyView>.estimatedSheetHeight(
             mode: mode,
-            isCompactHeight: viewSize.height < 520,
+            isCompactHeight: isCompactHeight(viewSize),
             preferredTrackpadHeight: adaptiveTrackpadWell
         )
 
         let deckTopY = viewSize.height - bottomPad - deckTotalH
-        let availableAboveDeck = max(deckTopY - 10 - topClearance, 140)
+        // The bar's spare room (for its key row) goes to the picture when the picture is short of space.
+        let roomAboveDeck = deckTopY - 10 - topClearance
+        let spareRoom: CGFloat = mode == .systemKeyboard && fittedH > roomAboveDeck ? 50 : 0
+        let availableAboveDeck = max(roomAboveDeck + spareRoom, 140)
         // If the Mac display (e.g. tall / portrait Mac) is taller than the open band above the deck,
         // gently scale it to fit between topClearance and deckTopY so the macOS Menu Bar never collides
         // with the status bar / Dynamic Island and windows never hide behind the keyboard or trackpad.
@@ -863,7 +882,8 @@ struct ScreenSharingSessionView: View {
             .padding(.top, isVertical ? max(safeAreaInsets.top, 10) : 6)
             .padding(.leading, isVertical ? 8 : max(safeAreaInsets.leading, 10))
             .padding(.trailing, max(safeAreaInsets.trailing, 10))
-            .padding(.bottom, max(safeAreaInsets.bottom, 10))
+            // The view already ends at the iPhone keyboard; its safe area would count it twice.
+            .padding(.bottom, isSystemKeyboardVisible ? 6 : max(safeAreaInsets.bottom, 10))
             .frame(
                 width: isVertical ? secondarySpan : viewSize.width,
                 height: isVertical ? viewSize.height : secondarySpan
@@ -1364,19 +1384,29 @@ struct ScreenSharingSessionView: View {
                 let deckMaxWidth: CGFloat = (pinToTrailingHalf && secondaryStart != nil)
                     ? min(560, max(viewSize.width - secondaryStart! - safeAreaInsets.trailing - 16, 300))
                     : 560
-                let maxLandscapeHeight: CGFloat? = viewSize.height < 520 ? viewSize.height * 0.64 : nil
+                let maxLandscapeHeight: CGFloat? = isCompactHeight(viewSize) ? viewSize.height * 0.64 : nil
+                // The composer bar spans the whole keyboard; only its contents keep clear of the edges.
+                let isBar = activeDeckMode == .systemKeyboard
+                let isUpright = heightWithoutKeyboard(viewSize) >= viewSize.width
+                let barInsets = EdgeInsets(
+                    top: 0,
+                    leading: isUpright ? 0 : safeAreaInsets.leading,
+                    bottom: isSystemKeyboardVisible ? 0 : safeAreaInsets.bottom,
+                    trailing: isUpright ? 0 : safeAreaInsets.trailing
+                )
                 screenSharingInputDeck(
                     style: .sheet,
                     mode: deckBinding,
-                    isCompactHeight: viewSize.height < 520,
+                    isCompactHeight: isCompactHeight(viewSize),
+                    composerBarInsets: barInsets,
                     maxSheetHeight: maxLandscapeHeight,
                     preferredTrackpadHeight: preferredTrackpadHeight
                 )
-                .frame(maxWidth: deckMaxWidth)
+                .frame(maxWidth: isBar ? .infinity : deckMaxWidth)
                 .frame(maxWidth: .infinity, alignment: pinToTrailingHalf ? .trailing : .center)
-                .padding(.leading, pinToTrailingHalf ? 8 : max(safeAreaInsets.leading, 8))
-                .padding(.trailing, max(safeAreaInsets.trailing, 8))
-                .padding(.bottom, (activeDeckMode == .systemKeyboard && isSystemKeyboardVisible) ? 4 : max(safeAreaInsets.bottom, 8))
+                .padding(.leading, isBar ? 0 : (pinToTrailingHalf ? 8 : max(safeAreaInsets.leading, 8)))
+                .padding(.trailing, isBar ? 0 : max(safeAreaInsets.trailing, 8))
+                .padding(.bottom, isBar ? 0 : max(safeAreaInsets.bottom, 8))
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if controlsHidden {
                 HStack {
@@ -1463,7 +1493,7 @@ struct ScreenSharingSessionView: View {
                 adjustsViewport = false
                 deckDragOffset = 0
                 withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
-                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard) ? nil : .keyboard
+                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard) ? nil : .preferredKeyboard
                 }
             }
         }
@@ -1965,6 +1995,7 @@ struct ScreenSharingSessionView: View {
         style: ControlDeckLayoutStyle,
         mode: Binding<ControlDeckSurfaceMode>,
         isCompactHeight: Bool,
+        composerBarInsets: EdgeInsets = EdgeInsets(),
         maxSheetHeight: CGFloat? = nil,
         preferredTrackpadHeight: CGFloat? = nil
     ) -> some View {
@@ -1978,9 +2009,12 @@ struct ScreenSharingSessionView: View {
         }()
         return ControlInputDeckView(
             mode: mode,
+            draft: $composerDraft,
+            macName: currentHost.displayName,
             style: style,
             isInputEnabled: isConnected && !session.isViewOnly,
             isCompactHeight: isCompactHeight,
+            composerBarInsets: composerBarInsets,
             maxSheetHeight: maxSheetHeight,
             isDictating: dictation.isRecording,
             trackpadSensitivity: bluetoothInput.mouseSensitivity,

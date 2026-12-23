@@ -1,4 +1,5 @@
 import SharedModels
+import SharedUtilities
 import SwiftUI
 
 /// Visual theme for Vamp Control's unified Mac keyboard and trackpad deck.
@@ -119,7 +120,15 @@ enum ControlDeckSurfaceMode: Equatable, Hashable {
     case trackpad
     case keyboard
     case keyboardAndTrackpad
+    /// Write on the iPhone keyboard, then send the text to the Mac.
     case systemKeyboard
+
+    static let prefersMacKeysKey = "control.keyboard.prefersMacKeys"
+
+    /// What a Keyboard button opens: the iPhone keyboard, until the person picks the Mac keys.
+    static var preferredKeyboard: Self {
+        UserDefaults.standard.bool(forKey: prefersMacKeysKey) ? .keyboard : .systemKeyboard
+    }
 }
 
 /// Visual layout mode for the input deck.
@@ -457,6 +466,20 @@ enum ControlMacKeyboardLayout {
 
     /// Maps lowercase ASCII characters to macOS virtual key codes so latched modifiers
     /// work cleanly even while typing from the native iOS system keyboard.
+    /// Keys the iPhone keyboard doesn't have, shown under the composer.
+    static let composerRow: [ControlMacKeySpec] = [
+        .special("row-esc", keyCode: 53, label: "esc", name: "Escape", weight: 1.15),
+        .special("row-tab", keyCode: 48, label: "tab", name: "Tab", weight: 1.15),
+        .modifier("row-ctrl", flag: .control, label: "⌃", name: "Control", weight: 1),
+        .modifier("row-opt", flag: .option, label: "⌥", name: "Option", weight: 1),
+        .modifier("row-cmd", flag: .command, label: "⌘", name: "Command", weight: 1),
+        .special("row-delete", keyCode: 51, symbol: "delete.left", name: "Delete on Mac", weight: 1, repeats: true),
+        .special("row-left", keyCode: 123, symbol: "arrow.left", name: "Left Arrow", weight: 1, repeats: true, controlTone: false),
+        .special("row-up", keyCode: 126, symbol: "arrow.up", name: "Up Arrow", weight: 1, repeats: true, controlTone: false),
+        .special("row-down", keyCode: 125, symbol: "arrow.down", name: "Down Arrow", weight: 1, repeats: true, controlTone: false),
+        .special("row-right", keyCode: 124, symbol: "arrow.right", name: "Right Arrow", weight: 1, repeats: true, controlTone: false)
+    ]
+
     static let ansiCharacterKeyCodes: [Character: UInt16] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
         "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
@@ -561,14 +584,19 @@ private func controlLiquidGlassRim(alpha: Double) -> LinearGradient {
 ///   horizontally scrollable Mac shortcuts (`⌃C`, `⌘C`, `⌘V`, `⌘Z`, …), voice dictation (`🎙`),
 ///   and a 1-tap Trackpad ↔ Keyboard switcher.
 /// - Seamless surface switching between the 5-row dual-legend Mac keyboard, a relative
-///   multi-touch trackpad surface, and a live native iOS keyboard responder.
+///   multi-touch trackpad surface, and a composer on the native iOS keyboard.
 /// - Supports both `.sheet` (regular iPhone/iPad with tap- or swipe-to-dismiss grabber) and
 ///   `.duoPane` (full lower or trailing half on a half-folded iPhone Duo).
 struct ControlInputDeckView<LeadingBarContent: View>: View {
     @Binding var mode: ControlDeckSurfaceMode
+    /// Owned by the session, so an unsent draft survives a trip to the trackpad or a closed deck.
+    @Binding var draft: String
+    let macName: String
     var style: ControlDeckLayoutStyle = .sheet
     var isInputEnabled: Bool = true
     var isCompactHeight: Bool = false
+    /// Safe-area space at the sides and bottom of the composer bar, whose surface runs edge to edge.
+    var composerBarInsets = EdgeInsets()
     var maxSheetHeight: CGFloat? = nil
     var isDictating: Bool = false
     var trackpadSensitivity: Double = 1.0
@@ -602,6 +630,8 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     @State private var isDraggingDeck: Bool = false
     // Typing echo: characters sent to the Mac while the deck covers the desktop.
     @State private var typedEcho: String = ""
+    @State private var showsMacKeys = false
+    @State private var deckWidth: CGFloat = 0
     @State private var echoExpiryTask: Task<Void, Never>?
 
     static func estimatedSheetHeight(
@@ -619,13 +649,12 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         let keyboardWell: CGFloat = rowHeight * 5 + 4 * 4 + 10
         // Keyboard modes also carry the typing-echo strip (24pt strip + 4pt spacing)
         // so the remote typing area stays visible while the deck is open.
-        let echoStrip: CGFloat = (mode == .keyboard || mode == .keyboardAndTrackpad || (mode == .systemKeyboard && !isCompactHeight)) ? 28 : 0
+        let echoStrip: CGFloat = (mode == .keyboard || mode == .keyboardAndTrackpad) ? 28 : 0
         let wellHeight: CGFloat
         switch mode {
         case .systemKeyboard:
-            // Ultra-compact slim status strip in portrait (42pt), bar-only in landscape (0pt)
-            // so the Mac desktop stays unobstructed above the native iOS keyboard.
-            wellHeight = (isCompactHeight ? 0 : 42) + echoStrip
+            // Leaves room for the Mac keys row or a longer draft, so the Mac's picture never moves.
+            return 104
         case .trackpad:
             let raw = preferredTrackpadHeight ?? keyboardWell
             wellHeight = maxSheetHeight.map { min(raw, max(120, $0 - 86)) } ?? raw
@@ -636,16 +665,18 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
             let raw = keyboardWell + echoStrip + padHeight + 6
             wellHeight = maxSheetHeight.map { min(raw, max(keyboardWell + 72, $0 - 86)) } ?? raw
         }
-        // grabber (20) + utility bar (38) + spacing + vertical padding
-        let chromeHeight: CGFloat = (mode == .systemKeyboard && isCompactHeight) ? 74 : 86
-        return wellHeight + chromeHeight
+        // grabber (20) + utility bar (38) + spacing + vertical padding = 86
+        return wellHeight + 86
     }
 
     init(
         mode: Binding<ControlDeckSurfaceMode>,
+        draft: Binding<String>,
+        macName: String,
         style: ControlDeckLayoutStyle = .sheet,
         isInputEnabled: Bool = true,
         isCompactHeight: Bool = false,
+        composerBarInsets: EdgeInsets = EdgeInsets(),
         maxSheetHeight: CGFloat? = nil,
         isDictating: Bool = false,
         trackpadSensitivity: Double = 1.0,
@@ -669,9 +700,12 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         @ViewBuilder leadingBarContent: @escaping () -> LeadingBarContent
     ) {
         self._mode = mode
+        self._draft = draft
+        self.macName = macName
         self.style = style
         self.isInputEnabled = isInputEnabled
         self.isCompactHeight = isCompactHeight
+        self.composerBarInsets = composerBarInsets
         self.maxSheetHeight = maxSheetHeight
         self.isDictating = isDictating
         self.trackpadSensitivity = trackpadSensitivity
@@ -714,16 +748,39 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     }
 
     /// The typing-echo strip shows the characters sent to the Mac while the deck covers
-    /// the desktop. Keyboard modes only; the ultra-compact systemKeyboard bar skips it.
+    /// the desktop. Mac key modes only; the composer already shows what you write.
     private var showsTypingEcho: Bool {
-        switch mode {
-        case .keyboard, .keyboardAndTrackpad: return true
-        case .systemKeyboard: return !(style == .sheet && isCompactHeight)
-        case .trackpad: return false
-        }
+        mode == .keyboard || mode == .keyboardAndTrackpad
     }
 
     var body: some View {
+        Group {
+            if mode == .systemKeyboard {
+                composerBar
+            } else {
+                card
+            }
+        }
+        .offset(y: dragOffsetY)
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.90), value: mode)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: layer)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: keyboardTheme)
+        .onChange(of: mode) { _, mode in
+            // The last keyboard picked is the one the Keyboard button opens next time.
+            guard mode == .keyboard || mode == .systemKeyboard else { return }
+            UserDefaults.standard.set(mode == .keyboard, forKey: ControlDeckSurfaceMode.prefersMacKeysKey)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { modifierState.clearAll() }
+        }
+        .onChange(of: isInputEnabled) { _, enabled in
+            if !enabled { modifierState.clearAll() }
+        }
+        .fontDesign(.default)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var card: some View {
         VStack(spacing: style == .duoPane ? 8 : 6) {
             if style == .sheet {
                 ControlDeckGrabber(
@@ -739,30 +796,8 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                 .simultaneousGesture(dismissDragGesture)
             }
 
-            ControlDeckUtilityBar(
-                mode: $mode,
-                layer: $layer,
-                theme: $keyboardTheme,
-                trackpadSpeed: $trackpadSpeed,
-                style: style,
-                isInputEnabled: isInputEnabled,
-                isDictating: isDictating,
-                hasActiveModifiers: !modifierState.activeModifiers.isEmpty || modifierState.capsLock,
-                onShortcut: { shortcut in
-                    guard isInputEnabled else { return }
-                    AppHaptics.selection()
-                    onSendKey(shortcut.keyCode, shortcut.modifiers)
-                },
-                onClearModifiers: {
-                    AppHaptics.selection()
-                    modifierState.clearAll()
-                },
-                onPasteClipboard: onPasteClipboard,
-                onToggleDictation: onToggleDictation,
-                onDismiss: onDismiss,
-                leadingContent: leadingBarContent
-            )
-            .simultaneousGesture(style == .sheet ? utilityBarDismissDragGesture : nil)
+            utilityBar
+                .simultaneousGesture(style == .sheet ? utilityBarDismissDragGesture : nil)
 
             innerWell
                 .frame(maxWidth: .infinity)
@@ -781,18 +816,95 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                 reduceTransparency: reduceTransparency
             )
         }
-        .offset(y: dragOffsetY)
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.90), value: mode)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: layer)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: keyboardTheme)
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { modifierState.clearAll() }
+    }
+
+    /// Write on the iPhone keyboard, with its autocorrect, suggestions and dictation, then send the
+    /// finished text to the Mac's cursor. One row, sitting on the keyboard, so the Mac stays in view.
+    private var composerBar: some View {
+        // A narrow Duo pane also carries End and More, so there the buttons get their own row on top.
+        let isOneRow = style == .sheet || deckWidth >= 520
+        let layout = isOneRow
+            ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 6))
+            : AnyLayout(VStackLayout(spacing: 6))
+        return VStack(spacing: 7) {
+            if isOneRow, showsMacKeys { macKeyRow }
+            layout {
+                utilityBar
+                    .fixedSize(horizontal: isOneRow, vertical: false)
+                if !isOneRow, showsMacKeys { macKeyRow }
+                ControlComposerField(
+                    draft: $draft,
+                    macName: macName,
+                    theme: keyboardTheme,
+                    maxLines: isCompactHeight ? 1 : 4,
+                    isModifierLatched: !modifierState.activeModifiers.isEmpty,
+                    onLatchedInput: sendLatchedShortcut,
+                    onSend: sendDraft
+                )
+                .disabled(!isInputEnabled)
+                .opacity(isInputEnabled ? 1 : 0.48)
+            }
         }
-        .onChange(of: isInputEnabled) { _, enabled in
-            if !enabled { modifierState.clearAll() }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .padding(composerBarInsets)
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { deckWidth = $0 }
+        .background {
+            ControlDeckSurfaceBackground(
+                theme: keyboardTheme,
+                cornerRadius: outerCornerRadius,
+                reduceTransparency: reduceTransparency
+            )
+            // Runs on behind the keyboard, whose own top corners are round.
+            .padding(.bottom, style == .sheet ? -80 : 0)
         }
-        .fontDesign(.default)
-        .environment(\.colorScheme, .dark)
+        .frame(maxHeight: style == .duoPane ? .infinity : nil, alignment: .bottom)
+        .simultaneousGesture(style == .sheet ? utilityBarDismissDragGesture : nil)
+    }
+
+    private var macKeyRow: some View {
+        ControlMacKeyboardRow(
+            keys: ControlMacKeyboardLayout.composerRow,
+            isBottomRow: true,
+            theme: keyboardTheme,
+            keySpacing: 4.5,
+            modifierState: modifierState,
+            isShifted: false,
+            isUpperLetters: false,
+            onKeySpec: handleKeySpec
+        )
+        .frame(height: 42)
+        .disabled(!isInputEnabled)
+        .opacity(isInputEnabled ? 1 : 0.48)
+        .transition(.opacity)
+    }
+
+    private var utilityBar: some View {
+        ControlDeckUtilityBar(
+            mode: $mode,
+            layer: $layer,
+            theme: $keyboardTheme,
+            trackpadSpeed: $trackpadSpeed,
+            showsMacKeys: $showsMacKeys,
+            style: style,
+            isInputEnabled: isInputEnabled,
+            isDictating: isDictating,
+            hasActiveModifiers: !modifierState.activeModifiers.isEmpty || modifierState.capsLock,
+            onShortcut: { shortcut in
+                guard isInputEnabled else { return }
+                AppHaptics.selection()
+                onSendKey(shortcut.keyCode, shortcut.modifiers)
+            },
+            onClearModifiers: {
+                AppHaptics.selection()
+                modifierState.clearAll()
+            },
+            onPasteClipboard: onPasteClipboard,
+            onToggleDictation: onToggleDictation,
+            onDismiss: onDismiss,
+            leadingContent: leadingBarContent
+        )
     }
 
     @ViewBuilder
@@ -801,9 +913,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         let echoStripHeight: CGFloat = showsTypingEcho ? 28 : 0
         let sheetWellHeight: CGFloat = {
             switch mode {
-            case .systemKeyboard:
-                return (isCompactHeight ? 1 : 42) + echoStripHeight
-            case .trackpad:
+            case .trackpad, .systemKeyboard:
                 let raw = preferredTrackpadHeight ?? keyboardWellHeight
                 return maxSheetHeight.map { min(raw, max(120, $0 - 86)) } ?? raw
             case .keyboard:
@@ -923,39 +1033,17 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                 .transition(.opacity)
 
             case .systemKeyboard:
-                ControlSystemKeyboardBridgeWell(
-                    theme: keyboardTheme,
-                    isHiddenStrip: style == .sheet && isCompactHeight,
-                    activeModifiers: modifierState.activeModifiers,
-                    onInsertText: handleSystemKeyboardInsert,
-                    onDeleteBackward: {
-                        let mods = modifierState.consumeModifiers(forKeyIsLetter: false)
-                        onSendKey(51, mods)
-                        deleteEchoCharacter()
-                    },
-                    onSwitchToMacKeys: {
-                        AppHaptics.selection()
-                        mode = .keyboard
-                    }
-                )
-                .padding(.horizontal, (style == .sheet && isCompactHeight) ? 0 : 10)
-                .padding(.vertical, (style == .sheet && isCompactHeight) ? 0 : 4)
-                .frame(maxWidth: .infinity, maxHeight: style == .duoPane ? .infinity : nil, alignment: .top)
-                .transition(.opacity)
+                EmptyView() // drawn by `composerBar`
             }
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: style == .duoPane ? nil : sheetWellHeight)
         .frame(
-            minHeight: style == .duoPane ? (mode == .systemKeyboard ? 48 : 180) : sheetWellHeight,
+            minHeight: style == .duoPane ? 180 : sheetWellHeight,
             maxHeight: style == .duoPane ? .infinity : sheetWellHeight
         )
-        .background {
-            if !(mode == .systemKeyboard && style == .sheet && isCompactHeight) {
-                innerWellBackdrop
-            }
-        }
+        .background { innerWellBackdrop }
     }
 
     private var keyboardGridPadding: EdgeInsets {
@@ -981,7 +1069,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         switch keyboardTheme {
         case .vampStudio:
             // Sculpted Vamp Studio keycaps sit cleanly on the matte deck with NO wireframe box.
-            // Trackpad and iOS keyboard bridge get a subtle architectural recessed well.
+            // The trackpad gets a subtle architectural recessed well.
             if mode != .keyboard && mode != .keyboardAndTrackpad {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color.white.opacity(reduceTransparency ? 0.06 : 0.038))
@@ -993,7 +1081,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
 
         case .liquidGlass:
             // Clear optical glass keycaps float cleanly on the refractive deck with NO inner box.
-            // Trackpad and iOS keyboard bridge get a matching clear-glass inner plate.
+            // The trackpad gets a matching clear-glass inner plate.
             if mode != .keyboard && mode != .keyboardAndTrackpad {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(
@@ -1126,26 +1214,32 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         }
     }
 
-    private func handleSystemKeyboardInsert(_ text: String) {
-        guard isInputEnabled, !text.isEmpty else { return }
-        if text == "\n" {
-            let mods = modifierState.consumeModifiers(forKeyIsLetter: false)
-            onSendKey(36, mods)
-            clearEcho()
-            return
+    /// With a Mac modifier latched, the next key on the iPhone keyboard goes to the Mac as a
+    /// shortcut (⌘ then B) instead of into the draft. An empty string is the delete key.
+    private func sendLatchedShortcut(_ text: String) -> Bool {
+        guard isInputEnabled, !modifierState.activeModifiers.isEmpty else { return false }
+        let keyCode: UInt16?
+        switch text {
+        case "": keyCode = 51
+        case "\n": keyCode = 36
+        default:
+            keyCode = text.count == 1
+                ? text.lowercased().first.flatMap { ControlMacKeyboardLayout.ansiCharacterKeyCodes[$0] }
+                : nil
         }
-        // If the user latched a Mac modifier (e.g. ⌘) before switching to the iOS keyboard,
-        // turn a single typed character into the corresponding Mac shortcut combo.
-        if !modifierState.activeModifiers.isEmpty,
-           text.count == 1,
-           let ch = text.lowercased().first,
-           let keyCode = ControlMacKeyboardLayout.ansiCharacterKeyCodes[ch] {
-            let mods = modifierState.consumeModifiers(forKeyIsLetter: ch.isLetter)
-            onSendKey(keyCode, mods)
-            return
+        guard let keyCode else { return false }
+        onSendKey(keyCode, modifierState.consumeModifiers(forKeyIsLetter: false))
+        return true
+    }
+
+    /// Types the draft at the Mac's cursor. Kept as a draft while the Mac can't take input.
+    private func sendDraft() {
+        guard isInputEnabled, !draft.isEmpty else { return }
+        AppHaptics.impact(.light)
+        for step in ComposedDraft.steps(for: draft) {
+            if let step { onSendText(step) } else { onSendKey(36, []) }
         }
-        onSendText(text)
-        appendEcho(text)
+        draft = ""
     }
 
     // MARK: Typing Echo
@@ -1191,6 +1285,8 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
 extension ControlInputDeckView where LeadingBarContent == EmptyView {
     init(
         mode: Binding<ControlDeckSurfaceMode>,
+        draft: Binding<String>,
+        macName: String,
         style: ControlDeckLayoutStyle = .sheet,
         isInputEnabled: Bool = true,
         isCompactHeight: Bool = false,
@@ -1212,6 +1308,8 @@ extension ControlInputDeckView where LeadingBarContent == EmptyView {
     ) {
         self.init(
             mode: mode,
+            draft: draft,
+            macName: macName,
             style: style,
             isInputEnabled: isInputEnabled,
             isCompactHeight: isCompactHeight,
@@ -1400,6 +1498,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     @Binding var layer: ControlMacKeyboardLayer
     @Binding var theme: ControlKeyboardTheme
     @Binding var trackpadSpeed: ControlTrackpadSpeed
+    @Binding var showsMacKeys: Bool
     let style: ControlDeckLayoutStyle
     let isInputEnabled: Bool
     let isDictating: Bool
@@ -1412,6 +1511,13 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     @ViewBuilder let leadingContent: () -> LeadingContent
 
     @State private var barWidth: CGFloat = 400
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    /// On an upright iPhone the text field needs this space; there, swipe the bar down or use the menu.
+    private var showsHideButton: Bool {
+        mode != .systemKeyboard || horizontalSizeClass == .regular || verticalSizeClass == .compact
+    }
 
     private var shortcuts: [ControlDeckShortcut] {
         mode == .trackpad ? ControlDeckShortcut.trackpadDefaults : ControlDeckShortcut.keyboardDefaults
@@ -1420,10 +1526,10 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     var body: some View {
         barRow
             .frame(height: 38)
-            .padding(.horizontal, theme == .spaceBlack ? 6 : 3)
+            .padding(.horizontal, mode == .systemKeyboard ? 0 : (theme == .spaceBlack ? 6 : 3))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
             .background {
-                if theme == .spaceBlack {
+                if theme == .spaceBlack, mode != .systemKeyboard {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(Color.black)
                         .overlay {
@@ -1439,6 +1545,28 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         return HStack(spacing: theme == .spaceBlack ? 4.5 : (isNarrow ? 3.5 : 5)) {
             leadingContent()
 
+            if mode == .systemKeyboard {
+                if style == .duoPane { Spacer(minLength: 0) }
+                gearMenuButton
+                barIconButton("hand.point.up.left") { mode = .trackpad }
+                    .accessibilityLabel("Trackpad")
+                barIconButton("command", isOn: showsMacKeys) {
+                    withAnimation(.snappy(duration: 0.2)) { showsMacKeys.toggle() }
+                }
+                .accessibilityLabel("Mac keys")
+                .accessibilityAddTraits(showsMacKeys ? .isSelected : [])
+            } else {
+                keyboardBarItems(isNarrow: isNarrow)
+            }
+
+            if style == .sheet, showsHideButton, let onDismiss {
+                hideDeckButton(action: onDismiss)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func keyboardBarItems(isNarrow: Bool) -> some View {
             if mode != .trackpad {
                 layerMenuButton
                 // On very narrow (< 336 pt) Slide Over / Split View windows, keep shortcuts & hide readable;
@@ -1457,11 +1585,6 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
             }
 
             modeSwitcher
-
-            if style == .sheet, let onDismiss {
-                hideDeckButton(action: onDismiss)
-            }
-        }
     }
 
     private var layerMenuButton: some View {
@@ -1555,7 +1678,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ControlPressStyle())
-        .accessibilityLabel(mode == .systemKeyboard ? "Switch to Mac keys" : "Switch to iOS keyboard")
+        .accessibilityLabel(mode == .systemKeyboard ? "Switch to Mac keys" : "Switch to iPhone keyboard")
         .accessibilityAddTraits(mode == .systemKeyboard ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -1566,6 +1689,26 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
             String(onPasteClipboard != nil), String(isInputEnabled), String(hasActiveModifiers),
             String(onDismiss != nil),
         ])) {
+            Section {
+                Button {
+                    AppHaptics.selection()
+                    mode = (mode == .systemKeyboard) ? .keyboard : .systemKeyboard
+                } label: {
+                    Label(
+                        mode == .systemKeyboard ? "Use Mac Keys" : "Use iPhone Keyboard",
+                        systemImage: "globe"
+                    )
+                }
+                if mode == .systemKeyboard, style == .sheet, let onDismiss {
+                    Button {
+                        AppHaptics.selection()
+                        onDismiss()
+                    } label: {
+                        Label("Hide Keyboard", systemImage: "keyboard.chevron.compact.down")
+                    }
+                }
+            }
+
             Section("Keyboard Theme") {
                 ForEach(ControlKeyboardTheme.allCases) { candidate in
                     Button {
@@ -1628,15 +1771,6 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                         )
                     }
                 }
-                Button {
-                    AppHaptics.selection()
-                    mode = (mode == .systemKeyboard) ? .keyboard : .systemKeyboard
-                } label: {
-                    Label(
-                        mode == .systemKeyboard ? "Use Mac Hardware Keys" : "Use Native iOS Keyboard",
-                        systemImage: "globe"
-                    )
-                }
             }
 
             Section("Quick Actions") {
@@ -1656,7 +1790,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                         Label("Release Active Modifiers", systemImage: "xmark.circle")
                     }
                 }
-                if style == .sheet, let onDismiss {
+                if style == .sheet, mode != .systemKeyboard, let onDismiss {
                     Button {
                         AppHaptics.selection()
                         onDismiss()
@@ -1764,7 +1898,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
             Button {
                 AppHaptics.selection()
                 switch mode {
-                case .trackpad: mode = .keyboard
+                case .trackpad: mode = .preferredKeyboard
                 case .keyboard, .systemKeyboard: mode = .keyboardAndTrackpad
                 case .keyboardAndTrackpad: mode = .trackpad
                 }
@@ -1785,14 +1919,14 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(ControlPressStyle())
-            .accessibilityLabel(mode == .trackpad ? "Switch to Mac keyboard" : (mode == .keyboardAndTrackpad ? "Switch to trackpad" : "Show keyboard and trackpad together"))
+            .accessibilityLabel(mode == .trackpad ? "Switch to keyboard" : (mode == .keyboardAndTrackpad ? "Switch to trackpad" : "Show keyboard and trackpad together"))
 
         case .liquidGlass:
             // Clear-glass segmented [Keyboard | Split | Trackpad] capsule.
             HStack(spacing: 2) {
                 Button {
                     AppHaptics.selection()
-                    mode = .keyboard
+                    mode = .preferredKeyboard
                 } label: {
                     let isKeyboard = mode == .keyboard || mode == .systemKeyboard
                     Image(systemName: "keyboard")
@@ -1809,7 +1943,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Mac keyboard")
+                .accessibilityLabel("Keyboard")
                 .accessibilityAddTraits((mode == .keyboard || mode == .systemKeyboard) ? [.isButton, .isSelected] : .isButton)
 
                 Button {
@@ -1864,7 +1998,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
             Button {
                 AppHaptics.selection()
                 switch mode {
-                case .trackpad: mode = .keyboard
+                case .trackpad: mode = .preferredKeyboard
                 case .keyboard, .systemKeyboard: mode = .keyboardAndTrackpad
                 case .keyboardAndTrackpad: mode = .trackpad
                 }
@@ -1882,17 +2016,19 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(ControlPressStyle())
-            .accessibilityLabel(mode == .trackpad ? "Switch to Mac keyboard" : (mode == .keyboardAndTrackpad ? "Switch to trackpad" : "Show keyboard and trackpad together"))
+            .accessibilityLabel(mode == .trackpad ? "Switch to keyboard" : (mode == .keyboardAndTrackpad ? "Switch to trackpad" : "Show keyboard and trackpad together"))
         }
     }
 
     private func hideDeckButton(action: @escaping () -> Void) -> some View {
-        let iconName = "chevron.down"
-        return Button {
+        barIconButton("chevron.down", action: action)
+        .accessibilityIdentifier("control.deck.hide")
+        .accessibilityLabel(mode == .trackpad ? "Hide trackpad" : "Hide keyboard")
+    }
+
+    private func barIconButton(_ iconName: String, isOn: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
             AppHaptics.selection()
-            if mode == .systemKeyboard {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            }
             action()
         } label: {
             Group {
@@ -1900,34 +2036,34 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 case .vampStudio:
                     Image(systemName: iconName)
                         .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.86))
+                        .foregroundStyle(isOn ? .black : .white.opacity(0.86))
                         .frame(width: 30, height: 30)
-                        .background(Color.white.opacity(0.08), in: Circle())
+                        .background(Color.white.opacity(isOn ? 1 : 0.08), in: Circle())
                         .overlay(Circle().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6))
                         .contentShape(Circle())
 
                 case .liquidGlass:
                     Image(systemName: iconName)
                         .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(isOn ? .black : .white.opacity(0.92))
                         .frame(width: 30, height: 30)
-                        .background(Color.white.opacity(0.08), in: Circle())
+                        .background(Color.white.opacity(isOn ? 1 : 0.08), in: Circle())
                         .overlay(Circle().strokeBorder(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65))
                         .contentShape(Circle())
 
                 case .spaceBlack:
                     Image(systemName: iconName)
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
+                        .foregroundStyle(isOn ? .black : .white.opacity(0.88))
                         .frame(width: 30, height: 28)
-                        .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(Color(white: isOn ? 1 : 0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
+            .frame(width: mode == .systemKeyboard ? 34 : nil, height: mode == .systemKeyboard ? 38 : nil)
+            .contentShape(Rectangle())
         }
         .buttonStyle(ControlPressStyle())
-        .accessibilityIdentifier("control.deck.hide")
-        .accessibilityLabel(mode == .trackpad ? "Hide trackpad" : "Hide keyboard")
     }
 }
 
@@ -2943,144 +3079,167 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
     }
 }
 
-// MARK: - Native iOS System Keyboard Live Bridge (Globe Button)
+// MARK: - Composer (iPhone Keyboard)
 
-/// Streams text, emoji, swipe words, and Backspace directly from the native iOS keyboard
-/// into the remote Mac while keeping the Vamp Control Mac utility bar pinned right above it.
-/// Compact single-line strip so the Mac desktop stays unobstructed above the iOS keyboard.
-private struct ControlSystemKeyboardBridgeWell: View {
+private struct ControlComposerField: View {
+    static let height: CGFloat = 38
+    private static let fill = Color(white: 0.17)
+
+    @Binding var draft: String
+    let macName: String
     let theme: ControlKeyboardTheme
-    var isHiddenStrip: Bool = false
-    let activeModifiers: KeyboardModifierFlags
-    let onInsertText: (String) -> Void
-    let onDeleteBackward: () -> Void
-    let onSwitchToMacKeys: () -> Void
-
-    @State private var focusToken: Int = 0
+    let maxLines: Int
+    let isModifierLatched: Bool
+    let onLatchedInput: (String) -> Bool
+    let onSend: () -> Void
 
     var body: some View {
-        if isHiddenStrip {
-            ControlLiveSystemKeyInput(
-                focusToken: focusToken,
-                onInsertText: onInsertText,
-                onDeleteBackward: onDeleteBackward
-            )
-            .frame(width: 1, height: 1)
-            .opacity(0.01)
-            .accessibilityHidden(true)
-        } else {
-            HStack(spacing: 8) {
-                ControlLiveSystemKeyInput(
-                    focusToken: focusToken,
-                    onInsertText: onInsertText,
-                    onDeleteBackward: onDeleteBackward
-                )
-                .frame(width: 1, height: 1)
-                .opacity(0.01)
-                .accessibilityHidden(true)
-
-                Button {
-                    AppHaptics.selection()
-                    focusToken += 1
-                } label: {
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(ControlDesign.primary)
-                            .frame(width: 6, height: 6)
-
-                        Text(activeModifiers.isEmpty
-                             ? "iOS Keyboard · tap to focus"
-                             : "Modifier latched · type a key")
-                            .font(.system(size: 12, weight: .medium, design: theme == .vampStudio ? .monospaced : .default))
-                            .foregroundStyle(.white.opacity(0.84))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-
-                        Spacer(minLength: 4)
+        HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 0) {
+                ControlComposerTextView(text: $draft, maxLines: maxLines, onLatchedInput: onLatchedInput)
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text(isModifierLatched ? "Now press a key" : "Write to \(macName)")
+                                .font(.body)
+                                .foregroundStyle(.white.opacity(0.5))
+                                .lineLimit(1)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    .frame(height: 32)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Refocus iOS keyboard")
-
-                Button {
-                    onSwitchToMacKeys()
-                } label: {
-                    Text("Mac Keys")
-                        .font(.system(size: 11.5, weight: .bold, design: theme == .vampStudio ? .monospaced : .default))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .frame(height: 28)
-                        .background(ControlDesign.primary, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(ControlPressStyle())
+                    .padding(.vertical, 8)
+                    .padding(.leading, 13)
+                    .padding(.trailing, draft.isEmpty ? 0 : 13)
+                    .frame(minHeight: Self.height)
+                if draft.isEmpty { pasteButton }
             }
-            .frame(maxWidth: .infinity)
+            .background(Self.fill, in: shape)
+            .overlay { shape.stroke(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65).allowsHitTesting(false) }
+
+            sendButton
         }
+    }
+
+    private var sendButton: some View {
+        Button {
+            UIApplication.shared.sendAction(#selector(UITextView.acceptPendingAutocorrection), to: nil, from: nil, for: nil)
+            onSend()
+        } label: {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: Self.height, height: Self.height)
+                .background(ControlDesign.primary, in: shape)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ControlPressStyle())
+        .disabled(draft.isEmpty)
+        .opacity(draft.isEmpty ? 0.45 : 1)
+        .keyboardShortcut(.return, modifiers: .command)
+        .accessibilityLabel("Send to \(macName)")
+        .accessibilityIdentifier("control.composer.send")
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: theme == .spaceBlack ? 10 : Self.height / 2, style: .continuous)
+    }
+
+    /// The system's paste button: iOS doesn't stop to ask permission, and it dims by itself when
+    /// there is no text to paste. Pastes at the caret; with the field not focused, at the end.
+    private var pasteButton: some View {
+        PasteButton(payloadType: String.self) { strings in
+            let text = strings.joined(separator: "\n")
+            let insert = #selector(UITextView.insertComposerText(_:))
+            if !UIApplication.shared.sendAction(insert, to: nil, from: text, for: nil) { draft += text }
+        }
+        .labelStyle(.iconOnly)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .tint(Self.fill)
+        .frame(width: 42, height: Self.height)
     }
 }
 
-private struct ControlLiveSystemKeyInput: UIViewRepresentable {
-    var focusToken: Int
-    var onInsertText: (String) -> Void
-    var onDeleteBackward: () -> Void
+private extension UITextView {
+    @objc func insertComposerText(_ text: Any?) {
+        if let text = text as? String { insertText(text) }
+    }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    /// The last word's correction normally waits for a space; Send counts as finishing the word.
+    @objc func acceptPendingAutocorrection() {
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.selectionDidChange(self)
+    }
+}
 
-    func makeUIView(context: Context) -> LiveKeyInputView {
-        let view = LiveKeyInputView()
-        view.onInsertText = onInsertText
-        view.onDeleteBackward = onDeleteBackward
-        context.coordinator.lastFocusToken = focusToken
-        DispatchQueue.main.async {
-            _ = view.becomeFirstResponder()
-        }
+/// A plain `UITextView`, because SwiftUI's field can't turn off smart quotes (they break code and
+/// commands on the Mac) or hand a single key press to the Mac while a modifier is latched.
+private struct ControlComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    let maxLines: Int
+    let onLatchedInput: (String) -> Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.text = text
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = .white
+        view.tintColor = UIColor(ControlDesign.primary)
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.keyboardAppearance = .dark
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.accessibilityLabel = String(localized: "Text to send")
+        view.accessibilityIdentifier = "control.composer.field"
+        DispatchQueue.main.async { view.becomeFirstResponder() }
         return view
     }
 
-    func updateUIView(_ uiView: LiveKeyInputView, context: Context) {
-        uiView.onInsertText = onInsertText
-        uiView.onDeleteBackward = onDeleteBackward
-        if context.coordinator.lastFocusToken != focusToken {
-            context.coordinator.lastFocusToken = focusToken
-            if !uiView.isFirstResponder {
-                DispatchQueue.main.async {
-                    _ = uiView.becomeFirstResponder()
-                }
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if view.text != text { view.text = text }
+    }
+
+    static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+        view.resignFirstResponder()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        // Grows with the draft up to `maxLines`, then scrolls.
+        let width = proposal.replacingUnspecifiedDimensions().width
+        let line = uiView.font.map { $0.lineHeight + max($0.leading, 0) } ?? 22
+        let content = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let limit = (line * CGFloat(maxLines)).rounded(.up)
+        let height = min(max(content, line).rounded(.up), limit)
+        if context.coordinator.height != height {
+            context.coordinator.height = height
+            // The scroll position from the old height would cut off a line.
+            DispatchQueue.main.async {
+                uiView.setContentOffset(.zero, animated: false)
+                if content > limit { uiView.scrollRangeToVisible(uiView.selectedRange) }
             }
         }
+        return CGSize(width: width, height: height)
     }
 
-    static func dismantleUIView(_ uiView: LiveKeyInputView, coordinator: Coordinator) {
-        uiView.resignFirstResponder()
-    }
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ControlComposerTextView
+        var height: CGFloat = 0
 
-    final class Coordinator {
-        var lastFocusToken: Int = 0
-    }
+        init(_ parent: ControlComposerTextView) { self.parent = parent }
 
-    final class LiveKeyInputView: UIView, UIKeyInput, UITextInputTraits {
-        var onInsertText: ((String) -> Void)?
-        var onDeleteBackward: (() -> Void)?
-
-        var hasText: Bool { true }
-        var keyboardAppearance: UIKeyboardAppearance = .dark
-        var autocapitalizationType: UITextAutocapitalizationType = .none
-        var autocorrectionType: UITextAutocorrectionType = .no
-        var spellCheckingType: UITextSpellCheckingType = .no
-        var smartQuotesType: UITextSmartQuotesType = .no
-        var smartDashesType: UITextSmartDashesType = .no
-
-        override var canBecomeFirstResponder: Bool { true }
-
-        func insertText(_ text: String) {
-            onInsertText?(text)
+        func textViewDidChange(_ textView: UITextView) {
+            parent.text = textView.text
         }
 
-        func deleteBackward() {
-            onDeleteBackward?()
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            !parent.onLatchedInput(text)
         }
     }
 }

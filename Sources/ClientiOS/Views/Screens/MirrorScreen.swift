@@ -53,6 +53,8 @@ struct MirrorFullscreenStreamView: View {
     @State private var deckDragOffset: CGFloat = 0
     @State private var duoDeckMode: ControlDeckSurfaceMode = .trackpad
     @State private var isSystemKeyboardVisible = false
+    /// Written on the iPhone keyboard, not sent yet. In memory only.
+    @State private var composerDraft = ""
 #if os(iOS)
     @StateObject private var dictation = VoiceDictationService()
     @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
@@ -888,18 +890,32 @@ struct MirrorFullscreenStreamView: View {
         }
     }
 
+    /// The iPhone keyboard shrinks the view by about 300 pt, which alone must not read as landscape.
+    private func heightWithoutKeyboard(_ viewSize: CGSize) -> CGFloat {
+        viewSize.height + (isSystemKeyboardVisible ? 300 : 0)
+    }
+
+    private func isCompactHeight(_ viewSize: CGSize) -> Bool {
+        heightWithoutKeyboard(viewSize) < 520
+    }
+
     private func portraitDeckGeometry(
         viewSize: CGSize,
         effectiveTop: CGFloat,
         effectiveBottom: CGFloat,
         canShowDeck: Bool
     ) -> (trackpadWellHeight: CGFloat?, desktopOffsetY: CGFloat, desktopScale: CGFloat) {
-        let isPortrait = (viewSize.height + (isSystemKeyboardVisible ? 300 : 0)) >= viewSize.width
+        let isPortrait = heightWithoutKeyboard(viewSize) >= viewSize.width
         guard canShowDeck,
-              isPortrait,
               let mode = activeDeckMode
         else {
             return (nil, 0, 1.0)
+        }
+        guard isPortrait else {
+            // Wide screens: the picture gives up just the composer bar's height (54).
+            guard mode == .systemKeyboard, !(interactionVM.displayMode == .fillScreen) else { return (nil, 0, 1.0) }
+            let barHeight = 54 + (isSystemKeyboardVisible ? 0 : effectiveBottom)
+            return (nil, -barHeight / 2, max(viewSize.height - barHeight, 1) / max(viewSize.height, 1))
         }
 
         let aspect: CGFloat = {
@@ -922,12 +938,15 @@ struct MirrorFullscreenStreamView: View {
         }
         let deckTotalH = ControlInputDeckView<EmptyView>.estimatedSheetHeight(
             mode: mode,
-            isCompactHeight: viewSize.height < 520,
+            isCompactHeight: isCompactHeight(viewSize),
             preferredTrackpadHeight: adaptiveTrackpadWell
         )
 
         let deckTopY = viewSize.height - bottomPad - deckTotalH
-        let availableAboveDeck = max(deckTopY - 10 - topClearance, 140)
+        // The bar's spare room (for its key row) goes to the picture when the picture is short of space.
+        let roomAboveDeck = deckTopY - 10 - topClearance
+        let spareRoom: CGFloat = mode == .systemKeyboard && fittedH > roomAboveDeck ? 50 : 0
+        let availableAboveDeck = max(roomAboveDeck + spareRoom, 140)
         let openScale = min(1.0, availableAboveDeck / max(fittedH, 1))
         let scaledH = fittedH * openScale
 
@@ -1050,18 +1069,28 @@ struct MirrorFullscreenStreamView: View {
                 let deckMaxWidth: CGFloat = isFlatBook
                     ? min(560, max(viewSize.width - (fold?.secondaryStart ?? 0) - effectiveTrailing - 16, 300))
                     : 560
-                let maxLandscapeHeight: CGFloat? = viewSize.height < 520 ? viewSize.height * 0.64 : nil
+                let maxLandscapeHeight: CGFloat? = isCompactHeight(viewSize) ? viewSize.height * 0.64 : nil
+                // The composer bar spans the whole keyboard; only its contents keep clear of the edges.
+                let isBar = activeDeckMode == .systemKeyboard
+                let isUpright = heightWithoutKeyboard(viewSize) >= viewSize.width
+                let barInsets = EdgeInsets(
+                    top: 0,
+                    leading: isUpright ? 0 : effectiveLeading,
+                    bottom: isSystemKeyboardVisible ? 0 : effectiveBottom,
+                    trailing: isUpright ? 0 : effectiveTrailing
+                )
                 mirrorInputDeck(
                     style: .sheet,
                     mode: deckBinding,
-                    isCompactHeight: viewSize.height < 520,
+                    isCompactHeight: isCompactHeight(viewSize),
+                    composerBarInsets: barInsets,
                     maxSheetHeight: maxLandscapeHeight,
                     preferredTrackpadHeight: deckMetrics.trackpadWellHeight
                 )
-                .frame(maxWidth: deckMaxWidth)
-                .padding(.leading, isFlatBook ? 8 : max(effectiveLeading, 8))
-                .padding(.trailing, max(effectiveTrailing, 8))
-                .padding(.bottom, (activeDeckMode == .systemKeyboard && isSystemKeyboardVisible) ? 4 : max(effectiveBottom, 8))
+                .frame(maxWidth: isBar ? .infinity : deckMaxWidth)
+                .padding(.leading, isBar ? 0 : (isFlatBook ? 8 : max(effectiveLeading, 8)))
+                .padding(.trailing, isBar ? 0 : max(effectiveTrailing, 8))
+                .padding(.bottom, isBar ? 0 : max(effectiveBottom, 8))
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -1124,7 +1153,8 @@ struct MirrorFullscreenStreamView: View {
                     .padding(.top, isVertical ? max(deviceSafeAreaInsets.top, 10) : 6)
                     .padding(.leading, isVertical ? 8 : max(deviceSafeAreaInsets.leading, 10))
                     .padding(.trailing, max(deviceSafeAreaInsets.trailing, 10))
-                    .padding(.bottom, max(deviceSafeAreaInsets.bottom, 10))
+                    // The view already ends at the iPhone keyboard; its safe area would count it twice.
+                    .padding(.bottom, isSystemKeyboardVisible ? 6 : max(deviceSafeAreaInsets.bottom, 10))
                     .frame(
                         width: isVertical ? secondarySpan : viewSize.width,
                         height: isVertical ? viewSize.height : secondarySpan
@@ -1532,7 +1562,7 @@ struct MirrorFullscreenStreamView: View {
         HStack(spacing: 4) {
             modernModeButton(icon: "keyboard", label: "Keyboard",
                              active: isDeckOpen) {
-                activeDeckMode = isDeckOpen ? nil : .keyboard
+                activeDeckMode = isDeckOpen ? nil : .preferredKeyboard
             }
             modernModeButton(icon: "cursorarrow", label: "Pointer",
                              active: modernInputMode == .pointer && !isDeckOpen) {
@@ -2357,7 +2387,7 @@ struct MirrorFullscreenStreamView: View {
                 AppHaptics.selection()
                 deckDragOffset = 0
                 withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90)) {
-                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard) ? nil : .keyboard
+                    activeDeckMode = (activeDeckMode == .keyboard || activeDeckMode == .keyboardAndTrackpad || activeDeckMode == .systemKeyboard) ? nil : .preferredKeyboard
                 }
             }
         }
@@ -2938,14 +2968,18 @@ struct MirrorFullscreenStreamView: View {
         style: ControlDeckLayoutStyle,
         mode: Binding<ControlDeckSurfaceMode>,
         isCompactHeight: Bool,
+        composerBarInsets: EdgeInsets = EdgeInsets(),
         maxSheetHeight: CGFloat? = nil,
         preferredTrackpadHeight: CGFloat? = nil
     ) -> some View {
         ControlInputDeckView(
             mode: mode,
+            draft: $composerDraft,
+            macName: sessionCoordinator.connectedHostName ?? String(localized: "your Mac"),
             style: style,
             isInputEnabled: effectiveSessionMode != .viewOnly && displayVMRequiresKeyboard,
             isCompactHeight: isCompactHeight,
+            composerBarInsets: composerBarInsets,
             maxSheetHeight: maxSheetHeight,
             isDictating: dictation.isRecording,
             trackpadSensitivity: bluetoothInput.mouseSensitivity,
