@@ -160,7 +160,8 @@ struct ControlSettingsView: View {
                     }
                     ControlRule()
                     NavigationLink {
-                        ControlTrustedMacsView(trusted: trusted, companion: companion, screenSharing: screenSharing)
+                        ControlTrustedMacsView(trusted: trusted, companion: companion, screenSharing: screenSharing,
+                                               deviceFingerprint: environment.clientIdentity.publicKeyFingerprint)
                     } label: {
                         ControlValueRow(key: "Paired Macs",
                                         value: "\(trusted.trustedHosts.count + companion.savedAssistants.count + screenSharing.savedHosts.count) →")
@@ -610,13 +611,18 @@ struct ControlChoiceRow<Value: Hashable>: View {
     }
 }
 
-/// Every Mac this device trusts, with its fingerprint and a way to undo it.
+/// Every Mac this device trusts, drawn as it is: this device on top and a line down to each Mac.
+/// A solid line is a pairing by key, a dashed one is only a saved password. Tap a Mac for its code
+/// and the way to undo it.
 struct ControlTrustedMacsView: View {
     @ObservedObject var trusted: ClientTrustedHostsViewModel
     @ObservedObject var companion: BeetCodeRemoteSessionViewModel
     @ObservedObject var screenSharing: ScreenSharingLibraryViewModel
-    /// This device's fingerprint, shown beside the list in the Trusted tab.
-    var deviceFingerprint: String?
+    /// This device's fingerprint, one tap away under the drawing of the device.
+    let deviceFingerprint: String
+    @ObservedObject private var thumbnails = ControlHostThumbnails.shared
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var openEntry: String?
     @State private var forgetAction: (() -> Void)?
     @State private var forgetDialogTitle: LocalizedStringKey = "Remove this Mac’s pairing?"
     @State private var forgetDialogMessage: LocalizedStringKey = "You’ll need to pair again before reconnecting."
@@ -626,162 +632,64 @@ struct ControlTrustedMacsView: View {
     @State private var editingScreenSharingHost: SavedScreenSharingHost?
     @State private var pinnedSSHHosts: [(hostPort: String, fingerprint: String)] = []
 
-    var body: some View {
-        ControlPage {
-            if trusted.trustedHosts.isEmpty && companion.savedAssistants.isEmpty && screenSharing.savedHosts.isEmpty {
-                VStack(alignment: .leading, spacing: ControlDesign.gap) {
-                    ControlPrompt(command: "ls paired", label: "Paired & Saved Macs")
-                    VStack(alignment: .leading, spacing: ControlDesign.stack) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("No saved or paired Macs yet")
-                                .font(.headline)
-                                .foregroundStyle(ControlDesign.ink)
-                            Text("Connect via built-in macOS Screen Sharing (passwords stay in Apple Keychain on this device) or pair with Vamp Sync by comparing fingerprints once. Saved and trusted Macs appear here so you can edit or remove them anytime.")
-                                .font(.subheadline)
-                                .foregroundStyle(ControlDesign.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Button {
-                            AppHaptics.selection()
-                            showsPairingGuide = true
-                        } label: {
-                            ControlCapsule(title: "Setup & pairing guide", symbol: "book")
-                        }
-                        .buttonStyle(ControlPressStyle())
-                    }
-                    .padding(ControlDesign.inset)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .controlGlass()
-                }
-            }
-            if !trusted.trustedHosts.isEmpty {
-                ControlConfigSection(command: "ls paired --sync", label: "Vamp Sync",
-                                     note: "Revoke a Mac and it asks for approval again.") {
-                    ForEach(Array(trusted.trustedHosts.enumerated()), id: \.element.id) { index, host in
-                        if index > 0 { ControlRule() }
-                        pairedRow(name: host.displayName,
-                                  detail: ControlConnectionProgress.grouped(host.fingerprint),
-                                  action: "Revoke") {
-                            forgetDialogTitle = "Revoke this Mac’s pairing?"
-                            forgetDialogMessage = "Vamp Sync will ask for approval again next time you connect."
-                            forgetConfirmLabel = "Revoke pairing"
-                            forgetAction = { Task { await trusted.forget(host) } }
-                            showsForget = true
-                        }
-                    }
-                }
-            }
-            if !screenSharing.savedHosts.isEmpty {
-                ControlConfigSection(command: "ls saved --screensharing", label: "Mac Screen Sharing",
-                                     note: "Edit credentials/SSH settings anytime. Forgetting a Mac removes its address, SSH host pin, and Keychain password from this device.") {
-                    ForEach(Array(screenSharing.savedHosts.enumerated()), id: \.element.id) { index, host in
-                        if index > 0 { ControlRule() }
-                        let info = VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: host.displayName).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
-                            Text(verbatim: "\(host.hostname):\(host.port)\(host.username.isEmpty ? "" : " · \(host.username)")\(host.usesSSHTunnel ? " · SSH" : "")")
-                                .font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        let rowActions = HStack(spacing: 6) {
-                            Button {
-                                AppHaptics.selection()
-                                editingScreenSharingHost = host
-                            } label: {
-                                ControlCapsule(title: "Edit")
-                            }
-                            .buttonStyle(ControlPressStyle())
+    private static let deviceEntry = "device"
 
-                            Button {
-                                forgetDialogTitle = "Forget \(host.displayName)?"
-                                forgetDialogMessage = "This removes the saved Mac, its SSH host-key pin, and any password stored in Apple Keychain."
-                                forgetConfirmLabel = "Forget Mac"
-                                forgetAction = {
-                                    screenSharing.forgetHost(host.id)
-                                    pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
-                                }
-                                showsForget = true
-                            } label: {
-                                ControlCapsule(title: "Forget", style: .end)
-                            }
-                            .buttonStyle(ControlPressStyle())
-                        }
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .top, spacing: ControlDesign.gap) {
-                                info.frame(minWidth: 160, alignment: .leading)
-                                Spacer(minLength: ControlDesign.gap)
-                                rowActions
-                            }
-                            VStack(alignment: .leading, spacing: ControlDesign.gap) {
-                                info
-                                rowActions
-                            }
-                        }
-                        .padding(.vertical, ControlDesign.stack)
+    /// One line on the page: a Mac, or an SSH server this device remembers.
+    private struct Entry: Identifiable {
+        let id: String
+        let name: String
+        let meta: String
+        var hostID: UUID?
+        /// False when only a password is saved, so the line to it is dashed.
+        var isKeyed = true
+        /// Shown when open: a grouped fingerprint or an address.
+        let detail: String
+        let copyValue: String
+        var edit: (() -> Void)?
+        let removeLabel: LocalizedStringKey
+        let remove: () -> Void
+    }
+
+    var body: some View {
+        let macs = macEntries
+        ControlPage {
+            VStack(alignment: .leading, spacing: 0) {
+                deviceRow(hasMacs: !macs.isEmpty)
+                if macs.isEmpty {
+                    emptyRow
+                } else {
+                    ForEach(Array(macs.enumerated()), id: \.element.id) { index, entry in
+                        macRow(entry, isLast: index == macs.count - 1)
                     }
+                    Text(legend(for: macs)).font(.footnote).foregroundStyle(ControlDesign.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, showsDrawings ? ControlTrustLine.trunkWidth : 0)
+                        .padding(.top, ControlDesign.stack)
                 }
             }
             if !pinnedSSHHosts.isEmpty {
-                ControlConfigSection(command: "ssh-keygen -l", label: "Pinned SSH Host Keys",
-                                     note: "Vamp Control remembers each SSH server’s host key on first connect. Reset a pin only if you reinstalled macOS or changed that Mac’s IP.") {
-                    ForEach(Array(pinnedSSHHosts.enumerated()), id: \.element.hostPort) { index, entry in
-                        if index > 0 { ControlRule() }
-                        pairedRow(name: entry.hostPort, detail: entry.fingerprint, action: "Reset") {
-                            forgetDialogTitle = "Reset SSH host key for \(entry.hostPort)?"
-                            forgetDialogMessage = "Vamp Control will trust the Mac’s new SSH host key the next time you connect. Only reset if you reinstalled macOS or reassigned this IP."
-                            forgetConfirmLabel = "Reset Host Key"
-                            forgetAction = {
-                                if let colon = entry.hostPort.lastIndex(of: ":"),
-                                   let port = UInt16(entry.hostPort[entry.hostPort.index(after: colon)...]) {
-                                    let host = String(entry.hostPort[..<colon])
-                                    SSHTunnelKeyStore.clearPinnedFingerprint(host: host, port: port)
-                                }
-                                pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
-                            }
-                            showsForget = true
+                VStack(alignment: .leading, spacing: 0) {
+                    ControlPrompt(command: "ssh-keygen -l", label: "Pinned SSH Host Keys")
+                        .padding(.leading, -ControlDesign.inset)
+                    ForEach(sshEntries) { entry in
+                        VStack(alignment: .leading, spacing: 0) {
+                            rowButton(entry) { rowText(entry) }
+                            if openEntry == entry.id { drawer(entry) }
                         }
-                    }
-                }
-            }
-            if !companion.savedAssistants.isEmpty {
-                ControlConfigSection(command: "ls paired --companion", label: "Vamp Companion") {
-                    ForEach(Array(companion.savedAssistants.enumerated()), id: \.element.id) { index, saved in
-                        if index > 0 { ControlRule() }
-                        pairedRow(name: saved.displayName, detail: saved.address, action: "Forget") {
-                            forgetDialogTitle = "Forget \(saved.displayName)?"
-                            forgetDialogMessage = "You’ll need its pairing code to connect again."
-                            forgetConfirmLabel = "Forget Mac"
-                            forgetAction = { companion.forget(saved) }
-                            showsForget = true
-                        }
+                        .padding(.vertical, ControlDesign.gap)
                     }
                 }
             }
             if let error = trusted.errorMessage {
                 ControlNotice(message: error)
             }
-        } trailing: {
-            if let deviceFingerprint {
-                ControlConfigSection(command: "whoami", label: "This device",
-                                     note: "A Mac shows this fingerprint when it asks to approve this device. Approve only when they match.") {
-                    Text(verbatim: ControlConnectionProgress.grouped(deviceFingerprint))
-                        .font(.system(.subheadline, design: .monospaced)).foregroundStyle(ControlDesign.ink)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, ControlDesign.stack)
-                }
-            }
         }
+        .controlAnimation(.snappy(duration: 0.28), value: openEntry)
         .navigationTitle("Paired Macs")
         .task {
             pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
             await trusted.refresh()
         }
-        .confirmationDialog(forgetDialogTitle, isPresented: $showsForget, titleVisibility: .visible) {
-            Button(forgetConfirmLabel, role: .destructive) { forgetAction?(); forgetAction = nil }
-            Button("Cancel", role: .cancel) { forgetAction = nil }
-        } message: { Text(forgetDialogMessage) }
         .sheet(isPresented: $showsPairingGuide) {
             ControlGuideView(initialTopic: .setup)
                 .controlPresentationSizing(.page)
@@ -805,31 +713,319 @@ struct ControlTrustedMacsView: View {
         }
     }
 
-    private func pairedRow(name: String, detail: String, action: LocalizedStringKey,
-                           perform: @escaping () -> Void) -> some View {
-        let info = VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: name).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
-            Text(verbatim: detail).font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+    // MARK: Entries
+
+    private var macEntries: [Entry] {
+        let sync = trusted.trustedHosts.map { host in
+            Entry(id: "sync-\(host.id)", name: host.displayName,
+                  meta: Self.meta("Vamp Sync", lastUsed: host.lastSeenAt ?? host.trustedAt), hostID: host.id,
+                  detail: ControlConnectionProgress.grouped(host.fingerprint), copyValue: host.fingerprint,
+                  removeLabel: "Revoke") {
+                confirm("Revoke this Mac’s pairing?", message: "Vamp Sync will ask for approval again next time you connect.",
+                        label: "Revoke pairing") { Task { await trusted.forget(host) } }
+            }
         }
-        let actionButton = Button(action: perform) {
-            ControlCapsule(title: action, style: .end)
+        let shared = screenSharing.savedHosts.map { host in
+            let address = "\(host.hostname):\(host.port)"
+            return Entry(id: "screen-\(host.id)", name: host.displayName,
+                  meta: Self.meta(host.usesSSHTunnel ? "Screen Sharing · SSH" : "Screen Sharing", lastUsed: host.lastConnected),
+                  hostID: host.id, isKeyed: false,
+                  detail: host.username.isEmpty ? address : "\(address)\n\(host.username)", copyValue: address,
+                  edit: { editingScreenSharingHost = host }, removeLabel: "Forget") {
+                confirm("Forget \(host.displayName)?",
+                        message: "This removes the saved Mac, its SSH host-key pin, and any password stored in Apple Keychain.",
+                        label: "Forget Mac") {
+                    screenSharing.forgetHost(host.id)
+                    pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
+                }
+            }
+        }
+        let companions = companion.savedAssistants.map { saved in
+            Entry(id: "companion-\(saved.id)", name: saved.displayName, meta: "Vamp Companion",
+                  detail: saved.address, copyValue: saved.address, removeLabel: "Forget") {
+                confirm("Forget \(saved.displayName)?", message: "You’ll need its pairing code to connect again.",
+                        label: "Forget Mac") { companion.forget(saved) }
+            }
+        }
+        return sync + shared + companions
+    }
+
+    private var sshEntries: [Entry] {
+        pinnedSSHHosts.map { pin in
+            Entry(id: "ssh-\(pin.hostPort)", name: pin.hostPort, meta: "SSH",
+                  detail: pin.fingerprint, copyValue: pin.fingerprint, removeLabel: "Reset") {
+                confirm("Reset SSH host key for \(pin.hostPort)?",
+                        message: "Vamp Control will trust the Mac’s new SSH host key the next time you connect. Only reset if you reinstalled macOS or reassigned this IP.",
+                        label: "Reset Host Key") {
+                    if let colon = pin.hostPort.lastIndex(of: ":"),
+                       let port = UInt16(pin.hostPort[pin.hostPort.index(after: colon)...]) {
+                        SSHTunnelKeyStore.clearPinnedFingerprint(host: String(pin.hostPort[..<colon]), port: port)
+                    }
+                    pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
+                }
+            }
+        }
+    }
+
+    private static func meta(_ source: String, lastUsed: Date?) -> String {
+        guard let lastUsed else { return source }
+        // Its own line, so a long source never pushes half of the time onto the next one.
+        return "\(source)\n\(lastUsed.formatted(.relative(presentation: .named)))"
+    }
+
+    /// Explains the lines only when both kinds are on the page.
+    private func legend(for macs: [Entry]) -> LocalizedStringKey {
+        showsDrawings && macs.contains(where: \.isKeyed) && macs.contains(where: { !$0.isKeyed })
+            ? "Solid line: paired by fingerprint. Dotted line: saved sign-in only. Tap a Mac for details or to remove it."
+            : "Tap a Mac for details or to remove it."
+    }
+
+    private func confirm(_ title: LocalizedStringKey, message: LocalizedStringKey, label: LocalizedStringKey,
+                         action: @escaping () -> Void) {
+        forgetDialogTitle = title
+        forgetDialogMessage = message
+        forgetConfirmLabel = label
+        forgetAction = action
+        showsForget = true
+    }
+
+    // MARK: Rows
+
+    /// Drawings step aside at accessibility text sizes, where the words need the width.
+    private var showsDrawings: Bool { !dynamicTypeSize.isAccessibilitySize }
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    private func deviceRow(hasMacs: Bool) -> some View {
+        let entry = Entry(id: Self.deviceEntry, name: isPad ? String(localized: "This iPad") : String(localized: "This iPhone"),
+                          meta: "\(deviceFingerprint.prefix(8)) … \(deviceFingerprint.suffix(8))",
+                          detail: ControlConnectionProgress.grouped(deviceFingerprint), copyValue: deviceFingerprint,
+                          removeLabel: "") {}
+        return VStack(alignment: .leading, spacing: 0) {
+            rowButton(entry) {
+                // The name starts where the Macs' screens do.
+                HStack(spacing: ControlTrustLine.trunkWidth - ControlDeviceDrawing.width) {
+                    if showsDrawings { ControlDeviceDrawing(isPad: isPad) }
+                    rowText(entry)
+                }
+            }
+            if openEntry == entry.id {
+                drawer(entry, note: "A Mac shows this fingerprint when it asks to approve this device. Approve only when they match.")
+                    .padding(.leading, showsDrawings ? ControlTrustLine.trunkWidth : 0)
+            }
+        }
+        .padding(.bottom, ControlDesign.stack)
+        .background(alignment: .topLeading) {
+            // The line leaves the bottom of the device and runs on into the first Mac.
+            if showsDrawings {
+                ControlTrustLine(start: ControlDeviceDrawing.height, elbow: nil).stroke(ControlDesign.ink, style: ControlTrustLine.solid)
+            }
+        }
+    }
+
+    private func macRow(_ entry: Entry, isLast: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            rowButton(entry) {
+                HStack(spacing: ControlDesign.stack) {
+                    if showsDrawings {
+                        ControlMacDrawing(image: entry.hostID.flatMap { thumbnails.images[$0] })
+                    }
+                    rowText(entry)
+                }
+            }
+            if openEntry == entry.id { drawer(entry) }
+        }
+        .padding(.leading, showsDrawings ? ControlTrustLine.trunkWidth : 0)
+        .padding(.vertical, ControlDesign.stack)
+        .background(alignment: .topLeading) {
+            if showsDrawings {
+                let elbow = ControlDesign.stack + ControlMacDrawing.screen.height / 2
+                ZStack {
+                    if !isLast { ControlTrustLine(start: 0, elbow: nil).stroke(ControlDesign.ink, style: ControlTrustLine.solid) }
+                    ControlTrustLine(start: 0, elbow: elbow)
+                        .stroke(ControlDesign.ink, style: entry.isKeyed ? ControlTrustLine.solid : ControlTrustLine.dashed)
+                }
+            }
+        }
+    }
+
+    private func rowButton<Label: View>(_ entry: Entry, @ViewBuilder label: () -> Label) -> some View {
+        let isOpen = openEntry == entry.id
+        return Button {
+            AppHaptics.selection()
+            openEntry = isOpen ? nil : entry.id
+        } label: {
+            HStack(spacing: ControlDesign.gap) {
+                label()
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.footnote.weight(.semibold))
+                    .foregroundStyle(ControlDesign.secondary)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+            }
+            .frame(minHeight: ControlDesign.minTouchTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(ControlPressStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(entry.name), \(entry.meta.replacingOccurrences(of: "\n", with: ", "))"))
+        .accessibilityValue(isOpen ? Text("Expanded") : Text("Collapsed"))
+        .accessibilityAddTraits(.isButton)
+    }
 
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: ControlDesign.stack) {
-                info.frame(minWidth: 200, alignment: .leading)
-                Spacer(minLength: ControlDesign.gap)
-                actionButton
+    private func rowText(_ entry: Entry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: entry.name).font(.headline).foregroundStyle(ControlDesign.ink)
+                .lineLimit(showsDrawings ? 1 : nil).truncationMode(.middle)
+            Text(verbatim: entry.meta).font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .multilineTextAlignment(.leading)
+    }
+
+    /// What a tap opens: the full code or address, then copy, edit and remove.
+    private func drawer(_ entry: Entry, note: LocalizedStringKey? = nil) -> some View {
+        VStack(alignment: .leading, spacing: ControlDesign.stack) {
+            Text(verbatim: entry.detail)
+                .font(.system(.footnote, design: .monospaced)).foregroundStyle(ControlDesign.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let note {
+                Text(note).font(.footnote).foregroundStyle(ControlDesign.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: ControlDesign.gap) {
-                info
-                actionButton
+            HStack(spacing: ControlDesign.gap) {
+                Button {
+                    UIPasteboard.general.string = entry.copyValue
+                    AppHaptics.selection()
+                    UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
+                } label: { ControlCapsule(title: "Copy", symbol: "doc.on.doc") }
+                if let edit = entry.edit {
+                    Button { AppHaptics.selection(); edit() } label: { ControlCapsule(title: "Edit") }
+                }
+                Spacer(minLength: 0)
+                if entry.id != Self.deviceEntry {
+                    // Only one entry is open at a time, so the question always points at its own button.
+                    Button(action: entry.remove) { ControlCapsule(title: entry.removeLabel, style: .end) }
+                        .confirmationDialog(forgetDialogTitle, isPresented: $showsForget, titleVisibility: .visible) {
+                            Button(forgetConfirmLabel, role: .destructive) { forgetAction?(); forgetAction = nil }
+                            Button("Cancel", role: .cancel) { forgetAction = nil }
+                        } message: { Text(forgetDialogMessage) }
+                }
+            }
+            .buttonStyle(ControlPressStyle())
+        }
+        .padding(ControlDesign.stack)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .controlGlass(radius: ControlDesign.innerRadius)
+        .padding(.top, ControlDesign.stack)
+        .transition(.opacity)
+    }
+
+    /// No Mac yet: the same drawing, with the Mac still an outline.
+    private var emptyRow: some View {
+        VStack(alignment: .leading, spacing: ControlDesign.stack) {
+            HStack(spacing: ControlDesign.stack) {
+                if showsDrawings { ControlMacDrawing(image: nil, isPlaceholder: true) }
+                Text("No saved or paired Macs yet").font(.headline).foregroundStyle(ControlDesign.ink)
+            }
+            Text("Connect via built-in macOS Screen Sharing (passwords stay in Apple Keychain on this device) or pair with Vamp Sync by comparing fingerprints once. Saved and trusted Macs appear here so you can edit or remove them anytime.")
+                .font(.subheadline).foregroundStyle(ControlDesign.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                AppHaptics.selection()
+                showsPairingGuide = true
+            } label: {
+                ControlCapsule(title: "Setup & pairing guide", symbol: "book")
+            }
+            .buttonStyle(ControlPressStyle())
+        }
+        .padding(.leading, showsDrawings ? ControlTrustLine.trunkWidth : 0)
+        .padding(.vertical, ControlDesign.stack)
+        .background(alignment: .topLeading) {
+            if showsDrawings {
+                ControlTrustLine(start: 0, elbow: ControlDesign.stack + ControlMacDrawing.screen.height / 2)
+                    .stroke(ControlDesign.secondary, style: ControlTrustLine.dashed)
             }
         }
-        .padding(.vertical, ControlDesign.stack)
+    }
+}
+
+/// The line from this device to a Mac: straight down the trunk, then a rounded turn to its screen.
+private struct ControlTrustLine: Shape {
+    /// Where the trunk runs, under the middle of the device drawing.
+    static var trunkX: CGFloat { ControlDeviceDrawing.width / 2 }
+    static let trunkWidth: CGFloat = 48
+    static let solid = StrokeStyle(lineWidth: 1.5, lineCap: .round)
+    static let dashed = StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1, 5])
+    let start: CGFloat
+    /// The height of the turn; nil runs straight to the bottom.
+    let elbow: CGFloat?
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: Self.trunkX, y: start))
+        guard let elbow else {
+            path.addLine(to: CGPoint(x: Self.trunkX, y: max(rect.maxY, start)))
+            return path
+        }
+        let radius: CGFloat = 12
+        path.addLine(to: CGPoint(x: Self.trunkX, y: elbow - radius))
+        path.addQuadCurve(to: CGPoint(x: Self.trunkX + radius, y: elbow), control: CGPoint(x: Self.trunkX, y: elbow))
+        path.addLine(to: CGPoint(x: Self.trunkWidth, y: elbow))
+        return path
+    }
+}
+
+/// This iPhone or iPad in outline.
+private struct ControlDeviceDrawing: View {
+    static let width: CGFloat = 34
+    static let height: CGFloat = 60
+    var isPad = false
+    var body: some View {
+        RoundedRectangle(cornerRadius: isPad ? 5 : 8, style: .continuous)
+            .fill(ControlDesign.plate)
+            .overlay { ControlSymbol().fill(ControlDesign.ink).frame(width: 14, height: 14) }
+            .overlay(alignment: .top) {
+                if !isPad { Capsule().fill(ControlDesign.ink).frame(width: 9, height: 3).padding(.top, 5) }
+            }
+            .overlay { RoundedRectangle(cornerRadius: isPad ? 5 : 8, style: .continuous).strokeBorder(ControlDesign.ink, lineWidth: 1.5) }
+            .frame(width: Self.width, height: isPad ? 46 : Self.height)
+            .frame(height: Self.height, alignment: .bottom)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A Mac as its screen: the last picture from this run, or hatching while it sleeps.
+private struct ControlMacDrawing: View {
+    static let screen = CGSize(width: 88, height: 56)
+    let image: UIImage?
+    var isPlaceholder = false
+    var body: some View {
+        let frame = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        VStack(spacing: 0) {
+            ZStack {
+                ControlDesign.plate
+                if let image {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+                } else if !isPlaceholder {
+                    Canvas { context, size in
+                        var lines = Path()
+                        for x in stride(from: -size.height, through: size.width, by: 6) {
+                            lines.move(to: CGPoint(x: x, y: size.height)); lines.addLine(to: CGPoint(x: x + size.height, y: 0))
+                        }
+                        context.stroke(lines, with: .color(ControlDesign.ink.opacity(0.22)), lineWidth: 0.8)
+                    }
+                }
+            }
+            .frame(width: Self.screen.width, height: Self.screen.height)
+            .clipShape(frame)
+            .overlay {
+                frame.strokeBorder(isPlaceholder ? ControlDesign.secondary : ControlDesign.ink,
+                                   style: StrokeStyle(lineWidth: 1.5, dash: isPlaceholder ? [4, 3] : []))
+            }
+            Rectangle().fill(isPlaceholder ? ControlDesign.secondary : ControlDesign.ink).frame(width: 1.5, height: 6)
+            Capsule().fill(isPlaceholder ? ControlDesign.secondary : ControlDesign.ink).frame(width: 28, height: 1.5)
+        }
+        .accessibilityHidden(true)
     }
 }
 
