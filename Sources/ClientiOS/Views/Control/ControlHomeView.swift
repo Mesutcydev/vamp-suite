@@ -65,6 +65,9 @@ struct ControlHomeView: View {
     @State private var fold: ControlFold?
     /// The Mac shown on the stage page of a two-page layout. Rows pick it; nil means the first Mac.
     @State private var stagedHostID: UUID?
+    @Environment(\.isPaper) private var isPaper
+    /// The Mac picked on the Paper theme's desk; nil means the live one, or the first.
+    @State private var deskMacID: String?
     /// Unfolded iPhone Duo (951 pt) and iPad regular-height layouts get two pages.
     /// Requiring regular vertical size class prevents Plus/Max iPhones in landscape (compact height) from cramping two columns.
     private var isWide: Bool {
@@ -274,6 +277,13 @@ struct ControlHomeView: View {
                         if !hasPages { ControlEdgeFade(edge: .bottom) }
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if showsDesk, !hasPages, let mac = deskSelection {
+                    ControlDeskBar(mac: mac, onEnd: closeSession)
+                        .frame(maxWidth: ControlDesign.readableWidth)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, ControlDesign.gap)
+                        .frame(maxWidth: .infinity)
+                        .background { ControlEdgeFade(edge: .bottom) }
                 }
             }
         }
@@ -384,7 +394,7 @@ struct ControlHomeView: View {
                                            onMinimize: minimizeSession,
                                            switchableMacs: switchableMacs, onSwitchMac: switchToMac)
                     .ignoresSafeArea(.container)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(isPaper ? .light : .dark)
                     // Session chrome keeps the monospaced voice it was laid out and tested with.
                     .fontDesign(.monospaced)
             case .screenSharing:
@@ -416,18 +426,18 @@ struct ControlHomeView: View {
                         onClose: closeSession
                     )
                     .ignoresSafeArea(.container)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(isPaper ? .light : .dark)
                 } else {
                     VStack(spacing: 16) {
                         Text("Screen Sharing ended")
                             .font(.headline)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                         Button("Back to Macs", action: closeSession)
                             .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(ControlDesign.canvas.ignoresSafeArea())
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(isPaper ? .light : .dark)
                 }
             case .apps:
                 AppStreamBrowserView(
@@ -444,19 +454,21 @@ struct ControlHomeView: View {
                     BeetCodeRemoteView(session: session, clientName: "Vamp Control", hostProductName: "Vamp Companion",
                                        presentationBackground: ControlDesign.canvas, onClose: closeSession,
                                        onRefresh: { await companion.refreshStatus() })
+                        // Drawn for dark only.
                         .preferredColorScheme(.dark)
+                        .environment(\.isPaper, false)
                         .fontDesign(.monospaced)
                 } else {
                     VStack(spacing: 16) {
                         Text("Connection ended")
                             .font(.headline)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                         Button("Back to Macs", action: closeSession)
                             .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(ControlDesign.canvas.ignoresSafeArea())
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(isPaper ? .light : .dark)
                 }
             }
         }
@@ -687,9 +699,9 @@ struct ControlHomeView: View {
             VStack(alignment: .leading, spacing: ControlDesign.section) {
                 status
                 notices
-                hero
+                if showsDesk { desk } else { hero }
                 setupChecklist
-                otherMacs
+                if !showsDesk { otherMacs }
                 promo
                 footnote
             }
@@ -702,7 +714,7 @@ struct ControlHomeView: View {
         VStack(alignment: .leading, spacing: ControlDesign.section) {
             status
             notices
-            if hasPages { allMacs } else { otherMacs }
+            if hasPages { if showsDesk { desk } else { allMacs } } else { otherMacs }
             setupChecklist
             promo
             if fold != nil, !isEmpty, !deckLearned {
@@ -816,7 +828,9 @@ struct ControlHomeView: View {
                 if isEmpty {
                     Text("No Macs yet")
                 } else {
-                    Text("\(Text("\(availableCount) of \(macCount) ready")) · \(Text(networkLabel))")
+                    // The desk draws a Mac once, however many ways there are to reach it.
+                    let drawn = showsDesk ? deskMacs : nil
+                    Text("\(Text("\(drawn?.filter { $0.status == .online }.count ?? availableCount) of \(drawn?.count ?? macCount) ready")) · \(Text(networkLabel))")
                 }
             }
             .font(.system(.caption2, design: .monospaced).weight(.semibold))
@@ -824,7 +838,7 @@ struct ControlHomeView: View {
             .foregroundStyle(ControlDesign.secondary)
             .lineLimit(1).minimumScaleFactor(0.8)
         }
-        .padding(.leading, ControlDesign.inset)
+        .padding(.leading, showsDesk ? 0 : ControlDesign.inset)
         .accessibilityElement(children: .combine)
         .controlAppear(appeared)
     }
@@ -853,6 +867,71 @@ struct ControlHomeView: View {
         if case .localNetworkIssue(let message) = hosts.state {
             ControlNotice(message: message, onDismiss: nil)
         }
+    }
+
+    // MARK: The desk (Paper theme)
+
+    /// Accessibility text sizes keep the lists, which give names the whole width.
+    private var showsDesk: Bool { isPaper && !dynamicTypeSize.isAccessibilitySize && !isLaptop && !(isEmpty && !isLive) }
+
+    private var deskMacs: [ControlDesk.Mac] {
+        // A Mac reachable both ways stands on the desk once; its menu has the other way in.
+        let isDrawn = { (nearby: DiscoveredRFBHost) in
+            syncHosts.contains { $0.title == nearby.displayName && syncStatus($0) == .online }
+        }
+        var macs = syncHosts.map { host in
+            ControlDesk.Mac(id: host.id.uuidString, name: host.title, source: "sync",
+                            route: isTailscale(host) ? "tailscale" : "local", status: syncStatus(host),
+                            thumbnail: thumbnails.images[host.id], isLive: host.id == liveHost?.id, stageID: host.id,
+                            open: { host.id == liveHost?.id ? openSession() : connect(host) }, menu: AnyView(Group {
+                                if let nearby = nearbyScreenSharingHosts.first(where: { $0.displayName == host.title }), isDrawn(nearby) {
+                                    Button("Connect with Screen Sharing", systemImage: "display") { connectNearbyScreenSharing(nearby) }
+                                }
+                                syncMenu(host)
+                            }))
+        }
+        // Added by address, a live Mac may not be in the list.
+        if isLive, liveHost == nil {
+            macs.insert(ControlDesk.Mac(id: "live", name: heroName, source: "sync", route: "private", status: .online,
+                                        isLive: true, open: openSession), at: 0)
+        }
+        macs += savedScreenSharingHosts.map { saved in
+            ControlDesk.Mac(id: saved.id.uuidString, name: saved.displayName, source: "screen sharing",
+                            route: screenSharingRoute(saved), status: screenSharingStatus(saved),
+                            thumbnail: thumbnails.images[saved.id], stageID: saved.id,
+                            open: { connectScreenSharing(saved) }, menu: AnyView(screenSharingMenu(saved)))
+        }
+        macs += nearbyScreenSharingHosts.filter { !isDrawn($0) }.map { nearby in
+            ControlDesk.Mac(id: nearby.id, name: nearby.displayName, source: "screen sharing", route: "nearby",
+                            status: .online, open: { connectNearbyScreenSharing(nearby) })
+        }
+        macs += companion.savedAssistants.map { saved in
+            ControlDesk.Mac(id: saved.id, name: companionName(saved), source: "companion",
+                            route: saved.connectionKind == .tailscale ? "tailscale" : "private",
+                            status: companionStatus(saved), open: { connectCompanion(saved) },
+                            menu: AnyView(Button("Forget Mac", systemImage: "trash", role: .destructive) { pendingForget = saved }))
+        }
+        return macs
+    }
+
+    private var deskSelection: ControlDesk.Mac? {
+        let macs = deskMacs
+        // Two pages: the right page shows the picked Mac, so mark the one it shows.
+        if hasPages { return macs.first { $0.isLive || ($0.stageID != nil && $0.stageID == (heroSync?.id ?? heroScreenSharing?.id)) } }
+        return macs.first { $0.id == deskMacID } ?? macs.first(where: \.isLive) ?? macs.first
+    }
+
+    private var desk: some View {
+        ControlDesk(macs: deskMacs, selectedID: deskSelection?.id, renderer: renderer) { mac in
+            deskMacID = mac.id
+            guard hasPages else { return }
+            if let stageID = mac.stageID { stagedHostID = stageID } else { mac.open() }
+        }
+        // The desk line runs from edge to edge.
+        .padding(.horizontal, hasPages ? 0 : -ControlDesign.gutter)
+        .disabled(isBusy)
+        .onChange(of: isLive) { _, live in if live { deskMacID = nil } }
+        .controlAppear(appeared, delay: 0.08)
     }
 
     // MARK: The featured Mac
@@ -903,6 +982,11 @@ struct ControlHomeView: View {
         if isEmpty && !isLive {
             VStack(alignment: .leading, spacing: ControlDesign.gap) {
                 ControlPrompt(command: "ls macs", label: "Your Macs")
+                if isPaper, !isLaptop {
+                    ControlEmptyDesk()
+                        .padding(.horizontal, hasPages ? 0 : -ControlDesign.gutter)
+                        .padding(.vertical, ControlDesign.section)
+                }
                 ControlFirstMac(isSearching: isRefreshing, onAdd: { addMac() },
                                 onRefresh: { Task { await refresh() } })
             }
@@ -1624,8 +1708,9 @@ private struct ControlFoldTip: View {
 
 /// Hairline between terminal lines inside one glass block.
 struct ControlRule: View {
+    @Environment(\.isPaper) private var isPaper
     var body: some View {
-        Rectangle().fill(ControlDesign.line).frame(height: 0.5)
+        Rectangle().fill(isPaper ? ControlPaper.rule : ControlDesign.line).frame(height: isPaper ? 1 : 0.5)
     }
 }
 
@@ -1931,6 +2016,7 @@ private struct ControlFirstMac: View {
 /// `+ add a mac`, drawn like a pending line: dashed, quiet, always last.
 private struct ControlAddRow: View {
     let action: () -> Void
+    @Environment(\.isPaper) private var isPaper
     var body: some View {
         Button(action: action) {
             // Same slot as a Mac row's dot, so "add a mac" starts where the Mac names do.
@@ -1944,7 +2030,7 @@ private struct ControlAddRow: View {
                 .frame(maxWidth: .infinity, minHeight: ControlDesign.lineHeight, alignment: .leading)
                 .overlay {
                     RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
-                        .strokeBorder(ControlDesign.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
                 .contentShape(Rectangle())
         }

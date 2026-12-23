@@ -978,11 +978,14 @@ struct VideoFrameRendererView: UIViewRepresentable {
     /// Optional system Picture-in-Picture owner. It attaches to this view's
     /// sample-buffer layer, so PiP reuses the live decode/presentation path.
     var pictureInPicture: RemotePictureInPictureController? = nil
+    /// Around the picture, where it doesn't fill the view.
+    var letterbox: UIColor = .black
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> VideoDisplayUIView {
         let view = VideoDisplayUIView()
+        view.backgroundColor = letterbox
         view.onNeedsKeyframe = { [weak renderer] in renderer?.onNeedsKeyframe?() }
         view.updateDisplayMode(displayMode)
         context.coordinator.pictureInPicture = pictureInPicture
@@ -994,6 +997,7 @@ struct VideoFrameRendererView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: VideoDisplayUIView, context: Context) {
+        uiView.backgroundColor = letterbox
         uiView.onNeedsKeyframe = { [weak renderer] in renderer?.onNeedsKeyframe?() }
         if pictureInPicture?.isOwningLayer(uiView.displayLayer) != true {
             uiView.updateDisplayMode(displayMode)

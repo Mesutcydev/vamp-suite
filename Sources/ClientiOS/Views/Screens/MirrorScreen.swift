@@ -27,6 +27,7 @@ private extension View {
 
 @available(iOS 16.1, *)
 struct MirrorFullscreenStreamView: View {
+    @Environment(\.isPaper) private var isPaper
     let environment: ClientAppEnvironment
     @ObservedObject var rendererVM: VideoRendererViewModel
     @ObservedObject var statsVM: SessionStatsViewModel
@@ -371,9 +372,9 @@ struct MirrorFullscreenStreamView: View {
                     if !screenshotStatus.isEmpty {
                         Text(screenshotStatus)
                             .font(.footnote.weight(.medium))
-                            .foregroundColor(.white)
+                            .foregroundColor(ControlDesign.chrome)
                             .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(Capsule().fill(Color.black.opacity(0.72)))
+                            .background(Capsule().fill(ControlDesign.chromeGround(0.72)))
                             .transition(.opacity)
                             .allowsHitTesting(false)
                     }
@@ -383,14 +384,14 @@ struct MirrorFullscreenStreamView: View {
             .overlay {
                 if isFileDropTargeted && effectiveSessionMode != .viewOnly {
                     ZStack {
-                        Color.black.opacity(0.55).ignoresSafeArea()
+                        ControlDesign.chromeGround(0.55).ignoresSafeArea()
                         VStack(spacing: 12) {
                             Image(systemName: "arrow.up.doc.fill")
                                 .font(.system(size: 40, weight: .light))
                                 .foregroundStyle(ControlDesign.primary)
                             Text("Drop to send to \(sessionCoordinator.connectedHostName ?? "Mac")")
                                 .font(.headline)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(ControlDesign.chrome)
                         }
                         .fontDesign(.default)
                         .padding(28)
@@ -721,7 +722,7 @@ struct MirrorFullscreenStreamView: View {
         }
         .sheet(isPresented: $showsFullGuide) {
             ControlGuideView(initialTopic: .controls)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(isPaper ? .light : .dark)
                 .controlPresentationSizing(.page)
         }
         .fileImporter(
@@ -811,18 +812,18 @@ struct MirrorFullscreenStreamView: View {
     private var reconnectingOverlay: some View {
         if sessionCoordinator.isRecoveringTransport {
             ZStack {
-                Color.black.opacity(0.6).ignoresSafeArea()
+                ControlDesign.chromeGround(0.6).ignoresSafeArea()
                 VStack(spacing: 16) {
-                    ProgressView().controlSize(.large).tint(.white)
+                    ProgressView().controlSize(.large).tint(ControlDesign.chrome)
                     VStack(spacing: 6) {
                         Text("Reconnecting to \(sessionCoordinator.connectedHostName ?? "Mac")")
                             .font(.headline)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                         Text(sessionCoordinator.isNetworkPathSatisfied
                              ? "The connection dropped. Your Mac keeps working while this reconnects."
                              : "This device is offline. The session resumes when the network returns.")
                             .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.75))
                     }
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -830,11 +831,11 @@ struct MirrorFullscreenStreamView: View {
                     Button(action: onClose) {
                         Text("Stop and go back")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                             .padding(.horizontal, 20)
                             .frame(minHeight: ControlDesign.minTouchTarget)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                            .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                            .background(ControlDesign.chrome.opacity(0.12), in: Capsule())
+                            .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.16), lineWidth: 0.6) }
                     }
                     .buttonStyle(ControlPressStyle())
                 }
@@ -984,7 +985,7 @@ struct MirrorFullscreenStreamView: View {
         // Single permanently mounted ZStack: videoLayer NEVER changes structural identity when
         // opening, switching, dragging, or dismissing the input deck — zero video flutter.
         ZStack {
-            Color.black.ignoresSafeArea()
+            ControlSessionGround()
 
             videoLayer(viewSize: viewSize)
                 .scaleEffect(deckMetrics.desktopScale, anchor: .center)
@@ -1022,8 +1023,8 @@ struct MirrorFullscreenStreamView: View {
                         .padding(.horizontal, 12)
                         .frame(minHeight: 34)
                         .background(ControlDesign.endFill, in: Capsule())
-                        .background(Color.black.opacity(0.55), in: Capsule())
-                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                        .background(ControlDesign.chromeGround(0.55), in: Capsule())
+                        .overlay { Capsule().strokeBorder(isPaper ? ControlDesign.endInk : ControlDesign.chrome.opacity(0.16), lineWidth: isPaper ? 1 : 0.6) }
                         .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())
@@ -1034,15 +1035,15 @@ struct MirrorFullscreenStreamView: View {
                     mirrorMoreMenu {
                         Image(systemName: "ellipsis")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                             .frame(width: 34, height: 34)
-                            .background(Color.black.opacity(0.52), in: Circle())
+                            .background(ControlDesign.chromeGround(0.52), in: Circle())
                             .controlGlass(radius: 17, interactive: true, emphasis: .control)
                             .controlHitTarget()
                     }
                     .accessibilityLabel("More options")
                 }
-                .environment(\.colorScheme, .dark)
+                .environment(\.colorScheme, isPaper ? .light : .dark)
                 .padding(.top, max(effectiveTop, 12) + 6)
                 .padding(.leading, max(effectiveLeading, 14))
                 .padding(.trailing, max(effectiveTrailing, 14))
@@ -1097,7 +1098,7 @@ struct MirrorFullscreenStreamView: View {
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.90), value: isDeckVisible)
 #else
         ZStack {
-            Color.black.ignoresSafeArea()
+            ControlSessionGround()
             videoLayer(viewSize: viewSize)
             if sessionCoordinator.hostLockState == .lockedOrLoginWindow {
                 hostLockedOverlay
@@ -1134,7 +1135,7 @@ struct MirrorFullscreenStreamView: View {
         let layout = isVertical ? AnyLayout(HStackLayout(spacing: 0))
                                 : AnyLayout(VStackLayout(spacing: 0))
         ZStack {
-            Color.black.ignoresSafeArea()
+            ControlSessionGround()
             layout {
                 deckVideo
                     .frame(
@@ -1159,14 +1160,14 @@ struct MirrorFullscreenStreamView: View {
                         width: isVertical ? secondarySpan : viewSize.width,
                         height: isVertical ? viewSize.height : secondarySpan
                     )
-                    .background(Color(white: 0.06))
+                    .background(isPaper ? Color.clear : Color(white: 0.06))
             }
 
             if sessionCoordinator.hostLockState == .lockedOrLoginWindow {
                 hostLockedOverlay
             }
         }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, isPaper ? .light : .dark)
         .onAppear { deckLearned = true }
     }
 
@@ -1182,7 +1183,8 @@ struct MirrorFullscreenStreamView: View {
             let rect = CGRect(x: (geo.size.width - fitted.width) / 2, y: (geo.size.height - fitted.height) / 2,
                               width: fitted.width, height: fitted.height)
             VideoFrameRendererView(pixelBuffer: rendererVM.latestPixelBuffer, displayMode: .fitDisplay,
-                                   renderer: rendererVM, pictureInPicture: pictureInPicture)
+                                   renderer: rendererVM, pictureInPicture: pictureInPicture,
+                                   letterbox: isPaper ? .clear : .black)
                 .frame(width: geo.size.width, height: geo.size.height)
                 .onAppear {
                     updateVideoGeometry(geo.size)
@@ -1194,7 +1196,7 @@ struct MirrorFullscreenStreamView: View {
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                        .strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.chrome.opacity(0.1), lineWidth: 1)
                         .frame(width: fitted.width, height: fitted.height)
                 }
                 .overlay {
@@ -1257,28 +1259,28 @@ struct MirrorFullscreenStreamView: View {
             Text("View only").font(.headline)
             Text("This Mac takes no input from here. Open it flat for the biggest picture.")
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.6))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.6))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(ControlDesign.chrome)
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.white.opacity(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(ControlDesign.chrome.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(ControlDesign.chrome.opacity(0.08)))
         .accessibilityElement(children: .combine)
     }
 
     // MARK: - Modern theme (portrait trackpad layout)
 
-    private static let modernAccent = Color.white
+    private static let modernAccent = ControlDesign.chrome
     private static let modernPanel = Color(white: 0.10)
 
     @ViewBuilder
     private func modernStreamContent(viewSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
         let isLandscape = viewSize.width > viewSize.height
         ZStack {
-            Color.black.ignoresSafeArea()
+            ControlSessionGround()
 
             // Gestures mode: the video is the full-bleed, interactive layer (correct absolute
             // mapping) in BOTH orientations. Keep its taps from leaking through while the keyboard
@@ -1324,7 +1326,7 @@ struct MirrorFullscreenStreamView: View {
             }
         }
         // The stream chrome reads as a dark "control deck" regardless of the system light/white mode.
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, isPaper ? .light : .dark)
         .overlay(alignment: .bottom) {
             if isDeckOpen {
                 KeyboardOverlayView(
@@ -1472,7 +1474,8 @@ struct MirrorFullscreenStreamView: View {
                 pixelBuffer: rendererVM.latestPixelBuffer,
                 displayMode: interactionVM.displayMode,
                 renderer: rendererVM,
-                pictureInPicture: pictureInPicture
+                pictureInPicture: pictureInPicture,
+                letterbox: isPaper ? .clear : .black
             )
                 .aspectRatio(host, contentMode: .fit)
                 .frame(width: fitted.width, height: fitted.height)
@@ -1481,7 +1484,7 @@ struct MirrorFullscreenStreamView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                        .strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.chrome.opacity(0.08), lineWidth: 1)
                 )
                 .contentShape(Rectangle())
                 // View-only pinch-zoom + pan of the Pointer-mode preview so the user can read fine
@@ -1585,7 +1588,7 @@ struct MirrorFullscreenStreamView: View {
                 .fill(Self.modernPanel.opacity(0.94))
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                        .strokeBorder(ControlDesign.chrome.opacity(0.08), lineWidth: 1)
                 )
         )
         .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
@@ -1600,7 +1603,7 @@ struct MirrorFullscreenStreamView: View {
                 Image(systemName: icon).font(.system(size: 18, weight: .regular))
                 Text(label).font(.system(size: 10, weight: .medium))
             }
-            .foregroundColor(active ? Self.modernAccent : Color.white.opacity(0.82))
+            .foregroundColor(active ? Self.modernAccent : ControlDesign.chrome.opacity(0.82))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
             .background(
@@ -1664,7 +1667,7 @@ struct MirrorFullscreenStreamView: View {
                 Image(systemName: "ellipsis").font(.system(size: 18, weight: .regular))
                 Text("More").font(.system(size: 10, weight: .medium))
             }
-            .foregroundColor(Color.white.opacity(0.82))
+            .foregroundColor(ControlDesign.chrome.opacity(0.82))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
             .contentShape(Rectangle())
@@ -1718,7 +1721,7 @@ struct MirrorFullscreenStreamView: View {
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(Self.modernPanel.opacity(0.94))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(ControlDesign.chrome.opacity(0.08), lineWidth: 1))
         )
         .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
     }
@@ -1730,7 +1733,7 @@ struct MirrorFullscreenStreamView: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .medium))
-                .foregroundColor(active ? Self.modernAccent : Color.white.opacity(0.82))
+                .foregroundColor(active ? Self.modernAccent : ControlDesign.chrome.opacity(0.82))
                 .frame(maxWidth: .infinity)
                 .frame(height: 30)
                 .contentShape(Rectangle())
@@ -1776,7 +1779,7 @@ struct MirrorFullscreenStreamView: View {
         let macName = sessionCoordinator.connectedHostName ?? "Your Mac"
         let showBiometricCard = canUnlock && hasSavedUnlockPassword && !showsManualUnlockField && MacUnlockCredentialStore.canAuthenticateDeviceOwner
         return ZStack {
-            Color.black.opacity(0.84).ignoresSafeArea()
+            ControlDesign.chromeGround(0.84).ignoresSafeArea()
             RadialGradient(
                 colors: [ControlDesign.primary.opacity(0.16), .clear],
                 center: .top,
@@ -1808,7 +1811,7 @@ struct MirrorFullscreenStreamView: View {
                             VStack(spacing: 8) {
                                 Text("Unlock your Mac")
                                     .font(.title2.weight(.bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(ControlDesign.chrome)
 
                                 HStack(spacing: 6) {
                                     Image(systemName: "laptopcomputer")
@@ -1816,26 +1819,26 @@ struct MirrorFullscreenStreamView: View {
                                         .foregroundStyle(ControlDesign.primary)
                                     Text(macName)
                                         .font(.caption.weight(.semibold).monospaced())
-                                        .foregroundStyle(.white.opacity(0.9))
+                                        .foregroundStyle(ControlDesign.chrome.opacity(0.9))
                                         .lineLimit(1)
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.08), in: Capsule())
+                                .background(ControlDesign.chrome.opacity(0.08), in: Capsule())
                                 .overlay {
-                                    Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                                    Capsule().strokeBorder(ControlDesign.chrome.opacity(0.12), lineWidth: 0.6)
                                 }
                             }
 
                             if !canUnlock {
                                 Text("Unlock your Mac directly to resume this session.")
                                     .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(ControlDesign.chrome.opacity(0.75))
                                     .multilineTextAlignment(.center)
                             } else if showBiometricCard {
                                 Text("Authenticate with \(biometry.displayName) to unlock \(macName).")
                                     .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.72))
+                                    .foregroundStyle(ControlDesign.chrome.opacity(0.72))
                                     .multilineTextAlignment(.center)
 
                                 ControlPrimaryButton(
@@ -1867,7 +1870,7 @@ struct MirrorFullscreenStreamView: View {
                                         showsManualUnlockField = true
                                     }
                                     .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.88))
+                                    .foregroundStyle(ControlDesign.chrome.opacity(0.88))
                                     .frame(minHeight: ControlDesign.minTouchTarget)
 
                                     Button("Forget Saved") {
@@ -1887,23 +1890,23 @@ struct MirrorFullscreenStreamView: View {
                                         Text("You’ll type your Mac password to unlock \(macName) next time.")
                                     }
                                     .font(.footnote.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.55))
+                                    .foregroundStyle(ControlDesign.chrome.opacity(0.55))
                                     .frame(minHeight: ControlDesign.minTouchTarget)
                                 }
                             } else {
                                 Text("Enter your Mac login password to unlock remotely.")
                                     .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.72))
+                                    .foregroundStyle(ControlDesign.chrome.opacity(0.72))
                                     .multilineTextAlignment(.center)
 
                                 HStack(spacing: 10) {
                                     Image(systemName: "key.fill")
                                         .font(.subheadline)
-                                        .foregroundStyle(.white.opacity(0.45))
+                                        .foregroundStyle(ControlDesign.chrome.opacity(0.45))
                                     SecureField(
                                         "",
                                         text: $unlockPasswordText,
-                                        prompt: Text("Mac login password").foregroundStyle(.white.opacity(0.42))
+                                        prompt: Text("Mac login password").foregroundStyle(ControlDesign.chrome.opacity(0.42))
                                     )
                                     .font(.body)
                                     .textContentType(.password)
@@ -1911,16 +1914,16 @@ struct MirrorFullscreenStreamView: View {
                                     .autocorrectionDisabled()
                                     .submitLabel(.go)
                                     .privacySensitive()
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(ControlDesign.chrome)
                                     .tint(ControlDesign.primary)
                                     .onSubmit { Task { await submitUnlock() } }
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 12)
-                                .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous))
+                                .background(ControlDesign.chrome.opacity(0.09), in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+                                        .strokeBorder(ControlDesign.chrome.opacity(0.16), lineWidth: 0.75)
                                 }
 
                                 if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
@@ -1928,10 +1931,10 @@ struct MirrorFullscreenStreamView: View {
                                         HStack(spacing: 8) {
                                             Image(systemName: biometry.symbolName)
                                                 .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(rememberUnlockPassword ? ControlDesign.primary : .white.opacity(0.55))
+                                                .foregroundStyle(rememberUnlockPassword ? ControlDesign.primary : ControlDesign.chrome.opacity(0.55))
                                             Text("Save for \(biometry.displayName) Unlock")
                                                 .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(.white.opacity(0.9))
+                                                .foregroundStyle(ControlDesign.chrome.opacity(0.9))
                                         }
                                     }
                                     .toggleStyle(.switch)
@@ -1974,13 +1977,13 @@ struct MirrorFullscreenStreamView: View {
                                     } label: {
                                         Label("Use \(biometry.displayName) instead", systemImage: biometry.symbolName)
                                             .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(.white.opacity(0.88))
+                                            .foregroundStyle(ControlDesign.chrome.opacity(0.88))
                                     }
                                     .frame(minHeight: ControlDesign.minTouchTarget)
                                 }
                             }
 
-                            Divider().overlay(Color.white.opacity(0.10))
+                            Divider().overlay(ControlDesign.chrome.opacity(0.10))
 
                             HStack(spacing: 10) {
                                 Button {
@@ -1989,10 +1992,10 @@ struct MirrorFullscreenStreamView: View {
                                 } label: {
                                     Label("Refresh", systemImage: "arrow.clockwise")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white.opacity(0.9))
+                                        .foregroundStyle(ControlDesign.chrome.opacity(0.9))
                                         .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                                        .background(Color.white.opacity(0.08), in: Capsule())
-                                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6) }
+                                        .background(ControlDesign.chrome.opacity(0.08), in: Capsule())
+                                        .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.12), lineWidth: 0.6) }
                                 }
                                 .buttonStyle(ControlPressStyle())
 
@@ -2002,10 +2005,10 @@ struct MirrorFullscreenStreamView: View {
                                 } label: {
                                     Text(onMinimize != nil ? "Back to Macs" : "Disconnect")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white.opacity(0.75))
+                                        .foregroundStyle(ControlDesign.chrome.opacity(0.75))
                                         .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                                        .background(Color.white.opacity(0.05), in: Capsule())
-                                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6) }
+                                        .background(ControlDesign.chrome.opacity(0.05), in: Capsule())
+                                        .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.10), lineWidth: 0.6) }
                                 }
                                 .buttonStyle(ControlPressStyle())
                             }
@@ -2015,7 +2018,7 @@ struct MirrorFullscreenStreamView: View {
                         .background(Color(red: 0.11, green: 0.115, blue: 0.13).opacity(0.92), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: 26, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+                                .strokeBorder(ControlDesign.chrome.opacity(0.12), lineWidth: 0.8)
                         }
                         .shadow(color: .black.opacity(0.5), radius: 32, y: 16)
                         .padding(.horizontal, 20)
@@ -2152,8 +2155,10 @@ struct MirrorFullscreenStreamView: View {
                 pixelBuffer: rendered.latestPixelBuffer,
                 displayMode: interactionVM.displayMode,
                 renderer: rendered,
-                pictureInPicture: pictureInPicture
+                pictureInPicture: pictureInPicture,
+                letterbox: isPaper ? .clear : .black
             )
+                .overlay { if let rect = interactionVM.cursorContentRect { ControlPictureOutline(rect: rect) } }
                 .scaleEffect(viewportZoom, anchor: .center)
                 .offset(viewportOffset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2266,17 +2271,17 @@ struct MirrorFullscreenStreamView: View {
 
     private var pictureInPicturePlaceholder: some View {
         ZStack {
-            Color.black.opacity(0.92).ignoresSafeArea()
+            ControlDesign.chromeGround(0.92).ignoresSafeArea()
             VStack(spacing: 14) {
                 Image(systemName: "pip.fill")
                     .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.75))
                 Text("Streaming in Picture in Picture")
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ControlDesign.chrome)
                 Text("Touch controls are paused while the floating window is active.")
                     .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.65))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 280)
                 Button {
@@ -2285,10 +2290,10 @@ struct MirrorFullscreenStreamView: View {
                 } label: {
                     Label("Return to full screen", systemImage: "pip.exit")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(ControlDesign.chromeInverse)
                         .padding(.horizontal, 18)
                         .frame(minHeight: ControlDesign.minTouchTarget)
-                        .background(Color.white, in: Capsule())
+                        .background(ControlDesign.chrome, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -2313,10 +2318,10 @@ struct MirrorFullscreenStreamView: View {
                 } label: {
                     Image(systemName: "eye")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(ControlDesign.chrome.opacity(0.55))
                         .frame(width: 44, height: 44)
-                        .background(Color.black.opacity(0.22), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
+                        .background(ControlDesign.chromeGround(0.22), in: Capsule())
+                        .overlay(Capsule().strokeBorder(ControlDesign.chrome.opacity(0.14), lineWidth: 0.7))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Show controls")
@@ -2437,10 +2442,10 @@ struct MirrorFullscreenStreamView: View {
         }
         .padding(8)
         .frame(maxWidth: 460)
-        .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .background(ControlDesign.chromeGround(0.5), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
         .controlGlass(radius: 30)
-        .environment(\.colorScheme, .dark)
-        .tint(.white)
+        .environment(\.colorScheme, isPaper ? .light : .dark)
+        .tint(ControlDesign.chrome)
     }
 
     /// Mac switcher entries shared by the More menus.
@@ -2697,12 +2702,12 @@ struct MirrorFullscreenStreamView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(prompt.fileName)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text("From \(hostName) · \(ByteCountFormatter.string(fromByteCount: prompt.fileSize, countStyle: .file))")
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.72))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.72))
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
@@ -2715,9 +2720,9 @@ struct MirrorFullscreenStreamView: View {
                     } label: {
                         Text("Decline")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.88))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.88))
                             .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .background(ControlDesign.chrome.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
 
@@ -2738,11 +2743,11 @@ struct MirrorFullscreenStreamView: View {
             .frame(maxWidth: 340)
             .background(
                 RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
-                    .fill(Color.black.opacity(0.84))
+                    .fill(ControlDesign.chromeGround(0.84))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                    .strokeBorder(ControlDesign.chrome.opacity(0.14), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
             .fontDesign(.default)
@@ -2772,7 +2777,7 @@ struct MirrorFullscreenStreamView: View {
                 switch transfer.status {
                 case .completed: return ControlDesign.available
                 case .failed: return ControlDesign.caution
-                case .canceled: return .white.opacity(0.65)
+                case .canceled: return ControlDesign.chrome.opacity(0.65)
                 default: return ControlDesign.primary
                 }
             }()
@@ -2780,7 +2785,7 @@ struct MirrorFullscreenStreamView: View {
                 switch transfer.status {
                 case .completed: return ControlDesign.available
                 case .failed: return ControlDesign.caution
-                default: return .white.opacity(0.72)
+                default: return ControlDesign.chrome.opacity(0.72)
                 }
             }()
 
@@ -2798,7 +2803,7 @@ struct MirrorFullscreenStreamView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(transfer.fileName)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text(fileTransferPhaseLabel(transfer))
@@ -2812,11 +2817,11 @@ struct MirrorFullscreenStreamView: View {
                         if isIndeterminate {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(.white.opacity(0.85))
+                                .tint(ControlDesign.chrome.opacity(0.85))
                         } else {
                             Text("\(Int((transfer.progress * 100).rounded()))%")
                                 .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.88))
+                                .foregroundStyle(ControlDesign.chrome.opacity(0.88))
                         }
                         Button {
                             AppHaptics.selection()
@@ -2824,9 +2829,9 @@ struct MirrorFullscreenStreamView: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(ControlDesign.chrome.opacity(0.85))
                                 .frame(width: 28, height: 28)
-                                .background(Color.white.opacity(0.12), in: Circle())
+                                .background(ControlDesign.chrome.opacity(0.12), in: Circle())
                                 .controlHitTarget()
                         }
                         .buttonStyle(.plain)
@@ -2853,9 +2858,9 @@ struct MirrorFullscreenStreamView: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(ControlDesign.chrome.opacity(0.85))
                                 .frame(width: 28, height: 28)
-                                .background(Color.white.opacity(0.12), in: Circle())
+                                .background(ControlDesign.chrome.opacity(0.12), in: Circle())
                                 .controlHitTarget()
                         }
                         .buttonStyle(.plain)
@@ -2875,11 +2880,11 @@ struct MirrorFullscreenStreamView: View {
             .frame(maxWidth: 340)
             .background(
                 RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
-                    .fill(Color.black.opacity(0.84))
+                    .fill(ControlDesign.chromeGround(0.84))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                    .strokeBorder(ControlDesign.chrome.opacity(0.14), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
             .fontDesign(.default)
@@ -2895,7 +2900,7 @@ struct MirrorFullscreenStreamView: View {
                 .accessibilityHidden(true)
             Text(dictation.transcript.isEmpty ? "Listening…" : dictation.transcript)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(ControlDesign.chrome)
                 .lineLimit(2)
             Button {
                 AppHaptics.selection()
@@ -2903,9 +2908,9 @@ struct MirrorFullscreenStreamView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.85))
                     .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.14), in: Circle())
+                    .background(ControlDesign.chrome.opacity(0.14), in: Circle())
                     .controlHitTarget()
             }
             .buttonStyle(ControlPressStyle())
@@ -3053,7 +3058,7 @@ struct MirrorFullscreenStreamView: View {
                     mirrorMoreMenu {
                         Image(systemName: "ellipsis.circle")
                             .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.86))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.86))
                             .frame(width: 32, height: 34)
                             .contentShape(Circle())
                     }
@@ -3066,7 +3071,7 @@ struct MirrorFullscreenStreamView: View {
 
     private var chromeDivider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.18))
+            .fill(ControlDesign.chrome.opacity(0.18))
             .frame(width: 1, height: 22)
             .padding(.horizontal, 6)
     }
@@ -3076,7 +3081,7 @@ struct MirrorFullscreenStreamView: View {
         systemName: String,
         isActive: Bool = false,
         isDimmed: Bool = false,
-        accent: Color = .white,
+        accent: Color = ControlDesign.chrome,
         isDestructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
@@ -3125,9 +3130,9 @@ struct MirrorFullscreenStreamView: View {
         isDestructive: Bool
     ) -> Color {
         if isDestructive { return .white }
-        if isDimmed { return .white.opacity(0.38) }
+        if isDimmed { return ControlDesign.chrome.opacity(0.38) }
         if isActive { return accent }
-        return .white.opacity(0.82)
+        return ControlDesign.chrome.opacity(0.82)
     }
 
     private var displayVMRequiresKeyboard: Bool {
@@ -3290,7 +3295,7 @@ private struct MirrorVideoPlaceholder: View {
                         if let sz = frameSize {
                             Text("\(Int(sz.width))×\(Int(sz.height))")
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.3))
+                                .foregroundStyle(ControlDesign.chrome.opacity(0.3))
                         }
                     }
             } else {
@@ -3322,7 +3327,7 @@ private struct MirrorHUD: View {
                             .font(.system(size: 8, weight: .bold))
                             .foregroundColor(PR.dim)
                             .frame(width: 20, height: 20)
-                            .background(Color.white.opacity(0.08), in: Circle())
+                            .background(ControlDesign.chrome.opacity(0.08), in: Circle())
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -3337,7 +3342,7 @@ private struct MirrorHUD: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(Color.black.opacity(0.62))
+        .background(ControlDesign.chromeGround(0.62))
         .clipShape(RoundedRectangle(cornerRadius: PR.r6))
     }
 

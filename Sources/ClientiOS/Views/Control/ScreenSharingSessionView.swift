@@ -45,12 +45,14 @@ struct ScreenSharingCanvasView: UIViewRepresentable {
     let fillScreen: Bool
     var pictureInPicture: RemotePictureInPictureController? = nil
     var isPaused: Bool = false
+    /// Around the picture, where it doesn't fill the view.
+    var letterbox: UIColor = .black
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> VideoDisplayUIView {
         let view = VideoDisplayUIView()
-        view.backgroundColor = .black
+        view.backgroundColor = letterbox
         view.isUserInteractionEnabled = false
         view.updateDisplayMode(fillScreen ? .fillScreen : .fitDisplay)
         context.coordinator.pictureInPicture = pictureInPicture
@@ -62,6 +64,7 @@ struct ScreenSharingCanvasView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: VideoDisplayUIView, context: Context) {
+        uiView.backgroundColor = letterbox
         context.coordinator.pictureInPicture = pictureInPicture
         let mode: DisplayMappingEngine.DisplayMode = fillScreen ? .fillScreen : .fitDisplay
         if pictureInPicture?.isOwningLayer(uiView.layer as! AVSampleBufferDisplayLayer) != true {
@@ -148,6 +151,7 @@ struct ScreenSharingCanvasView: UIViewRepresentable {
 /// Apple Pencil, Mac shortcuts, on-device voice dictation, clipboard sync, multi-display
 /// switching, and iPhone Duo half-folded laptop deck mode.
 struct ScreenSharingSessionView: View {
+    @Environment(\.isPaper) private var isPaper
     let host: SavedScreenSharingHost
     let connectHostname: String
     let connectPort: UInt16
@@ -315,7 +319,7 @@ struct ScreenSharingSessionView: View {
             let resolvedFold = ControlFold.resolved(hingeFold: fold, in: proxy)
             #endif
             ZStack {
-                Color.black.ignoresSafeArea()
+                ControlSessionGround()
 
                 if let resolvedFold, resolvedFold.isHalfOpen, isConnected {
                     duoDeckContent(viewSize: proxy.size, safeAreaInsets: safeInsets, fold: resolvedFold)
@@ -558,7 +562,7 @@ struct ScreenSharingSessionView: View {
         }
         .sheet(isPresented: $showsFullGuide) {
             ControlGuideView(initialTopic: guideInitialTopic)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(isPaper ? .light : .dark)
                 .controlPresentationSizing(.page)
         }
         .sheet(isPresented: $showsCredentialsEditor) {
@@ -856,20 +860,20 @@ struct ScreenSharingSessionView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "eye")
                             .font(.title2.weight(.light))
-                            .foregroundStyle(.white.opacity(0.65))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.65))
                         Text("View Only mode")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                         Text("Tap VIEW ONLY above to enable the trackpad and Mac keyboard.")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.68))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.68))
                             .multilineTextAlignment(.center)
                         controlDock(isDeckMode: true)
                             .padding(.top, 4)
                     }
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background(ControlDesign.chrome.opacity(0.05), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 } else {
                     screenSharingInputDeck(
                         style: .duoPane,
@@ -888,7 +892,7 @@ struct ScreenSharingSessionView: View {
                 width: isVertical ? secondarySpan : viewSize.width,
                 height: isVertical ? viewSize.height : secondarySpan
             )
-            .background(Color(white: 0.06))
+            .background(isPaper ? Color.clear : Color(white: 0.06))
         }
     }
 
@@ -917,7 +921,7 @@ struct ScreenSharingSessionView: View {
                     .frame(width: containerSize.width, height: containerSize.height)
                     .clipped()
             } else {
-                Color.black
+                (isPaper ? Color.clear : .black)
                     .frame(width: containerSize.width, height: containerSize.height)
             }
             #else
@@ -925,12 +929,20 @@ struct ScreenSharingSessionView: View {
                 frameImage: session.latestFrame,
                 fillScreen: fillScreen,
                 pictureInPicture: pictureInPicture,
-                isPaused: isPiPPaused
+                isPaused: isPiPPaused,
+                letterbox: isPaper ? .clear : .black
             )
                 .scaleEffect(viewportZoom, anchor: .center)
                 .offset(viewportOffset)
                 .frame(width: containerSize.width, height: containerSize.height)
             #endif
+
+            if session.latestFrame != nil {
+                ControlPictureOutline(rect: pictureRect)
+                    .scaleEffect(viewportZoom, anchor: .center)
+                    .offset(viewportOffset)
+                    .frame(width: containerSize.width, height: containerSize.height)
+            }
 
             if let cursorImage = session.cursorImage, !pictureInPicture.isActive {
                 remoteCursorView(cursorImage: cursorImage, pictureRect: pictureRect, containerSize: containerSize)
@@ -939,17 +951,17 @@ struct ScreenSharingSessionView: View {
 
             if pictureInPicture.isActive {
                 ZStack {
-                    Color.black.opacity(0.92).ignoresSafeArea()
+                    ControlDesign.chromeGround(0.92).ignoresSafeArea()
                     VStack(spacing: 14) {
                         Image(systemName: "pip.fill")
                             .font(.system(size: 34, weight: .light))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.75))
                         Text("Streaming in Picture in Picture")
                             .font(.headline)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                         Text("Touch controls are paused while the floating window is active.")
                             .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.65))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.65))
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 280)
                         Button {
@@ -958,10 +970,10 @@ struct ScreenSharingSessionView: View {
                         } label: {
                             Label("Return to full screen", systemImage: "pip.exit")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.black)
+                                .foregroundStyle(ControlDesign.chromeInverse)
                                 .padding(.horizontal, 18)
                                 .frame(minHeight: ControlDesign.minTouchTarget)
-                                .background(Color.white, in: Capsule())
+                                .background(ControlDesign.chrome, in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1107,8 +1119,8 @@ struct ScreenSharingSessionView: View {
                         .padding(.horizontal, 12)
                         .frame(minHeight: 34)
                         .background(ControlDesign.endFill, in: Capsule())
-                        .background(Color.black.opacity(0.55), in: Capsule())
-                        .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                        .background(ControlDesign.chromeGround(0.55), in: Capsule())
+                        .overlay { Capsule().strokeBorder(isPaper ? ControlDesign.endInk : ControlDesign.chrome.opacity(0.16), lineWidth: isPaper ? 1 : 0.6) }
                         .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())
@@ -1122,9 +1134,9 @@ struct ScreenSharingSessionView: View {
                     moreOptionsMenu(isDeckMode: false) {
                         Image(systemName: "ellipsis")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                             .frame(width: 34, height: 34)
-                            .background(Color.black.opacity(0.52), in: Circle())
+                            .background(ControlDesign.chromeGround(0.52), in: Circle())
                             .controlGlass(radius: 17, interactive: true, emphasis: .control)
                             .controlHitTarget()
                     }
@@ -1170,11 +1182,11 @@ struct ScreenSharingSessionView: View {
                                     Text("VIEW ONLY")
                                         .font(.caption2.weight(.semibold).monospaced())
                                 }
-                                .foregroundStyle(.white.opacity(0.95))
+                                .foregroundStyle(ControlDesign.chrome.opacity(0.95))
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 34)
-                                .background(Color.black.opacity(0.72), in: Capsule())
-                                .overlay { Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7) }
+                                .background(ControlDesign.chromeGround(0.72), in: Capsule())
+                                .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.22), lineWidth: 0.7) }
                                 .controlHitTarget()
                             }
                             .buttonStyle(ControlPressStyle())
@@ -1195,11 +1207,11 @@ struct ScreenSharingSessionView: View {
                                     Image(systemName: "xmark")
                                         .font(.caption2.weight(.bold))
                                 }
-                                .foregroundStyle(.white)
+                                .foregroundStyle(ControlDesign.chrome)
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 34)
-                                .background(Color.black.opacity(0.72), in: Capsule())
-                                .overlay { Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.7) }
+                                .background(ControlDesign.chromeGround(0.72), in: Capsule())
+                                .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.22), lineWidth: 0.7) }
                                 .controlHitTarget()
                             }
                             .buttonStyle(ControlPressStyle())
@@ -1220,7 +1232,7 @@ struct ScreenSharingSessionView: View {
                         .accessibilityHidden(true)
                     Text(dictation.transcript.isEmpty ? "Listening…" : dictation.transcript)
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ControlDesign.chrome)
                         .lineLimit(2)
                     Button {
                         AppHaptics.selection()
@@ -1229,9 +1241,9 @@ struct ScreenSharingSessionView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.85))
                             .frame(width: 34, height: 34)
-                            .background(Color.white.opacity(0.14), in: Circle())
+                            .background(ControlDesign.chrome.opacity(0.14), in: Circle())
                             .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())
@@ -1260,11 +1272,11 @@ struct ScreenSharingSessionView: View {
             if let toastMessage {
                 Text(toastMessage)
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ControlDesign.chrome)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.82), in: Capsule())
-                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6) }
+                    .background(ControlDesign.chromeGround(0.82), in: Capsule())
+                    .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.16), lineWidth: 0.6) }
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
@@ -1272,7 +1284,7 @@ struct ScreenSharingSessionView: View {
         .padding(.top, max(safeAreaInsets.top, 12) + 6)
         .padding(.leading, max(safeAreaInsets.leading, 14))
         .padding(.trailing, max(safeAreaInsets.trailing, 14))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, isPaper ? .light : .dark)
     }
 
     private var displaySwitcherBar: some View {
@@ -1301,10 +1313,10 @@ struct ScreenSharingSessionView: View {
         } label: {
             Text(title)
                 .font(.caption2.weight(.semibold).monospaced())
-                .foregroundStyle(isSelected ? .black : .white)
+                .foregroundStyle(isSelected ? ControlDesign.chromeInverse : ControlDesign.chrome)
                 .padding(.horizontal, 11)
                 .frame(minHeight: 32)
-                .background(isSelected ? Color.white : Color.clear, in: Capsule())
+                .background(isSelected ? ControlDesign.chrome : Color.clear, in: Capsule())
                 .contentShape(Rectangle())
         }
         .buttonStyle(ControlPressStyle())
@@ -1322,11 +1334,11 @@ struct ScreenSharingSessionView: View {
             : String(format: "%.0f kbps", session.stats.kbps)
         return Text("VNC · \(routeLabel.uppercased()) · \(res) · \(fps) · \(rate)")
             .font(.caption2.weight(.semibold).monospaced())
-            .foregroundStyle(.white.opacity(0.92))
+            .foregroundStyle(ControlDesign.chrome.opacity(0.92))
             .padding(.horizontal, 11)
             .frame(minHeight: 34)
-            .background(Color.black.opacity(0.72), in: Capsule())
-            .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6) }
+            .background(ControlDesign.chromeGround(0.72), in: Capsule())
+            .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.14), lineWidth: 0.6) }
     }
 
     // MARK: - Bottom Dock & Keyboard
@@ -1335,7 +1347,7 @@ struct ScreenSharingSessionView: View {
         HStack(spacing: 10) {
             Text(verbatim: String(format: "Zoom %.1f× · Clicks paused", viewportZoom))
                 .font(.caption2.weight(.semibold).monospaced())
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.92))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             if viewportZoom > 1.01 || viewportOffset != .zero {
@@ -1347,10 +1359,10 @@ struct ScreenSharingSessionView: View {
                     }
                 }
                 .font(.caption2.weight(.bold).monospaced())
-                .foregroundStyle(.white)
+                .foregroundStyle(ControlDesign.chrome)
                 .padding(.horizontal, 11)
                 .frame(minHeight: 32)
-                .background(Color.white.opacity(0.18), in: Capsule())
+                .background(ControlDesign.chrome.opacity(0.18), in: Capsule())
                 .buttonStyle(ControlPressStyle())
             }
             Button("Done") {
@@ -1358,10 +1370,10 @@ struct ScreenSharingSessionView: View {
                 adjustsViewport = false
             }
             .font(.caption2.weight(.bold).monospaced())
-            .foregroundStyle(.black)
+            .foregroundStyle(ControlDesign.chromeInverse)
             .padding(.horizontal, 12)
             .frame(minHeight: 32)
-            .background(Color.white, in: Capsule())
+            .background(ControlDesign.chrome, in: Capsule())
             .buttonStyle(ControlPressStyle())
         }
         .padding(.leading, 14)
@@ -1417,7 +1429,7 @@ struct ScreenSharingSessionView: View {
                     } label: {
                         Image(systemName: "eye")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                             .frame(width: 44, height: 44)
                             .controlGlass(radius: 22, interactive: true, emphasis: .control)
                     }
@@ -1540,10 +1552,10 @@ struct ScreenSharingSessionView: View {
         }
         .padding(8)
         .frame(maxWidth: 460)
-        .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .background(ControlDesign.chromeGround(0.5), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
         .controlGlass(radius: 30)
-        .environment(\.colorScheme, .dark)
-        .tint(.white)
+        .environment(\.colorScheme, isPaper ? .light : .dark)
+        .tint(ControlDesign.chrome)
     }
 
     /// Grouped compact More menu matching Vamp Sync's `mirrorMoreMenu` hierarchy so it never overflows or clips.
@@ -1965,7 +1977,7 @@ struct ScreenSharingSessionView: View {
                 Image(systemName: icon).font(.caption2.weight(.semibold))
                 Text(title).font(.caption2.weight(.semibold).monospaced())
             }
-            .foregroundStyle(isCaution ? ControlDesign.caution : .white)
+            .foregroundStyle(isCaution ? ControlDesign.caution : ControlDesign.chrome)
             .padding(.horizontal, 12)
             .frame(minHeight: 38)
             .controlGlass(radius: 19, interactive: true, emphasis: .control)
@@ -2092,7 +2104,7 @@ struct ScreenSharingSessionView: View {
                     moreOptionsMenu(isDeckMode: true) {
                         Image(systemName: "ellipsis.circle")
                             .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.86))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.86))
                             .frame(width: 32, height: 34)
                             .contentShape(Circle())
                     }
@@ -2271,14 +2283,14 @@ struct ScreenSharingSessionView: View {
                     case .connecting, .authenticating:
                         ProgressView()
                             .scaleEffect(1.2)
-                            .tint(.white)
+                            .tint(ControlDesign.chrome)
                         Text(sshTunnelStatus ?? (session.state == .authenticating ? "Signing in to \(currentHost.displayName)…" : "Connecting to \(currentHost.displayName)…"))
                             .font(.headline)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.chrome)
                             .accessibilityAddTraits(.isHeader)
                         Text("\(activeEndpointDisplay) · \(currentHost.usesSSHTunnel ? "SSH Tunnel → RFB" : "Screen Sharing (RFB)")")
                             .font(.caption.monospaced())
-                            .foregroundStyle(.white.opacity(0.68))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.68))
                             .multilineTextAlignment(.center)
                         Button {
                             onClose()
@@ -2302,10 +2314,10 @@ struct ScreenSharingSessionView: View {
                             )
                             errorCard(plan: plan, isHostKeyMismatch: false)
                         } else {
-                            ProgressView().scaleEffect(1.2).tint(.white)
+                            ProgressView().scaleEffect(1.2).tint(ControlDesign.chrome)
                             Text("Connecting to \(currentHost.displayName)…")
                                 .font(.headline)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(ControlDesign.chrome)
                         }
 
                     case .failed(let message):
@@ -2322,7 +2334,7 @@ struct ScreenSharingSessionView: View {
             .padding(.bottom, max(safeAreaInsets.bottom, 24) + 16)
             .frame(maxWidth: .infinity, minHeight: 420)
         }
-        .background(ControlDesign.canvas.ignoresSafeArea())
+        .background { if isPaper { ControlPaper() } else { ControlDesign.canvas.ignoresSafeArea() } }
     }
 
     @ViewBuilder
@@ -2335,13 +2347,13 @@ struct ScreenSharingSessionView: View {
 
             Text(plan.title)
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(ControlDesign.chrome)
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
 
             Text(plan.detail)
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.78))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -2353,7 +2365,7 @@ struct ScreenSharingSessionView: View {
                     .accessibilityHidden(true)
                 Text(plan.tip)
                     .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -2437,7 +2449,7 @@ struct ScreenSharingSessionView: View {
                 } label: {
                     Label("Open Setup & Fixes Guide", systemImage: "book")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(ControlDesign.chrome.opacity(0.8))
                         .frame(minHeight: ControlDesign.minTouchTarget)
                 }
                 .buttonStyle(.plain)
@@ -2448,7 +2460,7 @@ struct ScreenSharingSessionView: View {
             } label: {
                 Text("Back to Macs")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.72))
                     .frame(minHeight: 44)
                     .padding(.horizontal, 16)
             }

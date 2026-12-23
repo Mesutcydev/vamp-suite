@@ -22,6 +22,16 @@ enum ControlDesign {
     static let buttonInk = Color.dynamic(light: 0xFFFFFF, dark: 0x181818)
     static let line = Color.dynamic(light: 0x181818, dark: 0xF3F3F3, lightAlpha: 0.12, darkAlpha: 0.12)
     static let plate = Color.dynamic(light: 0xFFFFFF, dark: 0x242424)
+    /// Session chrome. Sessions are dark whatever the app's appearance: white on black.
+    /// Only the Paper theme puts them in light mode, where the same chrome is ink on white.
+    static let chrome = Color.dynamic(light: 0x111111, dark: 0xFFFFFF)
+    /// Small buttons on that chrome: a light wash, or plain white on paper.
+    static let chromeFill = Color.dynamic(light: 0xFFFFFF, dark: 0xFFFFFF, darkAlpha: 0.08)
+    static let chromeInverse = Color.dynamic(light: 0xFFFFFF, dark: 0x000000)
+    /// Behind chrome that floats over the Mac's picture. Paper needs it nearly solid.
+    static func chromeGround(_ opacity: Double) -> Color {
+        .dynamic(light: 0xFFFFFF, dark: 0x000000, lightAlpha: max(opacity, 0.94), darkAlpha: opacity)
+    }
     // One 4-pt grid for every Control screen; nothing below picks its own number.
     /// Related things: a label and its card, sibling cards, a dot and its text.
     static let gap: CGFloat = 8
@@ -66,7 +76,7 @@ enum ControlExperiments {
 }
 
 enum ControlAppearance: String, CaseIterable, Identifiable {
-    case system, light, dark
+    case system, light, dark, paper
     static let storageKey = "control.appearance"
     var id: String { rawValue }
     var title: LocalizedStringKey {
@@ -74,12 +84,13 @@ enum ControlAppearance: String, CaseIterable, Identifiable {
         case .system: "Automatic"
         case .light: "Light"
         case .dark: "Dark"
+        case .paper: "Paper"
         }
     }
     var colorScheme: ColorScheme? {
         switch self {
         case .system: nil
-        case .light: .light
+        case .light, .paper: .light
         case .dark: .dark
         }
     }
@@ -147,6 +158,13 @@ struct ControlMono: View {
 /// Ambient canvas behind clear glass: two colorless light blooms that drift slowly and a faint grid.
 /// Proportions scale to the container so 320 pt Slide Over, phones, and 13" iPads all look balanced.
 struct ControlBackground: View {
+    @Environment(\.isPaper) private var isPaper
+    var body: some View {
+        if isPaper { ControlPaper() } else { ControlBloomBackground() }
+    }
+}
+
+private struct ControlBloomBackground: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drift = false
@@ -239,21 +257,32 @@ enum ControlGlassEmphasis {
 /// cleanly without bleeding through docked CTAs.
 struct ControlEdgeFade: View {
     let edge: VerticalEdge
+    @Environment(\.isPaper) private var isPaper
 
     var body: some View {
-        VStack(spacing: 0) {
+        if isPaper {
+            // The squares run on under the docked controls.
+            ControlPaper().padding(edge == .bottom ? .top : .bottom, -24).mask { fade }
+        } else {
+            fade
+        }
+    }
+
+    private var fade: some View {
+        let canvas = ControlDesign.canvas
+        return VStack(spacing: 0) {
             if edge == .bottom {
                 LinearGradient(
-                    colors: [ControlDesign.canvas.opacity(0), ControlDesign.canvas],
+                    colors: [canvas.opacity(0), canvas],
                     startPoint: .top,
                     endPoint: .bottom
                 )
                 .frame(height: 24)
-                ControlDesign.canvas
+                canvas
             } else {
-                ControlDesign.canvas
+                canvas
                 LinearGradient(
-                    colors: [ControlDesign.canvas, ControlDesign.canvas.opacity(0)],
+                    colors: [canvas, canvas.opacity(0)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -268,6 +297,25 @@ struct ControlEdgeFade: View {
 }
 
 private struct ControlGlass: ViewModifier {
+    var radius: CGFloat
+    var interactive: Bool
+    var emphasis: ControlGlassEmphasis
+    @Environment(\.isPaper) private var isPaper
+
+    func body(content: Content) -> some View {
+        if isPaper {
+            // Paper has no glass: a white shape with a black outline.
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content
+                .background { shape.fill(.white.opacity(emphasis == .surface ? 0.72 : 1)) }
+                .overlay { shape.strokeBorder(ControlPaper.ink, lineWidth: 1).allowsHitTesting(false) }
+        } else {
+            content.modifier(ControlLiquidGlass(radius: radius, interactive: interactive, emphasis: emphasis))
+        }
+    }
+}
+
+private struct ControlLiquidGlass: ViewModifier {
     var radius: CGFloat
     var interactive: Bool
     var emphasis: ControlGlassEmphasis
@@ -365,6 +413,7 @@ struct ControlPrimaryButton: View {
     var isDisabled = false
     var fillsWidth = false
     let action: () -> Void
+    @Environment(\.isPaper) private var isPaper
 
     var body: some View {
         // ponytail: a plain capsule; .borderedProminent + .large draws a giant pill on iOS 26.
@@ -383,7 +432,7 @@ struct ControlPrimaryButton: View {
                     Capsule().strokeBorder(ControlDesign.line, lineWidth: 0.8)
                 }
             }
-            .shadow(color: ControlDesign.primary.opacity(isDisabled ? 0 : 0.35), radius: 10, y: 5)
+            .shadow(color: ControlDesign.primary.opacity(isDisabled || isPaper ? 0 : 0.35), radius: 10, y: 5)
             .contentShape(Capsule())
         }
         .buttonStyle(ControlPressStyle())
@@ -399,6 +448,7 @@ struct ControlCapsule: View {
     var symbol: String?
     var style: Style = .glass
     var height: CGFloat = ControlDesign.smallButtonHeight
+    @Environment(\.isPaper) private var isPaper
     var body: some View {
         HStack(spacing: 5) {
             Text(title)
@@ -413,7 +463,7 @@ struct ControlCapsule: View {
         .background {
             if style == .end {
                 Capsule().fill(ControlDesign.endFill)
-                    .overlay { Capsule().strokeBorder(ControlDesign.primary.opacity(0.45), lineWidth: 0.6) }
+                    .overlay { Capsule().strokeBorder(ControlDesign.primary.opacity(isPaper ? 1 : 0.45), lineWidth: isPaper ? 1 : 0.6) }
             }
         }
         .modifier(GlassIfNeeded(isGlass: style == .glass, height: height))
@@ -464,6 +514,7 @@ struct ControlPromoCard: View {
     @AppStorage("control.promo.syncInstalled") private var syncInstalled = false
     @State private var confirming = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.isPaper) private var isPaper
 
     var body: some View {
         if !syncInstalled {
@@ -471,7 +522,7 @@ struct ControlPromoCard: View {
                 .padding(ControlDesign.inset)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
-                    RadialGradient(colors: [ControlDesign.primary.opacity(scheme == .dark ? 0.32 : 0.16), .clear],
+                    RadialGradient(colors: [ControlDesign.primary.opacity(isPaper ? 0 : scheme == .dark ? 0.32 : 0.16), .clear],
                                    center: .topLeading, startRadius: 0, endRadius: 300)
                         .clipShape(RoundedRectangle(cornerRadius: ControlDesign.radius + 4, style: .continuous))
                 }
@@ -573,7 +624,7 @@ struct ControlPromoCard: View {
         .padding(.horizontal, ControlDesign.stack + 2)
         .frame(minHeight: ControlDesign.smallButtonHeight)
         .background(Color(white: scheme == .dark ? 0.95 : 1), in: Capsule())
-        .overlay { Capsule().strokeBorder(ControlDesign.line, lineWidth: scheme == .dark ? 0 : 0.6) }
+        .overlay { Capsule().strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.line, lineWidth: isPaper ? 1 : scheme == .dark ? 0 : 0.6) }
     }
 }
 

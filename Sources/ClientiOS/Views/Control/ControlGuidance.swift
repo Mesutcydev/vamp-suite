@@ -828,6 +828,7 @@ private struct ControlGuideArticleCard: View {
 
 /// Fast, dark-glass gesture and toolbar cheat sheet presented inside a live desktop session.
 struct ControlSessionControlsSheet: View {
+    @Environment(\.isPaper) private var isPaper
     let isViewOnly: Bool
     var isDeckMode: Bool = false
     var onOpenFullGuide: (() -> Void)?
@@ -938,7 +939,7 @@ struct ControlSessionControlsSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(isPaper ? .light : .dark)
         .tint(ControlDesign.accent)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -955,31 +956,31 @@ struct ControlSessionQuickTipBanner: View {
         HStack(spacing: ControlDesign.stack) {
             Image(systemName: isViewOnly ? "eye" : "hand.tap")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.9))
                 .accessibilityHidden(true)
 
             Text(isViewOnly
                  ? "Pinch to zoom · Two-finger drag to pan"
                  : "Tap click · 2-finger right-click/scroll · Pinch zoom")
                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.92))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("Controls", action: onOpenControls)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.black)
+                .foregroundStyle(ControlDesign.chromeInverse)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 32)
-                .background(Color.white, in: Capsule())
+                .background(ControlDesign.chrome, in: Capsule())
                 .contentShape(Rectangle().inset(by: -6))
                 .buttonStyle(.plain)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.72))
                     .frame(width: 32, height: 32)
                     .contentShape(Rectangle().inset(by: -6))
             }
@@ -990,10 +991,10 @@ struct ControlSessionQuickTipBanner: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .frame(maxWidth: 420)
-        .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(ControlDesign.chromeGround(0.76), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                .strokeBorder(ControlDesign.chrome.opacity(0.16), lineWidth: 0.8)
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
@@ -1127,29 +1128,29 @@ struct ScreenSharingQuickTipBanner: View {
         HStack(spacing: ControlDesign.stack) {
             Image(systemName: tipSymbol)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.92))
                 .accessibilityHidden(true)
 
             Text(tipText)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.white.opacity(0.94))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.94))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("Controls", action: onOpenControls)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.black)
+                .foregroundStyle(ControlDesign.chromeInverse)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 34)
-                .background(Color.white, in: Capsule())
+                .background(ControlDesign.chrome, in: Capsule())
                 .contentShape(Rectangle().inset(by: -5))
                 .buttonStyle(.plain)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.8))
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle().inset(by: -5))
             }
@@ -1160,10 +1161,10 @@ struct ScreenSharingQuickTipBanner: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .frame(maxWidth: 440)
-        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(ControlDesign.chromeGround(0.82), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+                .strokeBorder(ControlDesign.chrome.opacity(0.18), lineWidth: 0.8)
         }
         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
     }
@@ -1171,6 +1172,7 @@ struct ScreenSharingQuickTipBanner: View {
 
 /// Fast dark-glass dock & gesture cheat sheet for built-in macOS Screen Sharing sessions.
 struct ScreenSharingControlsSheet: View {
+    @Environment(\.isPaper) private var isPaper
     let isTrackpadMode: Bool
     let isViewOnly: Bool
     var onOpenFullGuide: (() -> Void)?
@@ -1287,7 +1289,7 @@ struct ScreenSharingControlsSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(isPaper ? .light : .dark)
         .tint(ControlDesign.accent)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)

@@ -10,9 +10,9 @@ struct ControlSessionLabel: View {
             Image(systemName: symbol).font(.body.weight(.medium)).frame(height: 22)
             Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
         }
-        .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.72))
+        .foregroundStyle(isActive ? ControlDesign.chrome : ControlDesign.chrome.opacity(0.72))
         .frame(maxWidth: .infinity, minHeight: 48)
-        .background(isActive ? Color.white.opacity(0.16) : Color.clear, in: .rect(cornerRadius: 12))
+        .background(isActive ? ControlDesign.chrome.opacity(0.16) : Color.clear, in: .rect(cornerRadius: 12))
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)

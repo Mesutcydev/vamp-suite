@@ -12,6 +12,11 @@ enum ControlKeyboardTheme: String, CaseIterable, Identifiable {
     case liquidGlass = "liquid-glass"
     /// Matte Space Black MacBook Pro chiclet keycaps with physical Caps LED & OLED Touch Bar.
     case spaceBlack = "space-black"
+    /// White keys with black outlines. Never picked by itself: it comes with the app's Paper theme.
+    case paper
+
+    /// The themes offered in the gear menu.
+    static let choices: [Self] = [.vampStudio, .liquidGlass, .spaceBlack]
 
     static let storageKey = "control.keyboard.theme"
 
@@ -22,6 +27,7 @@ enum ControlKeyboardTheme: String, CaseIterable, Identifiable {
         case .vampStudio: "Vamp Studio"
         case .liquidGlass: "Liquid Glass"
         case .spaceBlack: "Space Black"
+        case .paper: "Paper"
         }
     }
 
@@ -30,6 +36,7 @@ enum ControlKeyboardTheme: String, CaseIterable, Identifiable {
         case .vampStudio: "keyboard"
         case .liquidGlass: "sparkles.rectangle.stack"
         case .spaceBlack: "laptopcomputer"
+        case .paper: "squareshape.split.3x3"
         }
     }
 }
@@ -622,7 +629,9 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
 
-    @AppStorage(ControlKeyboardTheme.storageKey) private var keyboardTheme = ControlKeyboardTheme.vampStudio
+    @AppStorage(ControlKeyboardTheme.storageKey) private var pickedTheme = ControlKeyboardTheme.vampStudio
+    @Environment(\.isPaper) private var isPaper
+    private var keyboardTheme: ControlKeyboardTheme { isPaper ? .paper : pickedTheme }
     @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
     @State private var layer: ControlMacKeyboardLayer = .abc
     @State private var modifierState: ControlModifierLatchState
@@ -734,7 +743,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     private var outerCornerRadius: CGFloat {
         if style == .duoPane { return 22 }
         switch keyboardTheme {
-        case .vampStudio: return 26
+        case .vampStudio, .paper: return 26
         case .liquidGlass: return 28
         case .spaceBlack: return 24
         }
@@ -777,7 +786,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
             if !enabled { modifierState.clearAll() }
         }
         .fontDesign(.default)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, isPaper ? .light : .dark)
     }
 
     private var card: some View {
@@ -884,7 +893,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         ControlDeckUtilityBar(
             mode: $mode,
             layer: $layer,
-            theme: $keyboardTheme,
+            theme: isPaper ? .constant(.paper) : $pickedTheme,
             trackpadSpeed: $trackpadSpeed,
             showsMacKeys: $showsMacKeys,
             style: style,
@@ -1048,7 +1057,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
 
     private var keyboardGridPadding: EdgeInsets {
         switch keyboardTheme {
-        case .vampStudio:
+        case .vampStudio, .paper:
             return EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
         case .liquidGlass:
             return EdgeInsets(top: 2, leading: 1, bottom: 2, trailing: 1)
@@ -1059,7 +1068,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
 
     private var trackpadCornerRadius: CGFloat {
         switch keyboardTheme {
-        case .vampStudio, .liquidGlass: 18
+        case .vampStudio, .liquidGlass, .paper: 18
         case .spaceBlack: 11
         }
     }
@@ -1067,15 +1076,19 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     @ViewBuilder
     private var innerWellBackdrop: some View {
         switch keyboardTheme {
+        case .paper:
+            // The trackpad draws its own outline.
+            EmptyView()
+
         case .vampStudio:
             // Sculpted Vamp Studio keycaps sit cleanly on the matte deck with NO wireframe box.
             // The trackpad gets a subtle architectural recessed well.
             if mode != .keyboard && mode != .keyboardAndTrackpad {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.white.opacity(reduceTransparency ? 0.06 : 0.038))
+                    .fill(ControlDesign.chrome.opacity(reduceTransparency ? 0.06 : 0.038))
                     .overlay {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7)
+                            .strokeBorder(ControlDesign.chrome.opacity(0.10), lineWidth: 0.7)
                     }
             }
 
@@ -1086,7 +1099,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.065), Color.white.opacity(0.025)],
+                            colors: [ControlDesign.chrome.opacity(0.065), ControlDesign.chrome.opacity(0.025)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -1103,7 +1116,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                 .fill(Color(red: 0.025, green: 0.027, blue: 0.032))
                 .overlay {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
+                        .strokeBorder(ControlDesign.chrome.opacity(0.07), lineWidth: 0.6)
                 }
         }
     }
@@ -1347,12 +1360,12 @@ private struct ControlDeckTypingEcho: View {
             Text("TYPING")
                 .font(.system(size: 9, weight: .bold, design: .monospaced))
                 .tracking(1.2)
-                .foregroundStyle(.white.opacity(0.42))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.42))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
                     Text(text.isEmpty ? " " : text)
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(ControlDesign.chrome.opacity(0.92))
                     TimelineView(.periodic(from: .now, by: 0.55)) { context in
                         Text("▌")
                             .font(.system(size: 13, weight: .regular, design: .monospaced))
@@ -1370,10 +1383,10 @@ private struct ControlDeckTypingEcho: View {
         .padding(.horizontal, 12)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.055))
+                .fill(ControlDesign.chrome.opacity(0.055))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                        .strokeBorder(ControlDesign.chrome.opacity(0.10), lineWidth: 0.6)
                 }
         }
         .accessibilityElement(children: .combine)
@@ -1397,7 +1410,7 @@ private struct ControlDeckSurfaceBackground: View {
                 shape.fill(Color(red: 0.075, green: 0.078, blue: 0.090))
                 shape.strokeBorder(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.18), Color.white.opacity(0.05)],
+                        colors: [ControlDesign.chrome.opacity(0.18), ControlDesign.chrome.opacity(0.05)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
@@ -1435,7 +1448,7 @@ private struct ControlDeckSurfaceBackground: View {
                             endRadius: 240
                         )
                         RadialGradient(
-                            colors: [Color.white.opacity(0.08), .clear],
+                            colors: [ControlDesign.chrome.opacity(0.08), .clear],
                             center: .topTrailing,
                             startRadius: 5,
                             endRadius: 200
@@ -1461,9 +1474,12 @@ private struct ControlDeckSurfaceBackground: View {
                         endPoint: .bottom
                     )
                 )
-                shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+                shape.strokeBorder(ControlDesign.chrome.opacity(0.12), lineWidth: 0.8)
             }
             .shadow(color: .black.opacity(0.55), radius: 22, y: -4)
+
+        case .paper:
+            shape.fill(ControlPaper.sheet).overlay { shape.strokeBorder(ControlPaper.ink, lineWidth: 1) }
         }
     }
 }
@@ -1478,7 +1494,7 @@ private struct ControlDeckGrabber: View {
             onTapCollapse?()
         } label: {
             Capsule()
-                .fill(Color.white.opacity(theme == .liquidGlass ? 0.34 : 0.26))
+                .fill(ControlDesign.chrome.opacity(theme == .liquidGlass ? 0.34 : 0.26))
                 .frame(width: 36, height: 3.5)
                 .frame(maxWidth: .infinity)
                 .frame(height: 20)
@@ -1534,7 +1550,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                         .fill(Color.black)
                         .overlay {
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
+                                .strokeBorder(ControlDesign.chrome.opacity(0.08), lineWidth: 0.6)
                         }
                 }
             }
@@ -1607,7 +1623,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         } label: {
             Group {
                 switch theme {
-                case .vampStudio:
+                case .vampStudio, .paper:
                     HStack(spacing: 3) {
                         Text(layer.rawValue)
                             .font(.system(size: 11.5, weight: .bold, design: .monospaced))
@@ -1615,11 +1631,11 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                             .font(.system(size: 8, weight: .bold))
                             .opacity(0.58)
                     }
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.92))
                     .padding(.horizontal, 9)
                     .frame(height: 30)
-                    .background(Color.white.opacity(0.08), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                    .background(ControlDesign.chromeFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(theme == .paper ? ControlPaper.ink : ControlDesign.chrome.opacity(0.08), lineWidth: theme == .paper ? 1 : 0.6))
                     .contentShape(Capsule())
 
                 case .liquidGlass:
@@ -1630,10 +1646,10 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                             .font(.system(size: 8.5, weight: .bold))
                             .opacity(0.65)
                     }
-                    .foregroundStyle(.white.opacity(0.95))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.95))
                     .padding(.horizontal, 10)
                     .frame(height: 30)
-                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .background(ControlDesign.chromeFill, in: Capsule())
                     .overlay(Capsule().strokeBorder(controlLiquidGlassRim(alpha: 0.34), lineWidth: 0.7))
                     .contentShape(Capsule())
 
@@ -1645,7 +1661,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                             .font(.system(size: 7.5, weight: .bold))
                             .opacity(0.58)
                     }
-                    .foregroundStyle(.white.opacity(0.88))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.88))
                     .padding(.horizontal, 8)
                     .frame(height: 28)
                     .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -1664,7 +1680,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
             let isActive = (mode == .systemKeyboard)
             Image(systemName: "globe")
                 .font(.system(size: theme == .spaceBlack ? 14 : 15, weight: .medium))
-                .foregroundStyle(isActive ? .white : .white.opacity(theme == .liquidGlass ? 0.88 : 0.78))
+                .foregroundStyle(isActive ? .white : ControlDesign.chrome.opacity(theme == .liquidGlass ? 0.88 : 0.78))
                 .frame(width: theme == .spaceBlack ? 28 : 30, height: theme == .spaceBlack ? 28 : 32)
                 .background {
                     if isActive {
@@ -1709,8 +1725,8 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 }
             }
 
-            Section("Keyboard Theme") {
-                ForEach(ControlKeyboardTheme.allCases) { candidate in
+            if theme != .paper { Section("Keyboard Theme") {
+                ForEach(ControlKeyboardTheme.choices) { candidate in
                     Button {
                         AppHaptics.selection()
                         theme = candidate
@@ -1721,7 +1737,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                         )
                     }
                 }
-            }
+            } }
 
             Section("Trackpad Speed") {
                 ForEach(ControlTrackpadSpeed.allCases) { speed in
@@ -1802,7 +1818,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: theme == .spaceBlack ? 13.5 : 14.5, weight: .medium))
-                .foregroundStyle(.white.opacity(theme == .liquidGlass ? 0.84 : 0.72))
+                .foregroundStyle(ControlDesign.chrome.opacity(theme == .liquidGlass ? 0.84 : 0.72))
                 .frame(width: theme == .spaceBlack ? 26 : 28, height: theme == .spaceBlack ? 28 : 32)
                 .contentShape(Rectangle())
         }
@@ -1838,10 +1854,10 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     @ViewBuilder
     private func shortcutLabel(_ shortcut: ControlDeckShortcut) -> some View {
         switch theme {
-        case .vampStudio:
+        case .vampStudio, .paper:
             Text(shortcut.label)
                 .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.86))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.86))
                 .padding(.horizontal, 6.5)
                 .frame(height: 32)
                 .contentShape(Rectangle())
@@ -1849,7 +1865,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         case .liquidGlass:
             Text(shortcut.label)
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.92))
                 .padding(.horizontal, 6.5)
                 .frame(height: 32)
                 .contentShape(Rectangle())
@@ -1857,7 +1873,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         case .spaceBlack:
             Text(shortcut.label)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.92))
                 .padding(.horizontal, 8.5)
                 .frame(height: 28)
                 .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -1872,7 +1888,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         } label: {
             Image(systemName: isDictating ? "mic.fill" : "mic")
                 .font(.system(size: theme == .spaceBlack ? 13.5 : 14.5, weight: isDictating ? .semibold : .medium))
-                .foregroundStyle(isDictating ? .white : .white.opacity(theme == .liquidGlass ? 0.88 : 0.80))
+                .foregroundStyle(isDictating ? .white : ControlDesign.chrome.opacity(theme == .liquidGlass ? 0.88 : 0.80))
                 .frame(width: theme == .spaceBlack ? 28 : 30, height: theme == .spaceBlack ? 28 : 32)
                 .background {
                     if isDictating {
@@ -1894,7 +1910,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     @ViewBuilder
     private var modeSwitcher: some View {
         switch theme {
-        case .vampStudio:
+        case .vampStudio, .paper:
             Button {
                 AppHaptics.selection()
                 switch mode {
@@ -1910,12 +1926,12 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     Text(mode == .trackpad ? "KEYS" : (mode == .keyboardAndTrackpad ? "PAD" : "BOTH"))
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .tracking(0.8)
-                        .foregroundStyle(.white.opacity(0.94))
+                        .foregroundStyle(ControlDesign.chrome.opacity(0.94))
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                .background(Color.white.opacity(0.08), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6))
+                .background(ControlDesign.chromeFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(theme == .paper ? ControlPaper.ink : ControlDesign.chrome.opacity(0.13), lineWidth: theme == .paper ? 1 : 0.6))
                 .contentShape(Capsule())
             }
             .buttonStyle(ControlPressStyle())
@@ -1931,13 +1947,13 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     let isKeyboard = mode == .keyboard || mode == .systemKeyboard
                     Image(systemName: "keyboard")
                         .font(.system(size: 11.5, weight: isKeyboard ? .semibold : .medium))
-                        .foregroundStyle(isKeyboard ? .white : .white.opacity(0.62))
+                        .foregroundStyle(isKeyboard ? ControlDesign.chrome : ControlDesign.chrome.opacity(0.62))
                         .frame(width: 28, height: 26)
                         .background {
                             if isKeyboard {
                                 Capsule()
-                                    .fill(Color.white.opacity(0.20))
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.30), lineWidth: 0.5))
+                                    .fill(ControlDesign.chrome.opacity(0.20))
+                                    .overlay(Capsule().strokeBorder(ControlDesign.chrome.opacity(0.30), lineWidth: 0.5))
                             }
                         }
                         .contentShape(Capsule())
@@ -1953,13 +1969,13 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     let isBoth = mode == .keyboardAndTrackpad
                     Image(systemName: "rectangle.split.1x2")
                         .font(.system(size: 11.0, weight: isBoth ? .semibold : .medium))
-                        .foregroundStyle(isBoth ? .white : .white.opacity(0.62))
+                        .foregroundStyle(isBoth ? ControlDesign.chrome : ControlDesign.chrome.opacity(0.62))
                         .frame(width: 28, height: 26)
                         .background {
                             if isBoth {
                                 Capsule()
-                                    .fill(Color.white.opacity(0.20))
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.30), lineWidth: 0.5))
+                                    .fill(ControlDesign.chrome.opacity(0.20))
+                                    .overlay(Capsule().strokeBorder(ControlDesign.chrome.opacity(0.30), lineWidth: 0.5))
                             }
                         }
                         .contentShape(Capsule())
@@ -1975,13 +1991,13 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                     let isTrackpad = mode == .trackpad
                     Image(systemName: "hand.point.up.left")
                         .font(.system(size: 11.5, weight: isTrackpad ? .semibold : .medium))
-                        .foregroundStyle(isTrackpad ? .white : .white.opacity(0.62))
+                        .foregroundStyle(isTrackpad ? ControlDesign.chrome : ControlDesign.chrome.opacity(0.62))
                         .frame(width: 28, height: 26)
                         .background {
                             if isTrackpad {
                                 Capsule()
-                                    .fill(Color.white.opacity(0.20))
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.30), lineWidth: 0.5))
+                                    .fill(ControlDesign.chrome.opacity(0.20))
+                                    .overlay(Capsule().strokeBorder(ControlDesign.chrome.opacity(0.30), lineWidth: 0.5))
                             }
                         }
                         .contentShape(Capsule())
@@ -1991,7 +2007,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 .accessibilityAddTraits(mode == .trackpad ? [.isButton, .isSelected] : .isButton)
             }
             .padding(2)
-            .background(Color.white.opacity(0.05), in: Capsule())
+            .background(ControlDesign.chrome.opacity(0.05), in: Capsule())
             .overlay(Capsule().strokeBorder(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65))
 
         case .spaceBlack:
@@ -2010,7 +2026,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                 }
                 Image(systemName: symbol)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ControlDesign.chrome)
                     .frame(width: 34, height: 28)
                     .background(Color(white: 0.19), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -2033,28 +2049,28 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
         } label: {
             Group {
                 switch theme {
-                case .vampStudio:
+                case .vampStudio, .paper:
                     Image(systemName: iconName)
                         .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(isOn ? .black : .white.opacity(0.86))
+                        .foregroundStyle(isOn ? ControlDesign.chromeInverse : ControlDesign.chrome.opacity(0.86))
                         .frame(width: 30, height: 30)
-                        .background(Color.white.opacity(isOn ? 1 : 0.08), in: Circle())
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6))
+                        .background(isOn ? ControlDesign.chrome : ControlDesign.chromeFill, in: Circle())
+                        .overlay(Circle().strokeBorder(theme == .paper ? ControlPaper.ink : ControlDesign.chrome.opacity(0.13), lineWidth: theme == .paper ? 1 : 0.6))
                         .contentShape(Circle())
 
                 case .liquidGlass:
                     Image(systemName: iconName)
                         .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(isOn ? .black : .white.opacity(0.92))
+                        .foregroundStyle(isOn ? ControlDesign.chromeInverse : ControlDesign.chrome.opacity(0.92))
                         .frame(width: 30, height: 30)
-                        .background(Color.white.opacity(isOn ? 1 : 0.08), in: Circle())
+                        .background(isOn ? ControlDesign.chrome : ControlDesign.chromeFill, in: Circle())
                         .overlay(Circle().strokeBorder(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65))
                         .contentShape(Circle())
 
                 case .spaceBlack:
                     Image(systemName: iconName)
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(isOn ? .black : .white.opacity(0.88))
+                        .foregroundStyle(isOn ? ControlDesign.chromeInverse : ControlDesign.chrome.opacity(0.88))
                         .frame(width: 30, height: 28)
                         .background(Color(white: isOn ? 1 : 0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -2077,7 +2093,7 @@ private struct ControlMacKeyboardGrid: View {
 
     private var rowSpacing: CGFloat {
         switch theme {
-        case .vampStudio, .liquidGlass: 5.5
+        case .vampStudio, .liquidGlass, .paper: 5.5
         case .spaceBlack: 4.5
         }
     }
@@ -2208,7 +2224,7 @@ private struct ControlMacKeycapView: View {
 
     private var keyCornerRadius: CGFloat {
         switch theme {
-        case .vampStudio:
+        case .vampStudio, .paper:
             return 7.5
         case .liquidGlass:
             return isBottomOuterCorner ? 13 : 9
@@ -2238,7 +2254,7 @@ private struct ControlMacKeycapView: View {
                     VStack {
                         HStack {
                             Circle()
-                                .fill(isLatched ? Color(red: 0.24, green: 0.90, blue: 0.44) : Color.white.opacity(0.24))
+                                .fill(isLatched ? Color(red: 0.24, green: 0.90, blue: 0.44) : ControlDesign.chrome.opacity(0.24))
                                 .frame(width: 3.5, height: 3.5)
                                 .shadow(
                                     color: isLatched ? Color(red: 0.24, green: 0.90, blue: 0.44).opacity(0.75) : .clear,
@@ -2254,13 +2270,15 @@ private struct ControlMacKeycapView: View {
                 }
 
                 keyLabel(size: size)
+                    // White on a crimson key, ink on a paper one.
+                    .environment(\.colorScheme, theme == .paper && !isCrimsonActive ? .light : .dark)
 
                 if isLocked && !(theme == .spaceBlack && spec.isCapsLockKey) {
                     VStack {
                         HStack {
                             Spacer(minLength: 0)
                             Circle()
-                                .fill(Color.white)
+                                .fill(ControlDesign.chrome)
                                 .frame(width: 4.5, height: 4.5)
                                 .padding(.top, 4)
                                 .padding(.trailing, 4)
@@ -2327,6 +2345,11 @@ private struct ControlMacKeycapView: View {
     @ViewBuilder
     private func keycapBackground(shape: RoundedRectangle) -> some View {
         switch theme {
+        case .paper:
+            shape
+                .fill(isCrimsonActive ? ControlDesign.primary : spec.isControlTone ? Color(hex: 0xEFEFEC) : .white)
+                .overlay { shape.strokeBorder(isCrimsonActive ? ControlDesign.primary : ControlPaper.ink, lineWidth: 1) }
+
         case .vampStudio:
             shape
                 .fill(studioFill)
@@ -2348,8 +2371,8 @@ private struct ControlMacKeycapView: View {
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(spec.isControlTone ? 0.065 : 0.125),
-                                Color.white.opacity(spec.isControlTone ? 0.030 : 0.065)
+                                ControlDesign.chrome.opacity(spec.isControlTone ? 0.065 : 0.125),
+                                ControlDesign.chrome.opacity(spec.isControlTone ? 0.030 : 0.065)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -2370,8 +2393,8 @@ private struct ControlMacKeycapView: View {
                     shape.strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(isCrimsonActive ? 0.35 : 0.11),
-                                Color.white.opacity(0.02)
+                                ControlDesign.chrome.opacity(isCrimsonActive ? 0.35 : 0.11),
+                                ControlDesign.chrome.opacity(0.02)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -2419,10 +2442,10 @@ private struct ControlMacKeycapView: View {
     }
 
     private var studioRim: Color {
-        if isCrimsonActive { return Color.white.opacity(0.30) }
+        if isCrimsonActive { return ControlDesign.chrome.opacity(0.30) }
         if spec.isEscKey { return ControlDesign.primary.opacity(0.42) }
-        if spec.isReturnKey { return Color.white.opacity(0.50) }
-        return Color.white.opacity(0.08)
+        if spec.isReturnKey { return ControlDesign.chrome.opacity(0.50) }
+        return ControlDesign.chrome.opacity(0.08)
     }
 
     private var spaceBlackFill: Color {
@@ -2435,7 +2458,7 @@ private struct ControlMacKeycapView: View {
     private func keyLabel(size: CGSize) -> some View {
         let compact = size.height < 38
         switch theme {
-        case .vampStudio:
+        case .vampStudio, .paper:
             studioKeyLabel(compact: compact)
         case .liquidGlass:
             liquidGlassKeyLabel(compact: compact)
@@ -2452,49 +2475,49 @@ private struct ControlMacKeycapView: View {
                 VStack(spacing: compact ? 0 : 0.5) {
                     Text(primary)
                         .font(.system(size: compact ? 12 : 13.5, weight: isShifted ? .medium : .semibold, design: .monospaced))
-                        .foregroundStyle(isShifted ? Color.white.opacity(0.42) : Color.white.opacity(0.95))
+                        .foregroundStyle(isShifted ? ControlDesign.chrome.opacity(theme == .paper ? 0.62 : 0.42) : ControlDesign.chrome.opacity(0.95))
                     Text(secondary)
                         .font(.system(size: compact ? 8.5 : 9.5, weight: isShifted ? .bold : .medium, design: .monospaced))
-                        .foregroundStyle(isShifted ? Color.white : Color.white.opacity(0.42))
+                        .foregroundStyle(isShifted ? ControlDesign.chrome : ControlDesign.chrome.opacity(theme == .paper ? 0.62 : 0.42))
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             } else {
                 Text(isLetter && isUpperLetters ? primary.uppercased() : primary)
                     .font(.system(size: compact ? 14.5 : 16.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.96))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.96))
                     .lineLimit(1)
             }
 
         case .directSymbol(_, let label, _):
             Text(label)
                 .font(.system(size: compact ? 14 : 15.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.95))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.95))
                 .lineLimit(1)
 
         case .special(_, let label, let symbol, _, _):
             if spec.isSpaceKey {
                 RoundedRectangle(cornerRadius: 1.5)
-                    .fill(isPressed ? Color.white.opacity(0.92) : Color.white.opacity(0.24))
+                    .fill(isPressed ? ControlDesign.chrome.opacity(0.92) : ControlDesign.chrome.opacity(0.24))
                     .frame(width: 34, height: 2.5)
             } else if spec.isEscKey {
                 Text("esc")
                     .font(.system(size: compact ? 10.5 : 11.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(isPressed ? .white : ControlDesign.endInk)
+                    .foregroundStyle(isPressed ? ControlDesign.chrome : ControlDesign.endInk)
             } else if spec.isReturnKey {
                 Text("return")
                     .font(.system(size: compact ? 11 : 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(isPressed ? .white : Color(white: 0.08))
+                    .foregroundStyle(isPressed ? ControlDesign.chrome : Color(white: 0.08))
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
             } else if let symbol {
                 Image(systemName: symbol)
                     .font(.system(size: compact ? 12.5 : 14, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.88))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.88))
             } else if let label {
                 Text(label)
                     .font(.system(size: compact ? 10.5 : 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.88))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.88))
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
             }
@@ -2503,17 +2526,17 @@ private struct ControlMacKeycapView: View {
             if let symbol {
                 Image(systemName: (isLatched || isPressed) ? (activeSymbol ?? symbol) : symbol)
                     .font(.system(size: compact ? 12.5 : 14, weight: .medium))
-                    .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.86))
+                    .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.86))
             } else if let label {
                 Text(label)
                     .font(.system(size: compact ? 13.5 : 15, weight: .semibold))
-                    .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.86))
+                    .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.86))
             }
 
         case .capsLock:
             Image(systemName: isLatched ? "capslock.fill" : "capslock")
                 .font(.system(size: compact ? 12.5 : 14, weight: .medium))
-                .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.86))
+                .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.86))
         }
     }
 
@@ -2525,35 +2548,35 @@ private struct ControlMacKeycapView: View {
                 VStack(spacing: 0) {
                     Text(primary)
                         .font(.system(size: compact ? 13 : 14.5, weight: isShifted ? .regular : .medium))
-                        .foregroundStyle(isShifted ? Color.white.opacity(0.45) : Color.white.opacity(0.96))
+                        .foregroundStyle(isShifted ? ControlDesign.chrome.opacity(0.45) : ControlDesign.chrome.opacity(0.96))
                     Text(secondary)
                         .font(.system(size: compact ? 8.5 : 9.5, weight: isShifted ? .semibold : .regular))
-                        .foregroundStyle(isShifted ? Color.white : Color.white.opacity(0.48))
+                        .foregroundStyle(isShifted ? ControlDesign.chrome : ControlDesign.chrome.opacity(0.48))
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             } else {
                 Text(isLetter && isUpperLetters ? primary.uppercased() : primary)
                     .font(.system(size: compact ? 15.5 : 17.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.96))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.96))
                     .lineLimit(1)
             }
 
         case .directSymbol(_, let label, _):
             Text(label)
                 .font(.system(size: compact ? 15 : 17, weight: .medium))
-                .foregroundStyle(.white.opacity(0.96))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.96))
                 .lineLimit(1)
 
         case .special(_, let label, let symbol, _, _):
             if let symbol {
                 Image(systemName: symbol)
                     .font(.system(size: compact ? 13 : 14.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.90))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.90))
             } else if let label {
                 Text(label)
                     .font(.system(size: compact ? 11.5 : (spec.isSpaceKey ? 13 : 12.5), weight: .regular))
-                    .foregroundStyle(.white.opacity(spec.isControlTone ? 0.88 : 0.94))
+                    .foregroundStyle(ControlDesign.chrome.opacity(spec.isControlTone ? 0.88 : 0.94))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
@@ -2562,17 +2585,17 @@ private struct ControlMacKeycapView: View {
             if let symbol {
                 Image(systemName: (isLatched || isPressed) ? (activeSymbol ?? symbol) : symbol)
                     .font(.system(size: compact ? 13 : 14.5, weight: .medium))
-                    .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.90))
+                    .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.90))
             } else if let label {
                 Text(label)
                     .font(.system(size: compact ? 14 : 16, weight: (isLatched || isPressed) ? .semibold : .regular))
-                    .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.90))
+                    .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.90))
             }
 
         case .capsLock:
             Image(systemName: isLatched ? "capslock.fill" : "capslock")
                 .font(.system(size: compact ? 13 : 14.5, weight: .medium))
-                .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.90))
+                .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.90))
         }
     }
 
@@ -2585,10 +2608,10 @@ private struct ControlMacKeycapView: View {
                 VStack(spacing: compact ? 0 : 1) {
                     Text(secondary)
                         .font(.system(size: compact ? 8.5 : 9.5, weight: isShifted ? .semibold : .regular))
-                        .foregroundStyle(isShifted ? Color.white : Color.white.opacity(0.50))
+                        .foregroundStyle(isShifted ? ControlDesign.chrome : ControlDesign.chrome.opacity(0.50))
                     Text(primary)
                         .font(.system(size: compact ? 12 : 13.5, weight: .regular))
-                        .foregroundStyle(isShifted ? Color.white.opacity(0.45) : Color.white.opacity(0.95))
+                        .foregroundStyle(isShifted ? ControlDesign.chrome.opacity(0.45) : ControlDesign.chrome.opacity(0.95))
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -2596,14 +2619,14 @@ private struct ControlMacKeycapView: View {
                 // Laser-etched uppercase MacBook hardware keycaps (brighter/crisper when Shift or Caps is active).
                 Text(isLetter ? primary.uppercased() : primary)
                     .font(.system(size: compact ? 13 : 14.5, weight: (isLetter && isUpperLetters) ? .medium : .regular))
-                    .foregroundStyle(.white.opacity((isLetter && isUpperLetters) ? 1.0 : 0.92))
+                    .foregroundStyle(ControlDesign.chrome.opacity((isLetter && isUpperLetters) ? 1.0 : 0.92))
                     .lineLimit(1)
             }
 
         case .directSymbol(_, let label, _):
             Text(label)
                 .font(.system(size: compact ? 13.5 : 15, weight: .regular))
-                .foregroundStyle(.white.opacity(0.94))
+                .foregroundStyle(ControlDesign.chrome.opacity(0.94))
                 .lineLimit(1)
 
         case .special(_, let label, let symbol, _, _):
@@ -2612,7 +2635,7 @@ private struct ControlMacKeycapView: View {
             } else if spec.isEscKey || spec.isReturnKey {
                 Text(label ?? "")
                     .font(.system(size: compact ? 10 : 11, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.86))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.86))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: spec.isEscKey ? .bottomLeading : .bottomTrailing)
@@ -2621,11 +2644,11 @@ private struct ControlMacKeycapView: View {
             } else if let symbol {
                 Image(systemName: symbol)
                     .font(.system(size: compact ? 12 : 13.5, weight: .light))
-                    .foregroundStyle(.white.opacity(0.86))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.86))
             } else if let label {
                 Text(label)
                     .font(.system(size: compact ? 10.5 : 11.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.88))
+                    .foregroundStyle(ControlDesign.chrome.opacity(0.88))
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
             }
@@ -2634,11 +2657,11 @@ private struct ControlMacKeycapView: View {
             if let symbol {
                 Image(systemName: (isLatched || isPressed) ? (activeSymbol ?? symbol) : symbol)
                     .font(.system(size: compact ? 12 : 13.5, weight: .light))
-                    .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.86))
+                    .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.86))
             } else if let label {
                 Text(label)
                     .font(.system(size: compact ? 13 : 14.5, weight: .regular))
-                    .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.86))
+                    .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.86))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: spec.isBottomRowModifierGlyph ? .topTrailing : .center)
                     .padding(.top, spec.isBottomRowModifierGlyph ? (compact ? 3.5 : 5) : 0)
                     .padding(.trailing, spec.isBottomRowModifierGlyph ? 5.5 : 0)
@@ -2647,7 +2670,7 @@ private struct ControlMacKeycapView: View {
         case .capsLock:
             Image(systemName: isLatched ? "capslock.fill" : "capslock")
                 .font(.system(size: compact ? 12 : 13.5, weight: .light))
-                .foregroundStyle(.white.opacity((isLatched || isPressed) ? 1.0 : 0.86))
+                .foregroundStyle(ControlDesign.chrome.opacity((isLatched || isPressed) ? 1.0 : 0.86))
         }
     }
 
@@ -2709,19 +2732,35 @@ private struct ControlDeckTrackpadWell: View {
                     .strokeBorder(
                         isDragging
                             ? ControlDesign.primary.opacity(0.80)
-                            : (theme == .spaceBlack ? Color.white.opacity(0.09) : Color.clear),
-                        lineWidth: isDragging ? 1.5 : 0.6
+                            : (theme == .paper ? ControlPaper.ink : theme == .spaceBlack ? ControlDesign.chrome.opacity(0.09) : Color.clear),
+                        lineWidth: isDragging ? 1.5 : (theme == .paper ? 1 : 0.6)
                     )
 
                 // Subtle tactile contact indicator under the user's thumb
-                if let activeTouch = demoTouch {
+                if let activeTouch = demoTouch, theme == .paper {
+                    // Paper marks the finger with crosshairs, like a point on a drawing.
+                    ZStack {
+                        Path { path in
+                            path.move(to: CGPoint(x: activeTouch.x, y: 0))
+                            path.addLine(to: CGPoint(x: activeTouch.x, y: geo.size.height))
+                            path.move(to: CGPoint(x: 0, y: activeTouch.y))
+                            path.addLine(to: CGPoint(x: geo.size.width, y: activeTouch.y))
+                        }
+                        .stroke(ControlDesign.primary, lineWidth: 1)
+                        Circle().fill(ControlDesign.primary.opacity(isDragging ? 0.24 : 0.1))
+                            .overlay { Circle().strokeBorder(ControlDesign.primary, lineWidth: 1.5) }
+                            .frame(width: 46, height: 46)
+                            .position(activeTouch)
+                    }
+                    .allowsHitTesting(false)
+                } else if let activeTouch = demoTouch {
                     ZStack {
                         Circle()
                             .fill(ControlDesign.primary.opacity(isDragging ? 0.34 : 0.24))
                             .frame(width: isDragging ? 58 : 50, height: isDragging ? 58 : 50)
                             .blur(radius: 6)
                         Circle()
-                            .strokeBorder(Color.white.opacity(isDragging ? 0.55 : 0.30), lineWidth: 1)
+                            .strokeBorder(ControlDesign.chrome.opacity(isDragging ? 0.55 : 0.30), lineWidth: 1)
                             .frame(width: isDragging ? 38 : 30, height: isDragging ? 38 : 30)
                     }
                     .position(activeTouch)
@@ -2746,7 +2785,7 @@ private struct ControlDeckTrackpadWell: View {
                                 weight: .medium,
                                 design: theme == .vampStudio ? .monospaced : .default
                             ))
-                            .foregroundStyle(.white.opacity(0.52))
+                            .foregroundStyle(ControlDesign.chrome.opacity(0.52))
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .padding(.horizontal, 12)
@@ -2803,6 +2842,8 @@ private struct ControlDeckTrackpadWell: View {
     @ViewBuilder
     private var trackpadSurfaceFill: some View {
         switch theme {
+        case .paper:
+            Color.white
         case .vampStudio:
             LinearGradient(
                 colors: [
@@ -2815,8 +2856,8 @@ private struct ControlDeckTrackpadWell: View {
         case .liquidGlass:
             LinearGradient(
                 colors: [
-                    Color.white.opacity(0.06),
-                    Color.white.opacity(0.02)
+                    ControlDesign.chrome.opacity(0.06),
+                    ControlDesign.chrome.opacity(0.02)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -3083,7 +3124,7 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
 
 private struct ControlComposerField: View {
     static let height: CGFloat = 38
-    private static let fill = Color(white: 0.17)
+    private var fill: Color { theme == .paper ? .white : Color(white: 0.17) }
 
     @Binding var draft: String
     let macName: String
@@ -3096,12 +3137,12 @@ private struct ControlComposerField: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
             HStack(alignment: .bottom, spacing: 0) {
-                ControlComposerTextView(text: $draft, maxLines: maxLines, onLatchedInput: onLatchedInput)
+                ControlComposerTextView(text: $draft, isPaper: theme == .paper, maxLines: maxLines, onLatchedInput: onLatchedInput)
                     .overlay(alignment: .topLeading) {
                         if draft.isEmpty {
                             Text(isModifierLatched ? "Now press a key" : "Write to \(macName)")
                                 .font(.body)
-                                .foregroundStyle(.white.opacity(0.5))
+                                .foregroundStyle(ControlDesign.chrome.opacity(0.5))
                                 .lineLimit(1)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
@@ -3113,8 +3154,14 @@ private struct ControlComposerField: View {
                     .frame(minHeight: Self.height)
                 if draft.isEmpty { pasteButton }
             }
-            .background(Self.fill, in: shape)
-            .overlay { shape.stroke(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65).allowsHitTesting(false) }
+            .background(fill, in: shape)
+            .overlay {
+                Group {
+                    if theme == .paper { shape.strokeBorder(ControlPaper.ink, lineWidth: 1) }
+                    else { shape.stroke(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65) }
+                }
+                .allowsHitTesting(false)
+            }
 
             sendButton
         }
@@ -3155,7 +3202,8 @@ private struct ControlComposerField: View {
         .labelStyle(.iconOnly)
         .buttonBorderShape(.capsule)
         .controlSize(.small)
-        .tint(Self.fill)
+        // The system draws its icon in white.
+        .tint(theme == .paper ? Color(hex: 0x5B5C60) : fill)
         .frame(width: 42, height: Self.height)
     }
 }
@@ -3176,6 +3224,7 @@ private extension UITextView {
 /// commands on the Mac) or hand a single key press to the Mac while a modifier is latched.
 private struct ControlComposerTextView: UIViewRepresentable {
     @Binding var text: String
+    let isPaper: Bool
     let maxLines: Int
     let onLatchedInput: (String) -> Bool
 
@@ -3187,12 +3236,12 @@ private struct ControlComposerTextView: UIViewRepresentable {
         view.text = text
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
-        view.textColor = .white
+        view.textColor = UIColor(isPaper ? ControlPaper.ink : .white)
         view.tintColor = UIColor(ControlDesign.primary)
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        view.keyboardAppearance = .dark
+        view.keyboardAppearance = isPaper ? .light : .dark
         view.smartQuotesType = .no
         view.smartDashesType = .no
         view.accessibilityLabel = String(localized: "Text to send")
@@ -3265,7 +3314,9 @@ struct ControlFullScreenTrackpadOverlay: View {
     let onThreeFingerSwipe: (UISwipeGestureRecognizer.Direction) -> Void
     let onDismiss: () -> Void
 
-    @AppStorage(ControlKeyboardTheme.storageKey) private var keyboardTheme = ControlKeyboardTheme.vampStudio
+    @AppStorage(ControlKeyboardTheme.storageKey) private var pickedTheme = ControlKeyboardTheme.vampStudio
+    @Environment(\.isPaper) private var isPaper
+    private var keyboardTheme: ControlKeyboardTheme { isPaper ? .paper : pickedTheme }
     @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
 
     var body: some View {
@@ -3298,7 +3349,7 @@ struct ControlFullScreenTrackpadOverlay: View {
                         .foregroundStyle(ControlDesign.primary)
                     Text(macName)
                         .font(.caption.weight(.semibold).monospaced())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ControlDesign.chrome)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -3308,22 +3359,22 @@ struct ControlFullScreenTrackpadOverlay: View {
                 } label: {
                     Label("Exit Trackpad", systemImage: "xmark")
                         .font(.caption.weight(.semibold).monospaced())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ControlDesign.chrome)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 34)
-                        .background(Color.white.opacity(0.14), in: Capsule())
+                        .background(ControlDesign.chrome.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(ControlPressStyle())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color.black.opacity(0.55), in: Capsule())
+            .background(ControlDesign.chromeGround(0.55), in: Capsule())
             .controlGlass(radius: 24, interactive: true, emphasis: .control)
             .padding(.horizontal, ControlDesign.gutter)
             .padding(.top, 6)
         }
-        .background(ControlDesign.canvas.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .background { if isPaper { ControlPaper() } else { ControlDesign.canvas.ignoresSafeArea() } }
+        .preferredColorScheme(isPaper ? .light : .dark)
     }
 }
 #endif

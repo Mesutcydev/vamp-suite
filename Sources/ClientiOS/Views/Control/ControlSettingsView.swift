@@ -53,26 +53,30 @@ struct ControlSettingsView: View {
 
                 ControlConfigSection(command: "config look", label: "Appearance") {
                     ControlChoiceRow(key: "Theme", selection: $appearance,
-                                     options: [(.system, "Auto"), (.light, "Light"), (.dark, "Dark")])
+                                     options: [(.system, "Auto"), (.light, "Light"), (.dark, "Dark"), (.paper, "Paper")])
                         .accessibilityIdentifier("control.appearance")
                 }
 
                 ControlConfigSection(
                     command: "config input",
                     label: "Keyboard & Trackpad",
-                    note: "Vamp Studio is the default Mac keyboard. You can also change theme or trackpad speed live from the deck’s gear menu."
+                    note: appearance == .paper
+                        ? "Paper draws the keyboard and trackpad too. You can also change trackpad speed live from the deck’s gear menu."
+                        : "Vamp Studio is the default Mac keyboard. You can also change theme or trackpad speed live from the deck’s gear menu."
                 ) {
-                    ControlChoiceRow(
-                        key: "Keyboard",
-                        selection: $keyboardTheme,
-                        options: [
-                            (.vampStudio, "Vamp Studio"),
-                            (.liquidGlass, "Liquid Glass"),
-                            (.spaceBlack, "Space Black")
-                        ]
-                    )
-                    .accessibilityIdentifier("control.keyboard.theme")
-                    ControlRule()
+                    if appearance != .paper {
+                        ControlChoiceRow(
+                            key: "Keyboard",
+                            selection: $keyboardTheme,
+                            options: [
+                                (.vampStudio, "Vamp Studio"),
+                                (.liquidGlass, "Liquid Glass"),
+                                (.spaceBlack, "Space Black")
+                            ]
+                        )
+                        .accessibilityIdentifier("control.keyboard.theme")
+                        ControlRule()
+                    }
                     ControlChoiceRow(
                         key: "Trackpad speed",
                         selection: $trackpadSpeed,
@@ -432,13 +436,21 @@ struct ControlConfigSection<Content: View>: View {
     let label: LocalizedStringKey
     var note: LocalizedStringKey?
     @ViewBuilder var content: Content
+    @Environment(\.isPaper) private var isPaper
     var body: some View {
         VStack(alignment: .leading, spacing: ControlDesign.gap) {
             ControlPrompt(command: command, label: label)
-            VStack(spacing: 0) { content }
+            let lines = VStack(spacing: 0) { content }
                 .font(.body)
                 .padding(.horizontal, ControlDesign.inset)
-                .controlGlass()
+            if isPaper {
+                // On paper a list sits between two rules instead of in a box.
+                lines
+                    .overlay(alignment: .top) { Rectangle().fill(ControlPaper.ink).frame(height: 1) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(ControlPaper.ink).frame(height: 1) }
+            } else {
+                lines.controlGlass()
+            }
             if let note {
                 Text(note).font(.footnote).foregroundStyle(ControlDesign.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -502,6 +514,7 @@ struct ControlChoiceRow<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(Value, LocalizedStringKey)]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.isPaper) private var isPaper
     @State private var rowWidth: CGFloat = 340
 
     var body: some View {
@@ -543,7 +556,8 @@ struct ControlChoiceRow<Value: Hashable>: View {
             }
         }
         .padding(4)
-        .background(ControlDesign.ink.opacity(0.06), in: Capsule())
+        .background(isPaper ? .white : ControlDesign.ink.opacity(0.06), in: Capsule())
+        .overlay { if isPaper { Capsule().strokeBorder(ControlPaper.ink, lineWidth: 1).allowsHitTesting(false) } }
         .controlAnimation(.snappy(duration: 0.2), value: selection)
     }
 

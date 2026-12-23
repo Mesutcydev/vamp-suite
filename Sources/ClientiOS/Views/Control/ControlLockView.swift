@@ -28,9 +28,7 @@ struct ControlLockView: View {
                 VStack(spacing: ControlDesign.section) {
                     ControlWordmark().padding(.top, ControlDesign.gutter)
                     Spacer(minLength: ControlDesign.stack)
-                    Image(systemName: lockService.biometryType == .none ? "lock.shield" : biometrySymbol)
-                        .font(.system(size: 56, weight: .ultraLight)).foregroundStyle(ControlDesign.accent)
-                        .accessibilityHidden(true)
+                    ControlLockMark(symbol: lockService.biometryType == .none ? "lock.shield" : biometrySymbol)
                     VStack(spacing: ControlDesign.gap) {
                         Text("Just for you.").font(.largeTitle.weight(.bold))
                         Text("Unlock Control to return to your Mac.")
@@ -58,6 +56,23 @@ struct ControlLockView: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .background { ControlBackground() }
+        // The lock screen has a window of its own, which inherits nothing from the app's root.
+        .modifier(ControlPaperTheme())
         .task { await lockService.authenticate() }
+    }
+}
+
+private struct ControlLockMark: View {
+    let symbol: String
+    @Environment(\.isPaper) private var isPaper
+    var body: some View {
+        if isPaper {
+            // Every Mac on the desk is asleep, and none of them is one of yours.
+            ControlEmptyDesk(screen: .hatched).padding(.horizontal, -ControlDesign.gutter)
+        } else {
+            Image(systemName: symbol)
+                .font(.system(size: 56, weight: .ultraLight)).foregroundStyle(ControlDesign.accent)
+                .accessibilityHidden(true)
+        }
     }
 }

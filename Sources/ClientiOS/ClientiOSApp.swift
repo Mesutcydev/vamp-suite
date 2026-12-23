@@ -23,11 +23,12 @@ extension View {
 private struct AppLockPrivacyCover: View {
     var body: some View {
         ZStack {
-            ControlDesign.canvas.ignoresSafeArea()
+            ControlBackground()
             Image(systemName: "lock.fill")
                 .font(.system(size: 40, weight: .ultraLight))
                 .foregroundStyle(ControlDesign.accent)
         }
+        .modifier(ControlPaperTheme())
     }
 }
 
@@ -143,6 +144,7 @@ struct ClientiOSApp: App {
                     AppLockPrivacyCover()
                 }
             }
+            .modifier(ControlPaperTheme())
             .animation(.easeInOut(duration: 0.2), value: appLock.isLocked)
             #if canImport(UIKit)
             .onAppear { lockShield.install(appLock) }
