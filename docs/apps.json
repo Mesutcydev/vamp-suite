@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.1.4",
+          "buildVersion": "95",
+          "marketingVersion": "4.1.4 (95)",
+          "date": "2026-12-25T19:17:34Z",
+          "localizedDescription": "New Paper theme, redesigned Paired Macs trust view, type-and-send iPhone keyboard flow, faster reconnects with direct return to the open app window, and splash once per launch.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.1.4-build-95/VampControl-iOS-4.1.4-build-95-altstore-unsigned.ipa",
+          "size": 12818209,
+          "minOSVersion": "17.0",
+          "sha256": "433b91d5e5f7c5c8690b53af308df926f331fa80a1c04158ed6f940bd27ca3a5"
+        },
+        {
           "version": "4.1.3",
           "buildVersion": "90",
           "marketingVersion": "4.1.3 (90)",
@@ -222,7 +233,7 @@
           "buildVersion": "63",
           "marketingVersion": "4.0.1 (63)",
           "date": "2026-12-02",
-          "localizedDescription": "Fixes keyboard and toolbar overlaps across Desktop, App Windows, Companion, and Terminal Mode; fixes App Lock re-lock loops, Terminal Mode reconnect sync, and Bluetooth keyboard focus gating; moves audio decoding and thumbnails off the main thread for smoother 60\u2013120 fps streaming; completes translations across all 18 languages.",
+          "localizedDescription": "Fixes keyboard and toolbar overlaps across Desktop, App Windows, Companion, and Terminal Mode; fixes App Lock re-lock loops, Terminal Mode reconnect sync, and Bluetooth keyboard focus gating; moves audio decoding and thumbnails off the main thread for smoother 60–120 fps streaming; completes translations across all 18 languages.",
           "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.0.1-build-63/VampControl-iOS-4.0.1-build-63-altstore-unsigned.ipa",
           "size": 10246076,
           "minOSVersion": "18.0"

@@ -3,7 +3,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>Vamp Control macOS</title>
-        <item>
+                <item>
+            <title>2.1.3</title>
+            <pubDate>Fri, 25 Dec 2026 22:09:33 +0300</pubDate>
+            <link>https://thevamp.app/control/</link>
+            <sparkle:version>83</sparkle:version>
+            <sparkle:shortVersionString>2.1.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.1.3-build-83/VampControl-macOS-2.1.3-build-83-notarized.dmg" length="13948921" type="application/octet-stream" sparkle:edSignature="caA4kNI/1ehYYEr164SOU104KfXY2w2zBVCmNhCrxqoUZzkrAWBLDynlfEZ7GfWA1tQG0RpanJMnrC5LeGWRCA=="></enclosure>
+        </item>
+<item>
             <title>2.1.2</title>
             <pubDate>Wed, 23 Dec 2026 22:21:21 +0300</pubDate>
             <link>https://thevamp.app/control/</link>
@@ -159,6 +168,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: pVmAUp53XNKb4emny9ApDlP+L3k6CW8igQ2IvGCMzLxhbFY89AjB3xQlMN2/3GW6uvvzLFqJqpWvr2U30oKiCw==
-length: 12779
+edSignature: T3GTBwcI4T1J/MFdp7rWPr+JXZN4u7Mt9042s9vCNSoWZuDu6iqCUr+5eVYiAGLjw1HMiUwhumwu97QIgkcEBA==
+length: 13506
 -->
