@@ -40,6 +40,7 @@ struct MacClientApp: App {
     @StateObject private var menuBarController = MacMenuBarController()
     @StateObject private var usage = DailyStreamingUsage()
     @StateObject private var unlock = StreamingUnlockStore()
+    @StateObject private var ageGate = DeclaredAgeRangeGateModel()
     @AppStorage(MacMenuBarPreference.storageKey)
     private var menuBarPreference = MacMenuBarPreference.disabledValue
 
@@ -96,6 +97,14 @@ struct MacClientApp: App {
                     menuBarController.setEnabled(MacMenuBarPreference.isEnabled(newValue))
                 }
                 .vampSplashWindow(.macClient(version: Self.versionString))
+                .vampDeclaredAgeRangeGate(
+                    model: ageGate,
+                    appName: "Vamp Control",
+                    isReady: true,
+                    onBlocked: {
+                        await environment.sessionCoordinator.disconnect()
+                    }
+                )
     }
 }
 

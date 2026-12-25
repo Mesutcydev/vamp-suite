@@ -102,6 +102,7 @@ if (contents / '_CodeSignature').exists():
         assert entitlements.get('com.apple.security.files.user-selected.read-write') is True, 'Missing user-selected file access'
     assert not any('temporary-exception' in key for key in entitlements), 'Sandbox exception in store build'
     assert not entitlements.get('com.apple.developer.networking.multicast'), 'Unexpected multicast entitlement'
+    assert entitlements.get('com.apple.developer.declared-age-range') is True, 'Missing Declared Age Range entitlement'
     if args.require_distribution_profile:
         profile_path = contents / ('embedded.provisionprofile' if is_mac else 'embedded.mobileprovision')
         assert profile_path.is_file(), 'Missing embedded provisioning profile: not eligible for TestFlight'

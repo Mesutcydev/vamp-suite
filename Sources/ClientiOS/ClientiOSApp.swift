@@ -103,6 +103,7 @@ struct ClientiOSApp: App {
     @StateObject private var environment = ClientAppEnvironment.makeDefault(clientName: "Vamp Control", requestsDesktop: true)
     @StateObject private var keepaliveService = BackgroundKeepaliveService()
     @StateObject private var appLock = AppLockService()
+    @StateObject private var ageGate = DeclaredAgeRangeGateModel()
     #if canImport(UIKit)
     @State private var lockShield = AppLockShield()
     #endif
@@ -146,6 +147,15 @@ struct ClientiOSApp: App {
             }
             .modifier(ControlPaperTheme())
             .animation(.easeInOut(duration: 0.2), value: appLock.isLocked)
+            .vampDeclaredAgeRangeGate(
+                model: ageGate,
+                appName: "Vamp Control",
+                isReady: !launchIsVisible && !appLock.isLocked && scenePhase == .active,
+                onBlocked: {
+                    keepaliveService.end()
+                    await environment.sessionCoordinator.disconnect()
+                }
+            )
             #if canImport(UIKit)
             .onAppear { lockShield.install(appLock) }
             #endif
@@ -163,8 +173,8 @@ struct ClientiOSApp: App {
                 if !observersInstalled {
                     observersInstalled = true
                     keepaliveService.installObservers()
-                    keepaliveService.onWakeRequested = { [weak environment = environment, weak appLock = appLock] in
-                        guard let environment, appLock?.isLocked != true else { return }
+                    keepaliveService.onWakeRequested = { [weak environment = environment, weak appLock = appLock, weak ageGate = ageGate] in
+                        guard let environment, appLock?.isLocked != true, ageGate?.isBlocked != true else { return }
                         Task { @MainActor in
                             await environment.sessionCoordinator.reconnectLast()
                         }
@@ -172,7 +182,7 @@ struct ClientiOSApp: App {
                 }
             }
             .onChange(of: appLock.isLocked) { _, locked in
-                if !locked && scenePhase == .active {
+                if !locked && !ageGate.isBlocked && scenePhase == .active {
                     Task { @MainActor in
                         await environment.sessionCoordinator.reconnectLast()
                     }
@@ -199,7 +209,7 @@ struct ClientiOSApp: App {
                 case .active:
                     appLock.handleSceneActive()
                     keepaliveService.end()
-                    guard !appLock.isLocked else { return }
+                    guard !appLock.isLocked, !ageGate.isBlocked else { return }
                     Task { @MainActor in
                         await environment.sessionCoordinator.reconnectLast()
                     }

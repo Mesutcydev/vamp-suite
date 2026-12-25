@@ -5,6 +5,7 @@ import Darwin
 import SwiftUI
 import SharedModels
 import SharedUtilities
+import SharedUI
 import Permissions
 
 /// The store edition updates Vamp Host in its existing sandbox and retains its
@@ -107,6 +108,9 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     private var trustPromptObserver: AnyCancellable?
     private var filePromptObserver: AnyCancellable?
     private var permissionObserver: AnyCancellable?
+    private var ageGateObserver: AnyCancellable?
+    private var ageGateCheckObserver: AnyCancellable?
+    private let ageGate = DeclaredAgeRangeGateModel()
     private let updater = VampSyncUpdater()
     private weak var statusDotView: VampSyncMenuBarStatusDotView?
 
@@ -126,9 +130,23 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     private func startRuntimeWhenReady(attempt: Int) {
         if let environment = HostAppEnvironment.shared {
             installStatusItemIfNeeded(environment: environment)
+            #if VAMP_APP_STORE
+            Task { @MainActor in
+                let requiresCheck = await DeclaredAgeRangeAvailability.requiresRegulatoryCheck()
+                if requiresCheck {
+                    showTrustPromptPopover()
+                    if ageGate.hasCompletedInitialCheck && !ageGate.isBlocked {
+                        await environment.startRuntimeIfNeeded()
+                    }
+                } else {
+                    await environment.startRuntimeIfNeeded()
+                }
+            }
+            #else
             Task { @MainActor in
                 await environment.startRuntimeIfNeeded()
             }
+            #endif
             return
         }
 
@@ -173,6 +191,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
             rootView: VampSyncCompanionPopover(
                 environment: environment,
                 updater: updater,
+                ageGate: ageGate,
                 onClose: { [weak self] in self?.closePopover() }
             )
         )
@@ -221,6 +240,28 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
             .sink { [weak self] in
                 self?.updateStatusItem()
             }
+
+        #if VAMP_APP_STORE
+        ageGateObserver = ageGate.$evaluation
+            .receive(on: RunLoop.main)
+            .sink { [weak self] evaluation in
+                guard let self, evaluation.isBlocked else { return }
+                Task { @MainActor in
+                    await self.environment?.stopRuntime()
+                }
+            }
+        ageGateCheckObserver = ageGate.$hasCompletedInitialCheck
+            .dropFirst()
+            .filter { $0 }
+            .first()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, !self.ageGate.isBlocked, let environment = self.environment else { return }
+                Task { @MainActor in
+                    await environment.startRuntimeIfNeeded()
+                }
+            }
+        #endif
         updateStatusItem()
     }
 
@@ -421,6 +462,10 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
 
     @objc private func toggleRuntime() {
         guard let environment else { return }
+        if !isRuntimeActive, ageGate.isBlocked {
+            openPopover()
+            return
+        }
         if isRuntimeActive, !confirmEndingClientSession(verb: "Stop") { return }
         Task {
             if isRuntimeActive {
@@ -433,6 +478,10 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
 
     @objc private func restartRuntime() {
         guard let environment else { return }
+        guard !ageGate.isBlocked else {
+            openPopover()
+            return
+        }
         guard confirmEndingClientSession(verb: "Restart") else { return }
         Task {
             await environment.stopRuntime()
@@ -520,7 +569,13 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         // Grey the item out instead of copying nothing: it needs a running host and a
         // LAN address to hand out.
         if menuItem.action == #selector(copyPairingAddress) {
-            return isRuntimeActive && localIPv4AddressForPairing() != nil
+            return isRuntimeActive && !ageGate.isBlocked && localIPv4AddressForPairing() != nil
+        }
+        if menuItem.action == #selector(toggleRuntime), !isRuntimeActive {
+            return !ageGate.isBlocked
+        }
+        if menuItem.action == #selector(restartRuntime) {
+            return !ageGate.isBlocked
         }
         return true
     }
@@ -688,6 +743,7 @@ private enum VampSyncPanelPage: Equatable {
 private struct VampSyncCompanionPopover: View {
     @ObservedObject var environment: HostAppEnvironment
     let updater: VampSyncUpdater
+    @ObservedObject var ageGate: DeclaredAgeRangeGateModel
     @ObservedObject private var permissionsViewModel: HostPermissionsViewModel
     @ObservedObject private var sessionCoordinator: HostSessionCoordinator
     @ObservedObject private var fileTransferStore: HostFileTransferStore
@@ -731,9 +787,10 @@ private struct VampSyncCompanionPopover: View {
         )
     }
 
-    init(environment: HostAppEnvironment, updater: VampSyncUpdater, onClose: @escaping () -> Void) {
+    init(environment: HostAppEnvironment, updater: VampSyncUpdater, ageGate: DeclaredAgeRangeGateModel, onClose: @escaping () -> Void) {
         self.environment = environment
         self.updater = updater
+        self.ageGate = ageGate
         self.onClose = onClose
         _permissionsViewModel = ObservedObject(wrappedValue: environment.permissionsViewModel)
         _sessionCoordinator = ObservedObject(wrappedValue: environment.sessionCoordinator)
@@ -770,6 +827,14 @@ private struct VampSyncCompanionPopover: View {
             }
         }
         .preferredColorScheme(appearance.colorScheme)
+        .vampDeclaredAgeRangeGate(
+            model: ageGate,
+            appName: VampProductIdentity.syncName,
+            isReady: true,
+            onBlocked: {
+                await environment.stopRuntime()
+            }
+        )
         .task { await refresh() }
         .task { await sampleStreamingRate() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -1562,6 +1627,7 @@ private struct VampSyncCompanionPopover: View {
     // MARK: Actions
 
     private func start() {
+        guard !ageGate.isBlocked else { return }
         Task { await environment.startRuntimeIfNeeded() }
     }
 
@@ -1588,6 +1654,7 @@ private struct VampSyncCompanionPopover: View {
     }
 
     private func performRestart() {
+        guard !ageGate.isBlocked else { return }
         Task {
             await environment.stopRuntime()
             await environment.startRuntimeIfNeeded()

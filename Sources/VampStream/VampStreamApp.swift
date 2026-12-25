@@ -10,6 +10,7 @@ struct VampStreamApp: App {
     @StateObject private var environment: ClientAppEnvironment
     @StateObject private var appStream: AppStreamViewModel
     @StateObject private var vampAssistant: BeetCodeRemoteSessionViewModel
+    @StateObject private var ageGate = DeclaredAgeRangeGateModel()
     @State private var launchSplash = VampStreamSplashLifecycle(
         previewsFullSequence: VampStreamSplashPreviewConfiguration.isEnabled
     )
@@ -53,6 +54,15 @@ struct VampStreamApp: App {
                 .environment(\.streamDesign, true)
                 .tint(StreamDesign.accent)
                 .onAppear { StreamAppIcon.synchronizeBrandMark() }
+                .vampDeclaredAgeRangeGate(
+                    model: ageGate,
+                    appName: VampProductIdentity.streamName,
+                    isReady: launchSplash.phase == .finished,
+                    onBlocked: {
+                        await environment.sessionCoordinator.disconnect()
+                        vampAssistant.disconnect()
+                    }
+                )
         }
     }
 }

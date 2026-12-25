@@ -248,7 +248,8 @@ let package = Package(
                 "Permissions",
                 "HostApp",
                 "ClientiOS",
-                "ScreenSharingRFB"
+                "ScreenSharingRFB",
+                "SharedUI"
             ],
             path: "Tests/RemoteDesktopToolTests"
         )

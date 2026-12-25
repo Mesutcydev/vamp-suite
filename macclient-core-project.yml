@@ -76,11 +76,12 @@ targets:
       - path: Sources/SharedUI
         includes:
           - "VampSplashView.swift"
+          - "DeclaredAgeRangeGate.swift"
       - path: Sources/ClientiOS/Localizable.xcstrings
     settings:
       base:
-        MARKETING_VERSION: 2.1.2
-        CURRENT_PROJECT_VERSION: 82
+        MARKETING_VERSION: 2.1.3
+        CURRENT_PROJECT_VERSION: 83
         VAMP_DISTRIBUTION_CHANNEL: website
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.macclient
         PRODUCT_NAME: Vamp Control macOS
