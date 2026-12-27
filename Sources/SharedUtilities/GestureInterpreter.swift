@@ -214,23 +214,128 @@ public struct GestureInterpreter: Sendable {
 
 /// Splits a composed draft into what the Mac can accept, in order: runs of text, and `nil` for a
 /// press of Return. The host refuses a whole text command that is over 2,000 characters or holds
-/// a control character, so an unsplit draft could vanish after the field was cleared.
+/// a control character, and SCTP / host Unicode buffers bound UTF-8 and UTF-16 byte lengths so
+/// emoji/ZWJ runs never exceed transport or injection limits.
 public enum ComposedDraft {
-    public static func steps(for draft: String, maxRun: Int = 2_000) -> [String?] {
+    public static let defaultMaxCharacters = 2_000
+    public static let defaultMaxUTF8Bytes = 4_096
+    public static let defaultMaxUTF16Bytes = 4_096
+
+    /// Distinguishes an originally empty draft from one whose entire content was stripped
+    /// (e.g. control characters / attachment placeholders only) vs a valid sendable draft.
+    public enum DraftPreparation: Equatable, Sendable {
+        case empty
+        case emptyAfterStripping
+        case ready(steps: [String?], strippedScalarCount: Int)
+
+        public var steps: [String?] {
+            if case .ready(let steps, _) = self { return steps }
+            return []
+        }
+
+        public var isEmptyAfterStripping: Bool {
+            if case .emptyAfterStripping = self { return true }
+            return false
+        }
+
+        public var hasSendableSteps: Bool {
+            if case .ready(let steps, _) = self { return !steps.isEmpty }
+            return false
+        }
+    }
+
+    public static func prepare(
+        _ draft: String,
+        maxRun: Int = defaultMaxCharacters,
+        maxUTF8Bytes: Int = defaultMaxUTF8Bytes,
+        maxUTF16Bytes: Int = defaultMaxUTF16Bytes
+    ) -> DraftPreparation {
+        guard !draft.isEmpty else { return .empty }
+
+        let charLimit = max(1, maxRun)
+        let utf8Limit = max(1, maxUTF8Bytes)
+        let utf16ByteLimit = max(2, maxUTF16Bytes)
+
         var steps: [String?] = []
+        var strippedScalars = 0
         let lines = draft.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         for (index, line) in lines.enumerated() {
             if index > 0 { steps.append(nil) }
             // Keep tab; drop other control characters, DEL, and the attachment placeholder.
-            let scalars = line.unicodeScalars.filter {
-                $0.value == 9 || ($0.value >= 32 && $0.value != 127 && $0.value != 0xFFFC)
+            var allowedScalars = String.UnicodeScalarView()
+            allowedScalars.reserveCapacity(line.unicodeScalars.count)
+            for scalar in line.unicodeScalars {
+                if scalar.value == 9 || (scalar.value >= 32 && scalar.value != 127 && scalar.value != 0xFFFC) {
+                    allowedScalars.append(scalar)
+                } else {
+                    strippedScalars += 1
+                }
             }
-            var rest = Substring(String(String.UnicodeScalarView(scalars)))
-            while !rest.isEmpty {
-                steps.append(String(rest.prefix(maxRun)))
-                rest = rest.dropFirst(maxRun)
+
+            let sanitizedLine = String(allowedScalars)
+            guard !sanitizedLine.isEmpty else { continue }
+
+            var chunk = ""
+            var chunkChars = 0
+            var chunkUTF8Bytes = 0
+            var chunkUTF16Bytes = 0
+
+            for character in sanitizedLine {
+                let charUTF8Bytes = character.utf8.count
+                let charUTF16Bytes = character.utf16.count * MemoryLayout<UInt16>.size
+
+                let wouldExceed = chunkChars > 0 && (
+                    chunkChars + 1 > charLimit
+                        || chunkUTF8Bytes + charUTF8Bytes > utf8Limit
+                        || chunkUTF16Bytes + charUTF16Bytes > utf16ByteLimit
+                )
+                if wouldExceed {
+                    steps.append(chunk)
+                    chunk.removeAll(keepingCapacity: true)
+                    chunkChars = 0
+                    chunkUTF8Bytes = 0
+                    chunkUTF16Bytes = 0
+                }
+
+                chunk.append(character)
+                chunkChars += 1
+                chunkUTF8Bytes += charUTF8Bytes
+                chunkUTF16Bytes += charUTF16Bytes
+
+                // Flush immediately if a single grapheme cluster already filled/exceeded a limit.
+                if chunkChars >= charLimit
+                    || chunkUTF8Bytes >= utf8Limit
+                    || chunkUTF16Bytes >= utf16ByteLimit {
+                    steps.append(chunk)
+                    chunk.removeAll(keepingCapacity: true)
+                    chunkChars = 0
+                    chunkUTF8Bytes = 0
+                    chunkUTF16Bytes = 0
+                }
+            }
+
+            if !chunk.isEmpty {
+                steps.append(chunk)
             }
         }
-        return steps
+
+        if steps.isEmpty {
+            return .emptyAfterStripping
+        }
+        return .ready(steps: steps, strippedScalarCount: strippedScalars)
+    }
+
+    public static func steps(
+        for draft: String,
+        maxRun: Int = defaultMaxCharacters,
+        maxUTF8Bytes: Int = defaultMaxUTF8Bytes,
+        maxUTF16Bytes: Int = defaultMaxUTF16Bytes
+    ) -> [String?] {
+        prepare(
+            draft,
+            maxRun: maxRun,
+            maxUTF8Bytes: maxUTF8Bytes,
+            maxUTF16Bytes: maxUTF16Bytes
+        ).steps
     }
 }

@@ -182,15 +182,42 @@ public struct DisplayLayoutMessage: Codable, Hashable, Sendable {
     }
 }
 
+/// Canonical cursor shapes exchanged in `CursorStateMessage.cursorShape`.
+/// Kept as a string on the wire so unknown future shapes degrade cleanly to nil/arrow.
+public enum CursorShape: String, CaseIterable, Codable, Hashable, Sendable {
+    case arrow
+    case ibeam
+    case pointingHand
+    case resizeLeftRight
+    case resizeUpDown
+    case closedHand
+    case openHand
+    case crosshair
+}
+
 public struct CursorStateMessage: Codable, Hashable, Sendable {
     public var displayID: String
     public var position: DesktopPoint
     public var isVisible: Bool
+    /// Optional semantic cursor shape hint (e.g. `"arrow"`, `"ibeam"`, `"pointingHand"`,
+    /// `"resizeLeftRight"`, `"resizeUpDown"`, `"closedHand"`, `"openHand"`, `"crosshair"`).
+    /// Omitted by v1 peers (decodes as `nil`).
+    public var cursorShape: String?
 
-    public init(displayID: String, position: DesktopPoint, isVisible: Bool) {
+    public init(
+        displayID: String,
+        position: DesktopPoint,
+        isVisible: Bool,
+        cursorShape: String? = nil
+    ) {
         self.displayID = displayID
         self.position = position
         self.isVisible = isVisible
+        self.cursorShape = cursorShape
+    }
+
+    public var resolvedCursorShape: CursorShape? {
+        cursorShape.flatMap(CursorShape.init(rawValue:))
     }
 }
 
