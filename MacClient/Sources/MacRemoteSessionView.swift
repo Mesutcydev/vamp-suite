@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import Diagnostics
 import SwiftUI
 import SharedModels
 import SharedProtocol
@@ -30,13 +31,22 @@ struct MacRemoteSessionView: View {
     @StateObject private var audioRenderer = ClientAudioRenderer()
     @StateObject private var clipboardSync = ClientClipboardSyncManager()
     @StateObject private var fileTransferManager: ClientFileTransferManager
-    @StateObject private var terminalSession = ClientTerminalSessionManager()
+    @StateObject private var terminalWorkspace = MacTerminalWorkspaceModel()
     /// Drives the app browser for hosts that stream a single window (Vamp Sync).
     @StateObject private var appStream: AppStreamViewModel
     @ObservedObject private var nicknames = MacHostNicknameStore.shared
 
+    private let initialDisplayID: String?
+    @State private var didApplyInitialDisplayID = false
     @State private var displaySwitchObserverTask: Task<Void, Never>?
     @State private var isTerminalPresented = false
+    @State private var clipboardAckContinuation: CheckedContinuation<Bool, Never>?
+    @State private var clipboardAckTimeoutTask: Task<Void, Never>?
+    @State private var pendingSendURLs: [URL] = []
+    /// Local View-Only markup annotations (never transmitted to the host).
+    @State private var isMarkupEnabled = false
+    @State private var markupStrokes: [MacLocalMarkupStroke] = []
+    @State private var markupColor: Color = .red
     /// Re-fits the Actual Size window when it moves between screens of different
     /// backing scale (Retina → non-Retina), so 1:1 stays 1:1.
     @State private var screenChangeObserver: NSObjectProtocol?
@@ -92,13 +102,15 @@ struct MacRemoteSessionView: View {
     init(
         environment: ClientAppEnvironment,
         reconnectCoordinator: ClientReconnectCoordinator,
-        floatsOnTop: Binding<Bool> = .constant(false)
+        floatsOnTop: Binding<Bool> = .constant(false),
+        initialDisplayID: String? = nil
     ) {
         self.environment = environment
         self.coordinator = environment.sessionCoordinator
         self.displayLayoutVM = environment.displayLayoutViewModel
         self.reconnectCoordinator = reconnectCoordinator
         self._floatsOnTop = floatsOnTop
+        self.initialDisplayID = initialDisplayID
         let renderer = VideoRendererViewModel(webRTCSessionManager: environment.webRTCSessionManager)
         _rendererVM = StateObject(wrappedValue: renderer)
         _multiDisplay = StateObject(wrappedValue: MultiDisplayRenderer(
@@ -152,14 +164,47 @@ struct MacRemoteSessionView: View {
         loadedPreferenceKey = key
     }
 
+    private var effectiveViewOnly: Bool {
+        preferences.resolvedViewOnly(fallback: environment.prefersViewOnly)
+    }
+
+    private var effectiveClipboardEnabled: Bool {
+        preferences.resolvedClipboardEnabled(fallback: clipboardEnabled)
+    }
+
+    private var effectiveQualityPreset: StreamQualityPreset {
+        preferences.resolvedQualityPreset(
+            fallback: coordinator.activeQualityPreset,
+            supportsUltra: environment.isUltraQualityEntitled
+        )
+    }
+
+    private var viewOnlyBinding: Binding<Bool> {
+        Binding(
+            get: { effectiveViewOnly },
+            set: { newValue in
+                guard MacDistributionPolicy.allowsRemoteChanges else { return }
+                preferences.prefersViewOnly = newValue
+                environment.prefersViewOnly = newValue
+            }
+        )
+    }
+
+    /// Data channel readiness is independent of video stall or View Only so
+    /// Terminal, File Transfer, and Fetch Clipboard keep working.
+    private var dataChannelReady: Bool {
+        coordinator.activeSessionID != nil
+            && (coordinator.phase == .receiving || coordinator.phase == .waitingForMedia)
+            && !reconnectCoordinator.isReconnecting
+            && !coordinator.isReconnectInProgress
+    }
+
     private var inputReadiness: MacInputReadiness {
-        .resolve(connected: coordinator.activeSessionID != nil
-                    && (coordinator.phase == .receiving || coordinator.phase == .waitingForMedia)
-                    && !reconnectCoordinator.isReconnecting && !coordinator.isReconnectInProgress,
+        .resolve(connected: dataChannelReady,
                  locked: coordinator.hostLockState == .lockedOrLoginWindow,
                  choosingApp: showsAppBrowser,
-                 receivingVideo: rendererVM.isReceiving && !displayLayoutVM.isSwitchingDisplay,
-                 viewOnly: environment.prefersViewOnly)
+                 receivingVideo: activeVideoRenderer.hasDecodedFrame && !displayLayoutVM.isSwitchingDisplay,
+                 viewOnly: effectiveViewOnly || isMarkupEnabled)
     }
 
     private var activeVideoRenderer: VideoRendererViewModel {
@@ -175,9 +220,22 @@ struct MacRemoteSessionView: View {
                 usesLocalCursor: coordinator.negotiatedCapabilities?.supportsCursorlessCapture == true,
                 displayMode: displayMode,
                 onKeyboardFocusChange: { keyboardFocused = $0 },
-                keepsDisplayShortcutsLocal: preferences.keepsDisplayShortcutsLocal
+                keepsDisplayShortcutsLocal: preferences.keepsDisplayShortcutsLocal,
+                systemShortcutCaptureEnabled: preferences.systemShortcutCaptureEnabled,
+                onSystemShortcutCaptureDisengaged: {
+                    preferences.systemShortcutCaptureEnabled = false
+                    showSessionToast("System shortcut capture turned off", isError: false)
+                }
             )
             .ignoresSafeArea()
+
+            if isMarkupEnabled && !showsAppBrowser {
+                MacLocalMarkupOverlay(
+                    strokes: $markupStrokes,
+                    strokeColor: $markupColor,
+                    onDone: { isMarkupEnabled = false }
+                )
+            }
 
             // Two distinct loss paths must both surface the overlay:
             // 1. transport-level .disconnected/.failed → reconnectCoordinator.isReconnecting
@@ -194,13 +252,13 @@ struct MacRemoteSessionView: View {
                     hostName: hostDisplayName,
                     onDisconnect: { Task { await coordinator.endSession() } }
                 )
-            } else if !rendererVM.isReceiving {
+            } else if !activeVideoRenderer.hasDecodedFrame {
                 waitingForVideoOverlay
             }
 
             if !showsAppBrowser && !reconnectCoordinator.isReconnecting && coordinator.phase != .error {
                 VStack(spacing: 8) {
-                    if displayLayoutVM.isSwitchingDisplay && rendererVM.isReceiving {
+                    if displayLayoutVM.isSwitchingDisplay && activeVideoRenderer.hasDecodedFrame {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("Switching display…")
@@ -248,6 +306,25 @@ struct MacRemoteSessionView: View {
         .focusedSceneValue(\.remoteDisplayMode, $preferences.displayModeRaw)
         .focusedSceneValue(\.keepsDisplayShortcutsLocal, preferences.keepsDisplayShortcutsLocal)
         .focusedSceneValue(\.cycleRemoteDisplay, cycleRemoteDisplayHandler)
+        .focusedSceneValue(\.sessionActions, MacSessionFocusedActions(
+            canScreenshot: activeVideoRenderer.hasDecodedFrame,
+            canOpenTerminal: dataChannelReady
+                && coordinator.negotiatedCapabilities?.supportsTerminal == true
+                && MacDistributionPolicy.allowsRemoteChanges,
+            canChooseApp: coordinator.negotiatedCapabilities?.supportsAppStreaming == true
+                && !displayLayoutVM.isSwitchingDisplay,
+            canSendCommandTab: inputReadiness.canSendInput,
+            captureScreenshot: captureScreenshot,
+            openTerminal: { isTerminalPresented = true },
+            chooseApp: browseApps,
+            sendCommandTab: {
+                guard inputReadiness.canSendInput else { return }
+                inputController.keyPress(
+                    keyCode: MacRemoteShortcut.commandTab.keyCode,
+                    modifiers: MacRemoteShortcut.commandTab.modifiers
+                )
+            }
+        ))
         .onAppear(perform: loadPreferences)
         .onChange(of: preferences.displayModeRaw) { raw in
             if raw == DisplayMappingEngine.DisplayMode.actualSize.rawValue { resizeWindowToActualSize() }
@@ -258,17 +335,36 @@ struct MacRemoteSessionView: View {
             MacConnectionPreferenceStore().save(value, for: key)
         }
         .sheet(isPresented: $showsQualitySettings) {
-            MacSessionQualitySettings(selection: Binding(
-                get: { coordinator.activeQualityPreset },
-                set: { preset in
-                    guard coordinator.phase == .receiving else { return }
-                    environment.preferredQualityPreset = preset
-                    coordinator.setPreferredQuality(preset)
-                }), supportsUltra: environment.isUltraQualityEntitled,
+            MacSessionQualitySettings(
+                selection: Binding(
+                    get: { effectiveQualityPreset },
+                    set: { preset in
+                        guard coordinator.phase == .receiving else { return }
+                        let sanitized = MacStreamingQualityPolicy.sanitizedPreset(
+                            preset,
+                            supportsUltra: environment.isUltraQualityEntitled
+                        )
+                        preferences.preferredQualityPreset = sanitized
+                        environment.preferredQualityPreset = sanitized
+                        coordinator.setPreferredQuality(sanitized)
+                    }
+                ),
+                supportsUltra: environment.isUltraQualityEntitled,
                 isConnected: coordinator.phase == .receiving,
-                streamDescription: liveStreamDescription)
+                streamDescription: liveStreamDescription,
+                supportsTextSharpness: coordinator.negotiatedCapabilities?.supportsTextSharpness == true,
+                textSharpnessEnabled: $preferences.textSharpnessEnabled,
+                supportsVirtualDisplayProfiles: coordinator.negotiatedCapabilities?.supportsVirtualDisplayProfiles == true,
+                selectedVirtualDisplayPreset: $preferences.virtualDisplayPreset,
+                onApplyVirtualDisplayPreset: sendVirtualDisplayProfileRequest
+            )
         }
-        .sheet(isPresented: $showsKeyboardHelp) { MacKeyboardHelp(keepsDisplayShortcutsLocal: $preferences.keepsDisplayShortcutsLocal) }
+        .sheet(isPresented: $showsKeyboardHelp) {
+            MacKeyboardHelp(
+                keepsDisplayShortcutsLocal: $preferences.keepsDisplayShortcutsLocal,
+                systemShortcutCaptureEnabled: $preferences.systemShortcutCaptureEnabled
+            )
+        }
         .overlay(alignment: .bottomLeading) {
             if environment.showsStatsOverlay && !showsAppBrowser {
                 SessionToolbarLiveStats(framesPerSecond: statsVM.metrics.framesPerSecond,
@@ -284,14 +380,14 @@ struct MacRemoteSessionView: View {
             }
         }
         .overlay {
-            if isFileDropTargeted && fileTransferEnabled && MacDistributionPolicy.allowsRemoteChanges && inputReadiness.canSendInput {
+            if isFileDropTargeted && fileTransferEnabled && MacDistributionPolicy.allowsRemoteChanges && dataChannelReady {
                 ZStack {
                     Color.black.opacity(0.55).ignoresSafeArea()
                     VStack(spacing: 12) {
                         Image(systemName: "arrow.up.doc.fill")
                             .font(.system(size: 38, weight: .light))
                             .foregroundStyle(Color.accentColor)
-                        Text("Drop file to send to \(coordinator.connectedHostName ?? "Mac")")
+                        Text("Drop files to send to \(coordinator.connectedHostName ?? "Mac")")
                             .font(.headline)
                             .foregroundStyle(.white)
                     }
@@ -308,12 +404,9 @@ struct MacRemoteSessionView: View {
         .dropDestination(for: URL.self) { urls, _ in
             guard fileTransferEnabled,
                   MacDistributionPolicy.allowsRemoteChanges,
-                  inputReadiness.canSendInput,
-                  let first = urls.first else { return false }
-            if urls.count > 1 {
-                showSessionToast("Sending first file (one file at a time)", isError: false)
-            }
-            fileTransferManager.sendFile(url: first)
+                  dataChannelReady,
+                  !urls.isEmpty else { return false }
+            enqueueFilesToSend(urls)
             return true
         } isTargeted: { targeted in
             isFileDropTargeted = targeted
@@ -341,6 +434,10 @@ struct MacRemoteSessionView: View {
             fileTransferAutoDismissTask = nil
             unlockWatchdogTask?.cancel()
             unlockWatchdogTask = nil
+            clipboardAckTimeoutTask?.cancel()
+            clipboardAckTimeoutTask = nil
+            resolveClipboardAck(accepted: false)
+            pendingSendURLs.removeAll()
             recordThumbnail()
             let connected = coordinator.phase == .receiving || coordinator.phase == .waitingForMedia
             exitMultiDisplay(notifyHost: connected)
@@ -392,7 +489,7 @@ struct MacRemoteSessionView: View {
                 clipboardSync.activate(sessionID: sessionID, send: { [weak coord = coordinator] envelope in
                     coord?.sendClipboardEnvelope(envelope)
                 })
-                terminalSession.activate(sessionID: sessionID, send: { [weak coord = coordinator] envelope in
+                terminalWorkspace.activate(sessionID: sessionID, send: { [weak coord = coordinator] envelope in
                     try coord?.sendTerminalEnvelope(envelope)
                 })
             }
@@ -401,6 +498,12 @@ struct MacRemoteSessionView: View {
         .onChange(of: displayLayoutVM.layout) { _ in
             if appStream.streamedWindow == nil && !showsAppBrowser && !displayLayoutVM.displays.isEmpty {
                 desktopDisplays = []
+            }
+            if !didApplyInitialDisplayID, let targetDisplayID = initialDisplayID,
+               displayLayoutVM.displays.contains(where: { $0.id == targetDisplayID }),
+               displayLayoutVM.selectedDisplayID != targetDisplayID {
+                didApplyInitialDisplayID = true
+                requestDesktop(to: targetDisplayID)
             }
             if multiActive {
                 let displays = displayLayoutVM.displays
@@ -467,6 +570,15 @@ struct MacRemoteSessionView: View {
         .onChange(of: fileTransferManager.activeTransfer?.status) { status in
             fileTransferAutoDismissTask?.cancel()
             fileTransferAutoDismissTask = nil
+            switch status {
+            case .completed, .canceled, .failed:
+                if !pendingSendURLs.isEmpty, fileTransferManager.pendingReceivedFile == nil {
+                    drainNextQueuedFile()
+                    return
+                }
+            default:
+                break
+            }
             guard case .completed = status, fileTransferManager.pendingReceivedFile == nil else { return }
             fileTransferAutoDismissTask = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(3.5))
@@ -480,11 +592,13 @@ struct MacRemoteSessionView: View {
             }
         }
         .sheet(isPresented: $isTerminalPresented) {
-            MacTerminalScreen(session: terminalSession)
+            MacTerminalScreen(workspace: terminalWorkspace)
         }
         .sheet(isPresented: $showScreenAI) {
             MacScreenAIView(
-                frameProvider: { rendererVM.latestPixelBuffer },
+                frameProvider: { activeVideoRenderer.latestPixelBuffer },
+                canRunPlan: { inputReadiness.canSendInput },
+                readinessMessage: { inputReadiness.canSendInput ? nil : inputReadiness.message },
                 onSendText: { if inputReadiness.canSendInput { inputController.insertText($0) } },
                 onSendKey: { keyCode in
                     guard inputReadiness.canSendInput else { return }
@@ -574,7 +688,7 @@ struct MacRemoteSessionView: View {
         }
         ToolbarItem(placement: .primaryAction) { sessionToolbarDisplaySizingMenu }
         ToolbarItem(placement: .primaryAction) {
-            MacSessionAccessButton(viewOnly: $environment.prefersViewOnly,
+            MacSessionAccessButton(viewOnly: viewOnlyBinding,
                 readiness: inputReadiness, keyboardFocused: keyboardFocused)
         }
         ToolbarItem(placement: .primaryAction) {
@@ -596,7 +710,7 @@ struct MacRemoteSessionView: View {
         var features: [String] = []
         if coordinator.negotiatedCapabilities?.supportsTerminal != true { features.append("Terminal") }
         if coordinator.negotiatedCapabilities?.supportsAudio != true { features.append("Remote audio") }
-        if !clipboardEnabled { features.append("Clipboard (disabled in Settings)") }
+        if !effectiveClipboardEnabled { features.append("Clipboard (disabled)") }
         if !fileTransferEnabled { features.append("File transfer (disabled in Settings)") }
         return features
     }
@@ -604,26 +718,24 @@ struct MacRemoteSessionView: View {
     private var sessionActions: [MacSessionAction] {
         var actions: [MacSessionAction] = [
             .init(id: "quality", title: "Stream Quality…", symbol: "dial.high",
-                  enabled: coordinator.phase == .receiving, perform: { showsQualitySettings = true })
+                  enabled: coordinator.phase == .receiving, perform: { showsQualitySettings = true }),
+            .init(id: "markup", title: isMarkupEnabled ? "Hide Local Markup" : "Local Markup Overlay", symbol: "pencil.tip.crop.circle",
+                  enabled: activeVideoRenderer.hasDecodedFrame && !showsAppBrowser,
+                  perform: { isMarkupEnabled.toggle() })
         ]
-        if clipboardEnabled && MacDistributionPolicy.allowsRemoteChanges {
+        if effectiveClipboardEnabled && MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "pasteClipboard", title: "Paste Clipboard to Host (⌘V)", symbol: "doc.on.clipboard.fill",
                 enabled: inputReadiness.canSendInput, perform: {
-                    guard inputReadiness.canSendInput else { return }
-                    if clipboardSync.pushToHost() {
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(70))
-                            _ = coordinator.sendShortcut(.paste)
-                        }
-                    }
+                    pasteClipboardToHost()
                 }))
             actions.append(.init(id: "sendClipboard", title: "Send Clipboard to Host", symbol: "doc.on.clipboard",
                 enabled: inputReadiness.canSendInput, shortcut: "v", perform: {
                     guard inputReadiness.canSendInput else { return }; clipboardSync.pushToHost()
                 }))
+            // Fetch Clipboard depends on dataChannelReady (not video readiness or View Only).
             actions.append(.init(id: "fetchClipboard", title: "Fetch Clipboard from Host", symbol: "clipboard",
-                enabled: inputReadiness.canSendInput, shortcut: "c", perform: {
-                    guard inputReadiness.canSendInput else { return }; clipboardSync.requestFromHost()
+                enabled: dataChannelReady, shortcut: "c", perform: {
+                    guard dataChannelReady else { return }; clipboardSync.requestFromHost()
                 }))
         }
         if MacDistributionPolicy.allowsRemoteChanges {
@@ -654,26 +766,30 @@ struct MacRemoteSessionView: View {
                 }))
         }
         actions.append(.init(id: "screenshot", title: "Save Screenshot…", symbol: "camera",
-            enabled: rendererVM.isReceiving, shortcut: "s", perform: captureScreenshot))
+            enabled: activeVideoRenderer.hasDecodedFrame, shortcut: "s", perform: captureScreenshot))
+        // File Transfer depends on dataChannelReady (works during video stall or View Only).
         if fileTransferEnabled && MacDistributionPolicy.allowsRemoteChanges {
-            actions.append(.init(id: "file", title: "Send File…", symbol: "arrow.up.doc",
-                enabled: inputReadiness.canSendInput, perform: {
-                    guard inputReadiness.canSendInput else { return }; presentSendFilePicker()
+            actions.append(.init(id: "file", title: "Send Files…", symbol: "arrow.up.doc",
+                enabled: dataChannelReady, perform: {
+                    guard dataChannelReady else { return }; presentSendFilePicker()
                 }))
         }
+        // Terminal Mode depends on dataChannelReady (works during video stall or View Only).
         if coordinator.negotiatedCapabilities?.supportsTerminal == true && MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "terminal", title: "Open Terminal…", symbol: "terminal",
-                enabled: inputReadiness.canSendInput, shortcut: "t", perform: { isTerminalPresented = true }))
+                enabled: dataChannelReady, shortcut: "t", perform: { isTerminalPresented = true }))
         }
         // Screen AI's automation agent types and presses keys on the host, so the App Store edition omits it.
         if MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "screenAI", title: "Screen AI…", symbol: "sparkles",
-                enabled: rendererVM.isReceiving, perform: { showScreenAI = true }))
+                enabled: activeVideoRenderer.hasDecodedFrame, perform: { showScreenAI = true }))
         }
         if coordinator.negotiatedCapabilities?.supportsAudio == true {
             actions.append(.init(id: "audio", title: audioRenderer.isMuted ? "Unmute Remote Audio" : "Mute Remote Audio",
                 symbol: audioRenderer.isMuted ? "speaker.slash" : "speaker.wave.2", perform: { audioRenderer.isMuted.toggle() }))
         }
+        actions.append(.init(id: "exportSupportBundle", title: "Export Support Bundle…", symbol: "square.and.arrow.up",
+            enabled: true, perform: exportSupportBundle))
         return actions
     }
 
@@ -781,7 +897,7 @@ struct MacRemoteSessionView: View {
     /// actually encoding right now, plus the measured frame rate. An app-window
     /// stream reports the window's own size instead of the desktop display's.
     private var liveStreamDescription: String? {
-        guard rendererVM.isReceiving else { return nil }
+        guard activeVideoRenderer.hasDecodedFrame else { return nil }
         let size: DesktopSize?
         if let window = appStream.streamedWindow {
             size = DesktopSize(width: window.pointWidth * window.scale,
@@ -790,7 +906,8 @@ struct MacRemoteSessionView: View {
             size = activeVideoRenderer.frameSize
                 ?? multiDisplayDescriptor(forWireID: multiDisplay.focusedWireID)?.pixelSize
         } else {
-            size = displayLayoutVM.selectedStreamConfiguration?.streamSize
+            size = activeVideoRenderer.frameSize
+                ?? displayLayoutVM.selectedStreamConfiguration?.streamSize
                 ?? displayLayoutVM.selectedDisplay?.pixelSize
         }
         guard let size, size.width > 0, size.height > 0 else { return nil }
@@ -1123,21 +1240,27 @@ struct MacRemoteSessionView: View {
             clipboardSync.activate(sessionID: sessionID, send: { [weak coordinator] envelope in
                 coordinator?.sendClipboardEnvelope(envelope)
             })
-            terminalSession.activate(sessionID: sessionID, send: { [weak coordinator] envelope in
+            terminalWorkspace.activate(sessionID: sessionID, send: { [weak coordinator] envelope in
                 try coordinator?.sendTerminalEnvelope(envelope)
             })
         }
         coordinator.onClipboardSync = { [weak clipboardSync] message in
             clipboardSync?.receive(message)
         }
-        coordinator.onTerminalReady = { [weak terminalSession] message in
-            terminalSession?.receiveReady(message)
+        coordinator.onTerminalReady = { [weak terminalWorkspace] message in
+            terminalWorkspace?.receiveReady(message)
         }
-        coordinator.onTerminalOutput = { [weak terminalSession] message in
-            terminalSession?.receiveOutput(message)
+        coordinator.onTerminalOutput = { [weak terminalWorkspace] message in
+            terminalWorkspace?.receiveOutput(message)
         }
-        coordinator.onTerminalClose = { [weak terminalSession] message in
-            terminalSession?.receiveClose(message)
+        coordinator.onTerminalClose = { [weak terminalWorkspace] message in
+            terminalWorkspace?.receiveClose(message)
+        }
+        coordinator.onSessionSnapshot = { [weak terminalWorkspace] snapshot in
+            terminalWorkspace?.receiveSnapshot(snapshot)
+        }
+        coordinator.onSessionSyncEvent = { [weak terminalWorkspace] event in
+            terminalWorkspace?.receiveSyncEvent(event)
         }
 
         statsVM.start(refreshInterval: environment.lowPowerModeEnabled ? 1.5 : 1.0)
@@ -1146,6 +1269,21 @@ struct MacRemoteSessionView: View {
         displaySwitchObserverTask = Task {
             for await envelope in environment.webRTCSessionManager.receiveDataMessages() {
                 guard !Task.isCancelled else { break }
+                if envelope.kind == .clipboardAck,
+                   let ack = try? envelope.decodeClipboardAck(),
+                   ack.sessionID == coordinator.activeSessionID {
+                    resolveClipboardAck(accepted: ack.accepted)
+                    continue
+                }
+                if envelope.kind == .virtualDisplayProfile,
+                   let result = try? envelope.decodeVirtualDisplayProfileResult(),
+                   result.sessionID == coordinator.activeSessionID {
+                    showSessionToast(
+                        result.accepted ? "Virtual display profile applied" : (result.reason ?? "Virtual display profile rejected"),
+                        isError: !result.accepted
+                    )
+                    continue
+                }
                 guard envelope.kind == .displaySwitch,
                       let result = try? envelope.decodeDisplaySwitchResult(),
                       result.sessionID == coordinator.activeSessionID,
@@ -1387,6 +1525,8 @@ struct MacRemoteSessionView: View {
         guard MacDistributionPolicy.allowsRemoteChanges,
               coordinator.canOfferRemoteUnlock,
               let key = unlockHostKey,
+              let targetSessionID = coordinator.activeSessionID,
+              coordinator.hostLockState == .lockedOrLoginWindow,
               !isUnlockSubmitting else { return }
         unlockAuthError = nil
         unlockDidNotTake = false
@@ -1395,11 +1535,17 @@ struct MacRemoteSessionView: View {
                 for: key,
                 macName: coordinator.connectedHostName ?? "your Mac"
             )
+            // Re-verify target host, active session, and lock state after the async Touch ID prompt.
+            guard unlockHostKey == key,
+                  coordinator.activeSessionID == targetSessionID,
+                  coordinator.hostLockState == .lockedOrLoginWindow,
+                  MacDistributionPolicy.allowsRemoteChanges,
+                  coordinator.canOfferRemoteUnlock else { return }
             isUnlockSubmitting = true
             coordinator.sendUnlockPassword(password)
             unlockWatchdogTask?.cancel()
             unlockWatchdogTask = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(4))
+                try? await Task.sleep(for: .seconds(6))
                 guard !Task.isCancelled else { return }
                 isUnlockSubmitting = false
                 unlockDidNotTake = coordinator.hostLockState == .lockedOrLoginWindow
@@ -1415,6 +1561,8 @@ struct MacRemoteSessionView: View {
     private func submitUnlock() async {
         guard MacDistributionPolicy.allowsRemoteChanges,
               coordinator.canOfferRemoteUnlock,
+              let targetSessionID = coordinator.activeSessionID,
+              coordinator.hostLockState == .lockedOrLoginWindow,
               !unlockPasswordText.isEmpty,
               !isUnlockSubmitting else { return }
         unlockDidNotTake = false
@@ -1425,14 +1573,15 @@ struct MacRemoteSessionView: View {
         let biometry = MacUnlockCredentialStore.currentBiometry
         let macName = coordinator.connectedHostName ?? "your Mac"
 
-        var savedNow = false
         if shouldSave, let hostKey {
             do {
                 try await MacUnlockCredentialStore.authenticateDeviceOwner(
                     reason: "Save password for \(biometry.displayName) Unlock on \(macName)"
                 )
-                savedNow = MacUnlockCredentialStore.savePassword(password, for: hostKey)
-                hasSavedUnlockPassword = savedNow
+                guard unlockHostKey == hostKey,
+                      coordinator.activeSessionID == targetSessionID,
+                      coordinator.hostLockState == .lockedOrLoginWindow else { return }
+                hasSavedUnlockPassword = MacUnlockCredentialStore.savePassword(password, for: hostKey)
             } catch MacUnlockCredentialStore.AuthError.cancelled {
                 return
             } catch {
@@ -1441,20 +1590,18 @@ struct MacRemoteSessionView: View {
             }
         }
 
+        guard coordinator.activeSessionID == targetSessionID,
+              coordinator.hostLockState == .lockedOrLoginWindow else { return }
         isUnlockSubmitting = true
         unlockPasswordText = ""
         coordinator.sendUnlockPassword(password)
-        // Re-enable after a short window; purge wrong password if Mac stayed locked.
+        // Surface a warning if the Mac stays locked; NEVER auto-delete the user's Keychain item.
         unlockWatchdogTask?.cancel()
         unlockWatchdogTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(6))
             guard !Task.isCancelled else { return }
             isUnlockSubmitting = false
             if coordinator.hostLockState == .lockedOrLoginWindow {
-                if savedNow, let hostKey {
-                    MacUnlockCredentialStore.deletePassword(for: hostKey)
-                    hasSavedUnlockPassword = false
-                }
                 unlockDidNotTake = true
                 focusUnlockPasswordField()
             }
@@ -1479,10 +1626,13 @@ struct MacRemoteSessionView: View {
         coordinator.onAudioFrame = nil
         clipboardSync.deactivate()
         coordinator.onClipboardSync = nil
-        terminalSession.deactivate()
+        // Persistent-sessions contract: detach without closing host PTYs on transport teardown.
+        terminalWorkspace.deactivate(notifyHost: false)
         coordinator.onTerminalReady = nil
         coordinator.onTerminalOutput = nil
         coordinator.onTerminalClose = nil
+        coordinator.onSessionSnapshot = nil
+        coordinator.onSessionSyncEvent = nil
         isTerminalPresented = false
         fileTransferManager.stopObserving()
         displaySwitchObserverTask?.cancel()
@@ -1638,20 +1788,13 @@ struct MacRemoteSessionView: View {
     private static let screenshotContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private func recordThumbnail() {
-        guard let frame = rendererVM.latestPixelBuffer, let hostID = coordinator.lastEndpoint?.id else { return }
+        guard let frame = activeVideoRenderer.latestPixelBuffer, let hostID = coordinator.lastEndpoint?.id else { return }
         MacHostThumbnails.shared.record(frame, for: hostID)
     }
 
-    /// Capture the current remote frame as a PNG and let the user choose where to
-    /// save it. A no-op until at least one frame has been decoded.
+    /// Capture the current remote frame as a PNG off the main actor and let the user choose where to save it.
     private func captureScreenshot() {
         guard let pixelBuffer = activeVideoRenderer.latestPixelBuffer else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = Self.screenshotContext.createCGImage(ciImage, from: ciImage.extent) else { return }
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        rep.size = NSSize(width: cgImage.width, height: cgImage.height)
-        guard let pngData = rep.representation(using: .png, properties: [:]) else { return }
-
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
@@ -1659,11 +1802,126 @@ struct MacRemoteSessionView: View {
         panel.title = "Save Screenshot"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            do {
-                try pngData.write(to: url, options: .atomic)
-                showSessionToast("Screenshot saved", isError: false)
-            } catch {
-                showSessionToast("Couldn't save screenshot", isError: true)
+            let context = Self.screenshotContext
+            Task {
+                let ok = await Task.detached(priority: .userInitiated) {
+                    let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                    guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return false }
+                    let rep = NSBitmapImageRep(cgImage: cgImage)
+                    rep.size = NSSize(width: cgImage.width, height: cgImage.height)
+                    guard let pngData = rep.representation(using: .png, properties: [:]) else { return false }
+                    do {
+                        try pngData.write(to: url, options: .atomic)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }.value
+                showSessionToast(ok ? "Screenshot saved" : "Couldn't save screenshot", isError: !ok)
+            }
+        }
+    }
+
+    private func pasteClipboardToHost() {
+        guard inputReadiness.canSendInput, clipboardSync.pushToHost() else { return }
+        Task { @MainActor in
+            let accepted = await waitForClipboardAck(timeoutMilliseconds: 350)
+            guard inputReadiness.canSendInput else { return }
+            if accepted {
+                _ = coordinator.sendShortcut(.paste)
+            } else {
+                showSessionToast("Host rejected clipboard paste", isError: true)
+            }
+        }
+    }
+
+    private func waitForClipboardAck(timeoutMilliseconds: UInt64) async -> Bool {
+        resolveClipboardAck(accepted: true)
+        clipboardAckTimeoutTask?.cancel()
+        return await withCheckedContinuation { continuation in
+            clipboardAckContinuation = continuation
+            clipboardAckTimeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(timeoutMilliseconds))
+                // Fallback to optimistic paste for v1 hosts that do not emit clipboardAck.
+                resolveClipboardAck(accepted: true)
+            }
+        }
+    }
+
+    private func resolveClipboardAck(accepted: Bool) {
+        clipboardAckTimeoutTask?.cancel()
+        clipboardAckTimeoutTask = nil
+        if let continuation = clipboardAckContinuation {
+            clipboardAckContinuation = nil
+            continuation.resume(returning: accepted)
+        }
+    }
+
+    private func sendVirtualDisplayProfileRequest(_ preset: VirtualDisplayProfilePreset) {
+        guard MacDistributionPolicy.allowsRemoteChanges,
+              let sessionID = coordinator.activeSessionID else { return }
+        let request = VirtualDisplayProfileRequest(sessionID: sessionID, preset: preset)
+        guard let envelope = try? DataChannelEnvelope.virtualDisplayProfileRequest(request) else { return }
+        do {
+            try environment.webRTCSessionManager.sendDataMessage(envelope)
+            showSessionToast("Requested \(preset.displayName)", isError: false)
+        } catch {
+            showSessionToast("Couldn't request virtual display profile", isError: true)
+        }
+    }
+
+    private func exportSupportBundle() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "vamp-control-session-support-bundle.json"
+        panel.title = "Export Support Bundle"
+        panel.begin { response in
+            guard response == .OK, let destinationURL = panel.url else { return }
+            let sessionID = coordinator.activeSessionID
+            let hostName = hostDisplayName
+            let store = environment.eventLogStore
+            let capabilities: [String] = {
+                guard let caps = coordinator.negotiatedCapabilities else { return [] }
+                var list: [String] = ["codec:\(caps.videoCodec.rawValue)"]
+                if caps.supportsMultiDisplay { list.append("multiDisplay") }
+                if caps.supportsAudio { list.append("audio") }
+                if caps.supportsHDR10 { list.append("hdr10") }
+                if caps.supportsTerminal { list.append("terminal") }
+                if caps.supportsAppStreaming { list.append("appStreaming") }
+                if caps.supportsAV1 { list.append("av1") }
+                if caps.supportsBinaryFraming { list.append("binaryFraming") }
+                if caps.supportsQUICTransport { list.append("quic") }
+                if caps.supportsCursorShape { list.append("cursorShape") }
+                if caps.supportsVirtualDisplayProfiles { list.append("virtualDisplayProfiles") }
+                if caps.supportsTextSharpness { list.append("textSharpness") }
+                return list
+            }()
+            Task {
+                let items = await store.recentItems(limit: 500)
+                let peer = SupportBundlePeerMetadata(
+                    peerID: environment.clientIdentity.id.uuidString,
+                    displayName: hostName,
+                    role: "client-macos",
+                    appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+                    osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                    transportMode: "webrtc-lan-or-tailscale",
+                    negotiatedCapabilities: capabilities
+                )
+                do {
+                    let data = try SupportBundleExporter().encodeBundle(
+                        sessionID: sessionID,
+                        peer: peer,
+                        latency: nil,
+                        items: items
+                    )
+                    try await Task.detached(priority: .userInitiated) {
+                        try data.write(to: destinationURL, options: .atomic)
+                    }.value
+                    showSessionToast("Support bundle exported", isError: false)
+                } catch {
+                    showSessionToast("Couldn't export support bundle", isError: true)
+                }
             }
         }
     }
@@ -1710,18 +1968,34 @@ struct MacRemoteSessionView: View {
 
     // MARK: - File transfer
 
+    private func enqueueFilesToSend(_ urls: [URL]) {
+        guard dataChannelReady, !urls.isEmpty else { return }
+        pendingSendURLs.append(contentsOf: urls)
+        if fileTransferManager.activeTransfer == nil {
+            drainNextQueuedFile()
+        } else {
+            showSessionToast("Queued \(urls.count) file\(urls.count == 1 ? "" : "s") to send", isError: false)
+        }
+    }
+
+    private func drainNextQueuedFile() {
+        guard dataChannelReady, !pendingSendURLs.isEmpty else { return }
+        let nextURL = pendingSendURLs.removeFirst()
+        fileTransferManager.sendFile(url: nextURL)
+    }
+
     private func presentSendFilePicker() {
-        guard inputReadiness.canSendInput, let targetSession = coordinator.activeSessionID else { return }
+        guard dataChannelReady, let targetSession = coordinator.activeSessionID else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.title = "Send File to Host"
+        panel.allowsMultipleSelection = true
+        panel.title = "Send Files to Host"
         panel.prompt = "Send"
         panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            guard inputReadiness.canSendInput, coordinator.activeSessionID == targetSession else { return }
-            fileTransferManager.sendFile(url: url)
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            guard dataChannelReady, coordinator.activeSessionID == targetSession else { return }
+            enqueueFilesToSend(panel.urls)
         }
     }
 
@@ -1736,12 +2010,18 @@ struct MacRemoteSessionView: View {
                 fileTransferManager.handleReceivedFileSaveResult(.failure(URLError(.cancelled)))
                 return
             }
-            do {
-                // Atomic: a file being replaced survives until the new one is completely written.
-                try Data(contentsOf: pending.url, options: .mappedIfSafe).write(to: url, options: .atomic)
-                fileTransferManager.handleReceivedFileSaveResult(.success(url))
-            } catch {
-                fileTransferManager.handleReceivedFileSaveResult(.failure(error))
+            let sourceURL = pending.url
+            Task {
+                do {
+                    // Offload disk I/O off the main actor; atomic replace protects existing files.
+                    try await Task.detached(priority: .userInitiated) {
+                        let data = try Data(contentsOf: sourceURL, options: .mappedIfSafe)
+                        try data.write(to: url, options: .atomic)
+                    }.value
+                    fileTransferManager.handleReceivedFileSaveResult(.success(url))
+                } catch {
+                    fileTransferManager.handleReceivedFileSaveResult(.failure(error))
+                }
             }
         }
     }
@@ -2057,4 +2337,100 @@ private func macWindowHostsRemoteStream(_ window: NSWindow) -> Bool {
         return view.subviews.contains(where: contains)
     }
     return window.contentView.map(contains) ?? false
+}
+
+// MARK: - Local View-Only markup annotations
+
+private struct MacLocalMarkupStroke: Identifiable {
+    let id = UUID()
+    var color: Color
+    var points: [CGPoint]
+}
+
+private struct MacLocalMarkupOverlay: View {
+    @Binding var strokes: [MacLocalMarkupStroke]
+    @Binding var strokeColor: Color
+    let onDone: () -> Void
+
+    @State private var currentPoints: [CGPoint] = []
+    private let palette: [Color] = [.red, .yellow, .cyan, .white]
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Canvas { context, _ in
+                for stroke in strokes {
+                    draw(points: stroke.points, color: stroke.color, in: &context)
+                }
+                if !currentPoints.isEmpty {
+                    draw(points: currentPoints, color: strokeColor, in: &context)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        currentPoints.append(value.location)
+                    }
+                    .onEnded { _ in
+                        guard !currentPoints.isEmpty else { return }
+                        strokes.append(MacLocalMarkupStroke(color: strokeColor, points: currentPoints))
+                        currentPoints.removeAll()
+                    }
+            )
+
+            HStack(spacing: 10) {
+                Text("Local Markup")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Divider().frame(height: 16).opacity(0.35)
+                ForEach(Array(palette.enumerated()), id: \.offset) { _, color in
+                    Button {
+                        strokeColor = color
+                    } label: {
+                        Circle()
+                            .fill(color)
+                            .frame(width: 16, height: 16)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(.white, lineWidth: strokeColor == color ? 2 : 0.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Markup color")
+                }
+                Divider().frame(height: 16).opacity(0.35)
+                Button("Undo") {
+                    _ = strokes.popLast()
+                }
+                .disabled(strokes.isEmpty)
+                Button("Clear") {
+                    strokes.removeAll()
+                }
+                .disabled(strokes.isEmpty)
+                Button("Done", action: onDone)
+                    .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .macGlassSurface(in: Capsule(), isInteractive: true)
+            .environment(\.colorScheme, .dark)
+            .padding(.bottom, 22)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func draw(points: [CGPoint], color: Color, in context: inout GraphicsContext) {
+        guard let first = points.first else { return }
+        var path = Path()
+        path.move(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        context.stroke(
+            path,
+            with: .color(color),
+            style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round)
+        )
+    }
 }

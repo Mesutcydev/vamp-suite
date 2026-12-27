@@ -30,6 +30,7 @@ final class MacClientAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // Ensure local cursor visibility is never left hidden across app termination.
         NSCursor.setHiddenUntilMouseMoves(false)
+        MacSystemShortcutTap.shared.stop()
     }
 }
 
@@ -37,12 +38,16 @@ final class MacClientAppDelegate: NSObject, NSApplicationDelegate {
 struct MacClientApp: App {
     @NSApplicationDelegateAdaptor(MacClientAppDelegate.self) private var appDelegate
     @StateObject private var environment = MacClientEnvironmentFactory.make()
+    @StateObject private var assistant = MacAssistantSession()
+    @StateObject private var screenSharing = MacScreenSharingSessionModel()
     @StateObject private var menuBarController = MacMenuBarController()
     @StateObject private var usage = DailyStreamingUsage()
     @StateObject private var unlock = StreamingUnlockStore()
     @StateObject private var ageGate = DeclaredAgeRangeGateModel()
     @AppStorage(MacMenuBarPreference.storageKey)
     private var menuBarPreference = MacMenuBarPreference.disabledValue
+    @AppStorage(MacAppearanceTheme.storageKey)
+    private var appearanceThemeRaw = MacAppearanceTheme.system.rawValue
 
     init() {
         // Migrate a previous file-transfer opt-out before SwiftUI constructs
@@ -71,8 +76,13 @@ struct MacClientApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 860, height: 600)
         .commands {
+            CommandGroup(after: .newItem) {
+                MacNewWindowCommand()
+            }
             CommandMenu("Session") {
                 MacRefreshCommand(environment: environment)
+                Divider()
+                MacSessionActionCommands()
                 Divider()
                 MacDisconnectCommand(environment: environment)
             }
@@ -83,53 +93,136 @@ struct MacClientApp: App {
                 Link("Privacy Policy", destination: VampProductLinks.privacy)
             }
         }
-        Settings { MacSettingsScreen(environment: environment, usage: usage, unlock: unlock) }
+
+        WindowGroup("Vamp Control", for: MacSessionWindowTarget.self) { $target in
+            MacDetachedSessionWindowView(
+                target: target,
+                environment: environment,
+                usage: usage,
+                unlock: unlock,
+                ageGate: ageGate
+            )
+            .frame(minWidth: 760, minHeight: 480)
+            .preferredColorScheme(MacAppearanceTheme(rawValue: appearanceThemeRaw)?.preferredColorScheme)
+        }
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 960, height: 640)
+
+        Settings {
+            MacSettingsScreen(
+                environment: environment,
+                usage: usage,
+                unlock: unlock,
+                ageGate: ageGate
+            )
+        }
     }
 
     private var clientWindow: some View {
-        MacShellView(environment: environment, usage: usage, unlock: unlock)
-                .frame(minWidth: 760, minHeight: 480)
-                .task {
-                    menuBarController.configure(environment: environment)
-                    menuBarController.setEnabled(MacMenuBarPreference.isEnabled(menuBarPreference))
+        MacShellView(
+            environment: environment,
+            assistant: assistant,
+            screenSharing: screenSharing,
+            usage: usage,
+            unlock: unlock
+        )
+        .frame(minWidth: 760, minHeight: 480)
+        .task {
+            menuBarController.configure(
+                environment: environment,
+                assistant: assistant,
+                screenSharing: screenSharing
+            )
+            menuBarController.setGateBlocked(ageGate.isGateActive)
+            menuBarController.setEnabled(MacMenuBarPreference.isEnabled(menuBarPreference))
+        }
+        .onChange(of: menuBarPreference) { newValue in
+            menuBarController.setEnabled(MacMenuBarPreference.isEnabled(newValue))
+        }
+        .onChange(of: ageGate.isGateActive) { blocked in
+            menuBarController.setGateBlocked(blocked)
+            if blocked {
+                disconnectAllTransports()
+            }
+        }
+        .vampSplashWindow(.macClient(version: Self.versionString))
+        .vampDeclaredAgeRangeGate(
+            model: ageGate,
+            appName: "Vamp Control",
+            isReady: true,
+            onBlocked: {
+                assistant.disconnect()
+                screenSharing.disconnect()
+                await environment.sessionCoordinator.endSession()
+            },
+            onGateStateChanged: { state in
+                menuBarController.setGateBlocked(state.isBlockingInteraction)
+                if state.isBlockingInteraction {
+                    assistant.disconnect()
+                    screenSharing.disconnect()
                 }
-                .onChange(of: menuBarPreference) { newValue in
-                    menuBarController.setEnabled(MacMenuBarPreference.isEnabled(newValue))
+            }
+        )
+    }
+
+    private func disconnectAllTransports() {
+        assistant.disconnect()
+        screenSharing.disconnect()
+        Task { await environment.sessionCoordinator.endSession() }
+    }
+}
+
+/// Secondary detachable window opened via `WindowGroup(for:)` across Spaces.
+private struct MacDetachedSessionWindowView: View {
+    let target: MacSessionWindowTarget?
+    @ObservedObject var environment: ClientAppEnvironment
+    @ObservedObject var usage: DailyStreamingUsage
+    @ObservedObject var unlock: StreamingUnlockStore
+    @ObservedObject var ageGate: DeclaredAgeRangeGateModel
+    @StateObject private var detachedEnvironment = MacClientEnvironmentFactory.make()
+    @StateObject private var assistant = MacAssistantSession()
+    @StateObject private var screenSharing = MacScreenSharingSessionModel()
+
+    var body: some View {
+        Group {
+            if ageGate.isGateActive {
+                VStack(spacing: 12) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text(ageGate.isPendingInitialCheck ? "Completing age check…" : "Window unavailable")
+                        .font(.headline)
                 }
-                .vampSplashWindow(.macClient(version: Self.versionString))
-                .vampDeclaredAgeRangeGate(
-                    model: ageGate,
-                    appName: "Vamp Control",
-                    isReady: true,
-                    onBlocked: {
-                        await environment.sessionCoordinator.disconnect()
-                    }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(MacBrand.pageBackdrop)
+            } else {
+                MacShellView(
+                    environment: detachedEnvironment,
+                    assistant: assistant,
+                    screenSharing: screenSharing,
+                    usage: usage,
+                    unlock: unlock,
+                    initialTarget: target
                 )
+            }
+        }
+        .onChange(of: ageGate.isGateActive) { blocked in
+            if blocked {
+                assistant.disconnect()
+                screenSharing.disconnect()
+                Task { await detachedEnvironment.sessionCoordinator.endSession() }
+            }
+        }
     }
 }
 
 /// Extends the Vamp backdrop up through the title bar and keeps the window's
 /// own surface opaque.
-///
-/// Two separate things were wrong before. The window was forced fully
-/// transparent, so the desktop wallpaper — not the app — decided the contrast
-/// behind every label. And the title bar stayed opaque on top of that, leaving a
-/// hard seam across the top of the window. The window is now opaque and painted
-/// with the product's backdrop art, while the title bar is transparent so that
-/// art runs behind the toolbar as one continuous glass surface.
 struct MacClientWindowConfigurator: NSViewRepresentable {
-    /// True on the host list, where the backdrop art should run behind the
-    /// toolbar as one continuous glass surface. False during a session: a
-    /// full-size content view would push the remote video under the title bar,
-    /// putting the top of the remote screen behind the controls and floating
-    /// those controls over whatever the remote Mac happens to be showing.
     let extendsUnderTitleBar: Bool
-    /// The host list draws its own centred wordmark, so AppKit's title — which
-    /// it wedges in beside the leading toolbar items — is hidden there. Sessions
-    /// also hide it because the status control already names the remote Mac.
     let hidesNativeTitle: Bool
-    /// When true, floats the live session window above other apps across Spaces
-    /// (macOS Picture-in-Picture / always-on-top mini window).
     var floatsOnTop: Bool = false
 
     final class Coordinator {
@@ -193,13 +286,22 @@ struct MacClientWindowConfigurator: NSViewRepresentable {
         }
 
         guard isFirstConfiguration else { return }
-        // AppKit makes the first text field in the window key on launch. The only
-        // one here is "Add a Mac by IP", so the app opened with a blue focus ring
-        // shouting for attention before the user had any intent to type.
         window.initialFirstResponder = nil
         if window.firstResponder is NSTextView {
             window.makeFirstResponder(nil)
         }
+    }
+}
+
+/// Opens a new detachable Vamp Control window (⌘N) for multi-Mac / multi-display work across Spaces.
+private struct MacNewWindowCommand: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("New Window") {
+            openWindow(value: MacSessionWindowTarget(kind: .hosts))
+        }
+        .keyboardShortcut("n", modifiers: .command)
     }
 }
 
@@ -221,6 +323,37 @@ private struct MacRefreshCommand: View {
         }
         .keyboardShortcut("r", modifiers: .command)
         .disabled((coordinator.phase != .idle && coordinator.phase != .error) || assistant?.connected != nil)
+    }
+}
+
+/// Active session shortcuts (`⌃⌥S`, `⌃⌥T`, `⌃⌥A`, `⌃⌥⇥`).
+private struct MacSessionActionCommands: View {
+    @FocusedValue(\.sessionActions) private var actions
+
+    var body: some View {
+        Button("Save Screenshot…") {
+            actions?.captureScreenshot?()
+        }
+        .keyboardShortcut("s", modifiers: [.control, .option])
+        .disabled(actions?.canScreenshot != true)
+
+        Button("Open Terminal…") {
+            actions?.openTerminal?()
+        }
+        .keyboardShortcut("t", modifiers: [.control, .option])
+        .disabled(actions?.canOpenTerminal != true)
+
+        Button("Choose an App…") {
+            actions?.chooseApp?()
+        }
+        .keyboardShortcut("a", modifiers: [.control, .option])
+        .disabled(actions?.canChooseApp != true)
+
+        Button("Send Switch Apps (⌘Tab)") {
+            actions?.sendCommandTab?()
+        }
+        .keyboardShortcut(.tab, modifiers: [.control, .option])
+        .disabled(actions?.canSendCommandTab != true)
     }
 }
 

@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import CryptoKit
 import SwiftUI
 import SharedModels
 import SharedProtocol
@@ -174,13 +175,21 @@ struct AppStreamBrowserView: View {
         }
         .onChangeCompat(of: canInteract) { enabled in input.isEnabled = enabled }
         .onChangeCompat(of: scenePhase) { phase in
-            input.isEnabled = false
-            if phase == .active, !hostIsLocked {
-                vm.resumeAfterHostUnlock()
-                if case .streaming = vm.status, !rendererVM.isReceiving {
-                    rendererVM.startReceiving()
+            switch phase {
+            case .active:
+                if !hostIsLocked {
+                    vm.resumeAfterHostUnlock()
+                    if case .streaming = vm.status, !rendererVM.isReceiving {
+                        rendererVM.startReceiving()
+                    }
                 }
-            } else {
+                input.isEnabled = canInteract
+            case .inactive:
+                // Control Center, Face ID sheets, and app-switcher peeks transition through
+                // `.inactive`; pause pointer dispatch without tearing down the stream or locking.
+                input.isEnabled = false
+            case .background:
+                input.isEnabled = false
                 vm.suspendInteraction()
                 // Keep decoding while Picture in Picture owns the live app-window stream.
                 let keepStreamingForPiP = pictureInPicture.isActive
@@ -189,6 +198,8 @@ struct AppStreamBrowserView: View {
                 if !keepStreamingForPiP {
                     rendererVM.stopReceiving()
                 }
+            @unknown default:
+                input.isEnabled = false
             }
         }
         .onChangeCompat(of: sessionCoordinator.hostLockState) { state in
@@ -662,7 +673,11 @@ struct AppStreamBrowserView: View {
                 guard let notice = vm.sizingNotice else { expiredSizingNotice = nil; return }
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.3)) { expiredSizingNotice = notice }
+                if reduceMotion {
+                    expiredSizingNotice = notice
+                } else {
+                    withAnimation(.easeOut(duration: 0.3)) { expiredSizingNotice = notice }
+                }
             }
             .overlay(alignment: .bottom) {
                 if !keyboardActive && !annotationStore.isVisible {
@@ -1108,16 +1123,15 @@ private struct AppStreamLockedStateView: View {
     @State private var showsManualEntry = false
     @State private var authError: String?
     @State private var didAutoPrompt = false
+    @State private var unlockWatchdogTask: Task<Void, Never>?
 
+    /// Stable host identity only — never key Keychain unlock secrets by mutable display name.
     private var unlockHostKey: String? {
         if let fp = sessionCoordinator.connectedHostFingerprint, !fp.isEmpty {
             return "sync:\(fp)"
         }
         if let id = sessionCoordinator.lastEndpoint?.id {
             return "sync:\(id.uuidString)"
-        }
-        if let name = sessionCoordinator.connectedHostName, !name.isEmpty {
-            return "sync:\(name)"
         }
         return nil
     }
@@ -1258,11 +1272,22 @@ private struct AppStreamLockedStateView: View {
             }
         }
         .onDisappear {
+            unlockWatchdogTask?.cancel()
+            unlockWatchdogTask = nil
             pendingPasswordToSave = nil
+            didAutoPrompt = false
+        }
+        .onChange(of: sessionCoordinator.activeSessionID) { _, _ in
+            unlockWatchdogTask?.cancel()
+            unlockWatchdogTask = nil
+            isSubmitting = false
+            authError = nil
             didAutoPrompt = false
         }
         .onChange(of: sessionCoordinator.hostLockState) { _, newState in
             if newState == .unlockedActiveSession {
+                unlockWatchdogTask?.cancel()
+                unlockWatchdogTask = nil
                 if let toSave = pendingPasswordToSave, let key = unlockHostKey {
                     _ = MacUnlockCredentialStore.savePassword(toSave, for: key)
                     hasSavedPassword = true
@@ -1277,21 +1302,36 @@ private struct AppStreamLockedStateView: View {
     }
 
     @MainActor
+    private func scheduleUnlockReenable() {
+        unlockWatchdogTask?.cancel()
+        let submittedSession = sessionCoordinator.activeSessionID
+        unlockWatchdogTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled,
+                  sessionCoordinator.activeSessionID == submittedSession else { return }
+            isSubmitting = false
+        }
+    }
+
+    @MainActor
     private func submitBiometricUnlock() async {
         guard sessionCoordinator.canOfferRemoteUnlock,
               let key = unlockHostKey,
               !isSubmitting else { return }
+        let expectedSession = sessionCoordinator.activeSessionID
         authError = nil
         do {
             let stored = try await MacUnlockCredentialStore.authenticateAndLoadPassword(
                 for: key,
                 macName: sessionCoordinator.connectedHostName ?? "your Mac"
             )
+            // Re-verify session and lock state after the Face ID await.
+            guard sessionCoordinator.activeSessionID == expectedSession,
+                  unlockHostKey == key,
+                  sessionCoordinator.hostLockState == .lockedOrLoginWindow else { return }
             isSubmitting = true
             sessionCoordinator.sendUnlockPassword(stored)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                isSubmitting = false
-            }
+            scheduleUnlockReenable()
         } catch MacUnlockCredentialStore.AuthError.cancelled {
             // Leave the button ready.
         } catch {
@@ -1306,17 +1346,20 @@ private struct AppStreamLockedStateView: View {
         let submittedPassword = password
         let shouldSave = rememberForBiometric && MacUnlockCredentialStore.canAuthenticateDeviceOwner
         let hostKey = unlockHostKey
+        let expectedSession = sessionCoordinator.activeSessionID
         let biometry = MacUnlockCredentialStore.currentBiometry
         let macName = sessionCoordinator.connectedHostName ?? "your Mac"
 
-        var savedNow = false
         if shouldSave, let hostKey {
             do {
                 try await MacUnlockCredentialStore.authenticateDeviceOwner(
                     reason: "Save password for \(biometry.displayName) Unlock on \(macName)"
                 )
-                savedNow = MacUnlockCredentialStore.savePassword(submittedPassword, for: hostKey)
-                hasSavedPassword = savedNow
+                guard sessionCoordinator.activeSessionID == expectedSession,
+                      unlockHostKey == hostKey,
+                      sessionCoordinator.hostLockState == .lockedOrLoginWindow else { return }
+                let saved = MacUnlockCredentialStore.savePassword(submittedPassword, for: hostKey)
+                hasSavedPassword = saved
             } catch MacUnlockCredentialStore.AuthError.cancelled {
                 return
             } catch {
@@ -1328,16 +1371,9 @@ private struct AppStreamLockedStateView: View {
         isSubmitting = true
         password = ""
         sessionCoordinator.sendUnlockPassword(submittedPassword)
-
-        // A failed password intentionally produces no detailed authentication response. Re-enable
-        // the form after a short delay and purge a wrong saved password if the Mac stayed locked.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            isSubmitting = false
-            if sessionCoordinator.hostLockState == .lockedOrLoginWindow && savedNow, let hostKey {
-                MacUnlockCredentialStore.deletePassword(for: hostKey)
-                hasSavedPassword = false
-            }
-        }
+        // Re-enable the form after a short delay without ever auto-deleting a saved Keychain
+        // password on timeout (a slow host or network drop must not wipe valid credentials).
+        scheduleUnlockReenable()
     }
 }
 /// One app row. Compact, on a quiet grouped surface, with a consistent icon/name/context/affordance
@@ -1347,21 +1383,19 @@ struct AppStreamApplicationRow: View {
     let application: RemoteApplication
     let isFavorite: Bool
     let onOpen: () -> Void
-    private static let icons = NSCache<NSString, UIImage>()
+    @State private var icon: UIImage?
 
-    /// Resolve the image as the row appears. A task attached to a lazy row can be cancelled
-    /// while the list settles, leaving its placeholder in place until the row is recreated.
-    /// Include the payload in the cache key so a refreshed icon replaces the previous one.
-    private var icon: UIImage? {
-        guard let encoded = application.iconPNGBase64,
-              !encoded.isEmpty else { return nil }
-        let key = "\(application.id):\(encoded.count):\(encoded.hashValue)" as NSString
-        if let cached = Self.icons.object(forKey: key) { return cached }
-        guard let data = Data(base64Encoded: encoded),
-              let decoded = UIImage(data: data) else { return nil }
-        Self.icons.countLimit = 256
-        Self.icons.setObject(decoded, forKey: key)
-        return decoded
+    private static let icons: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 180
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+
+    private static func cacheKey(appID: String, encoded: String) -> NSString {
+        let digest = SHA256.hash(data: Data(encoded.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "\(appID):\(hex)" as NSString
     }
 
     /// A disclosure chevron belongs only where another selection level actually follows: an app
@@ -1448,6 +1482,26 @@ struct AppStreamApplicationRow: View {
             hasWindowChoices
                 ? "Opens the app. Long-press for more actions, including choosing a window."
                 : "Opens the app. Long-press for more actions.")
+        .task(id: "\(application.id):\(application.iconPNGBase64?.count ?? 0)") {
+            guard let encoded = application.iconPNGBase64, !encoded.isEmpty else {
+                icon = nil
+                return
+            }
+            let key = Self.cacheKey(appID: application.id, encoded: encoded)
+            if let cached = Self.icons.object(forKey: key) {
+                icon = cached
+                return
+            }
+            let decoded = await Task.detached(priority: .utility) { () -> (UIImage, Int)? in
+                guard let data = Data(base64Encoded: encoded),
+                      let image = UIImage(data: data) else { return nil }
+                let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
+                return (image, cost)
+            }.value
+            guard !Task.isCancelled, let (image, cost) = decoded else { return }
+            Self.icons.setObject(image, forKey: key, cost: cost)
+            icon = image
+        }
     }
 }
 

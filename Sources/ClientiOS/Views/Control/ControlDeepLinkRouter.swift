@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import ScreenSharingRFB
+import SharedModels
 import UIKit
 
 /// Routes Home Screen Quick Actions, Siri / Shortcuts `OpenComputerIntent`, and `vampcontrol://`
@@ -20,15 +21,41 @@ final class ControlDeepLinkRouter: ObservableObject {
     }
 
     @Published private(set) var pendingRequest: Request?
+    @Published private(set) var pendingRequiresConfirmation = false
+    private var deferredColdLaunchRequest: Request?
+    private var deferredRequiresConfirmation = false
+    private(set) var isStoreReady = false
 
     private init() {}
 
-    func submit(_ request: Request) {
+    func submit(_ request: Request, requiresConfirmation: Bool = false) {
+        if !isStoreReady, case .connectByID = request {
+            deferredColdLaunchRequest = request
+            deferredRequiresConfirmation = requiresConfirmation
+            return
+        }
+        pendingRequiresConfirmation = requiresConfirmation
         pendingRequest = request
     }
 
+    /// Releases any cold-launch Quick Action once `HostsListViewModel` / `ScreenSharingLibraryViewModel`
+    /// have finished loading saved computers.
+    func markStoreReady() {
+        isStoreReady = true
+        if let deferred = deferredColdLaunchRequest {
+            deferredColdLaunchRequest = nil
+            let needsConfirm = deferredRequiresConfirmation
+            deferredRequiresConfirmation = false
+            pendingRequiresConfirmation = needsConfirm
+            pendingRequest = deferred
+        }
+    }
+
     func consume() -> Request? {
-        defer { pendingRequest = nil }
+        defer {
+            pendingRequest = nil
+            pendingRequiresConfirmation = false
+        }
         return pendingRequest
     }
 
@@ -70,37 +97,97 @@ final class ControlDeepLinkRouter: ObservableObject {
             guard let rawHost = Self.sanitize(query["host"]),
                   !rawHost.isEmpty,
                   let parsed = SavedScreenSharingHost.parseAddress(rawHost),
-                  RFBNetworkSecurityPolicy.isPrivateOrLoopbackHost(parsed.hostname) else {
+                  Self.isAllowedPrivateOrTailnetHost(parsed.hostname) else {
                 return false
             }
-            let explicitPort = query["port"].flatMap(UInt16.init)
+            let finalPort: UInt16
+            if let rawPort = query["port"] {
+                guard let parsedPort = Self.parseStrictPort(rawPort) else { return false }
+                finalPort = parsedPort
+            } else {
+                finalPort = parsed.port
+            }
             submit(.screenSharingEndpoint(
                 hostname: parsed.hostname,
-                port: (explicitPort ?? 0) > 0 ? explicitPort! : parsed.port,
+                port: finalPort,
                 username: Self.sanitize(query["user"]),
                 displayName: Self.sanitize(query["name"])
             ))
             return true
 
         case "sync":
-            guard let address = Self.sanitize(query["address"]),
-                  !address.isEmpty else {
+            guard let rawAddress = Self.sanitize(query["address"]),
+                  !rawAddress.isEmpty else {
                 return false
             }
-            submit(.syncAddress(address))
+            guard let (host, port) = Self.parseSyncAddress(rawAddress),
+                  Self.isAllowedPrivateOrTailnetHost(host) else {
+                return false
+            }
+            let normalized = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]:\(port)" : "\(host):\(port)"
+            // URL-originated Sync connections always require explicit user confirmation.
+            submit(.syncAddress(normalized), requiresConfirmation: true)
             return true
 
         case "sleep":
-            submit(.sleepComputer(Self.sanitize(query["name"])))
+            // Power/security actions from URLs always require explicit confirmation.
+            submit(.sleepComputer(Self.sanitize(query["name"])), requiresConfirmation: true)
             return true
 
         case "lock":
-            submit(.lockComputer(Self.sanitize(query["name"])))
+            submit(.lockComputer(Self.sanitize(query["name"])), requiresConfirmation: true)
             return true
 
         default:
             return false
         }
+    }
+
+    private static func parseStrictPort(_ raw: String) -> UInt16? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = UInt16(trimmed),
+              value > 0 else {
+            return nil
+        }
+        return value
+    }
+
+    private static func parseSyncAddress(_ raw: String) -> (host: String, port: UInt16)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("[") {
+            guard let close = trimmed.firstIndex(of: "]") else { return nil }
+            let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
+            guard !host.isEmpty else { return nil }
+            let remainder = trimmed[trimmed.index(after: close)...]
+            if remainder.isEmpty {
+                return (host, 9471)
+            }
+            guard remainder.hasPrefix(":"),
+                  let port = parseStrictPort(String(remainder.dropFirst())) else {
+                return nil
+            }
+            return (host, port)
+        }
+        if let colon = trimmed.lastIndex(of: ":") {
+            let before = String(trimmed[..<colon])
+            // Multiple colons without brackets => bare IPv6 literal with default port.
+            if before.contains(":") {
+                return (trimmed, 9471)
+            }
+            let after = String(trimmed[trimmed.index(after: colon)...])
+            guard !before.isEmpty, let port = parseStrictPort(after) else { return nil }
+            return (before, port)
+        }
+        return (trimmed, 9471)
+    }
+
+    private static func isAllowedPrivateOrTailnetHost(_ host: String) -> Bool {
+        RFBNetworkSecurityPolicy.isPrivateOrLoopbackHost(host)
+            || VampDistributionPolicy.isTailscaleHost(host)
+            || VampDistributionPolicy.isTailnetDestination(host)
     }
 
     private static func sanitize(_ raw: String?) -> String? {
@@ -127,25 +214,32 @@ final class ControlDeepLinkRouter: ObservableObject {
 
     static let quickActionType = "com.mesutcy.remotedesktop.ios.connectMac"
 
-    /// Refreshes Home Screen Quick Actions with up to 4 recent Macs (Screen Sharing + Sync).
+    /// Refreshes Home Screen Quick Actions with up to 4 recent Macs across both Sync and Screen Sharing,
+    /// ranked by `lastConnected` (falling back to availability/lastSeen).
     static func updateQuickActions(
         syncHosts: [DiscoveredHostRow],
-        screenSharingHosts: [SavedScreenSharingHost]
+        screenSharingHosts: [SavedScreenSharingHost],
+        syncLastConnected: [UUID: Date] = [:]
     ) {
         struct Entry {
             let id: UUID
             let title: String
             let subtitle: String
             let symbol: String
+            let recency: Date
+            let isAvailable: Bool
         }
 
         var entries: [Entry] = []
         for host in syncHosts where host.isSaved || host.isAvailable {
+            let recency = syncLastConnected[host.id] ?? (host.isSaved ? host.lastSeen : .distantPast)
             entries.append(Entry(
                 id: host.id,
                 title: host.title,
                 subtitle: "Vamp Sync",
-                symbol: "macwindow.on.rectangle"
+                symbol: "macwindow.on.rectangle",
+                recency: recency,
+                isAvailable: host.isAvailable
             ))
         }
         for host in screenSharingHosts {
@@ -153,11 +247,23 @@ final class ControlDeepLinkRouter: ObservableObject {
                 id: host.id,
                 title: host.displayName,
                 subtitle: "Screen Sharing",
-                symbol: "display"
+                symbol: "display",
+                recency: host.lastConnected ?? .distantPast,
+                isAvailable: false
             ))
         }
 
-        UIApplication.shared.shortcutItems = entries.prefix(4).map { entry in
+        let sorted = entries.sorted { lhs, rhs in
+            if lhs.recency != rhs.recency {
+                return lhs.recency > rhs.recency
+            }
+            if lhs.isAvailable != rhs.isAvailable {
+                return lhs.isAvailable
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+
+        UIApplication.shared.shortcutItems = sorted.prefix(4).map { entry in
             UIApplicationShortcutItem(
                 type: quickActionType,
                 localizedTitle: entry.title,

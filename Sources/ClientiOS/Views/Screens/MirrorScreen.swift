@@ -98,18 +98,10 @@ struct MirrorFullscreenStreamView: View {
     @State private var showsControlsHelp = false
     @State private var showsFullGuide = false
     @AppStorage(ControlGuidanceKeys.sessionTipSeen) private var sessionTipSeen = false
-    @State private var unlockPasswordText = ""
-    @State private var isUnlockSubmitting = false
-    /// The host never reports an unlock result; set when the Mac is still locked afterwards.
-    @State private var unlockDidNotTake = false
-    @State private var rememberUnlockPassword = true
-    @State private var pendingUnlockPasswordToSave: String?
-    @State private var unlockAuthError: String?
-    @State private var showsManualUnlockField = false
-    @State private var confirmsForgetUnlockPassword = false
-    @State private var didAutoPromptBiometricUnlock = false
-    @State private var hasSavedUnlockPassword = false
-    @State private var unlockWatchdogTask: Task<Void, Never>?
+    @State private var sleepCloseTask: Task<Void, Never>?
+    @State private var shareScreenshotURL: URL?
+    @State private var isShareSheetPresented = false
+    @State private var currentFold: ControlFold?
     @State private var screenshotStatus = ""
     @State private var transientStatusTask: Task<Void, Never>?
     @State private var showScreenAITools = false
@@ -187,7 +179,7 @@ struct MirrorFullscreenStreamView: View {
             && !isFullScreenTrackpadOnly
             && !pictureInPicture.isActive
             && sessionCoordinator.hostLockState != .lockedOrLoginWindow
-            && fold?.isHalfOpen != true {
+            && currentFold?.isHalfOpen != true {
             VStack(spacing: 8) {
                 Button(action: toggleMultiDisplay) {
                     Label(multiActive ? "Showing All Displays" : "Show All Displays",
@@ -290,6 +282,12 @@ struct MirrorFullscreenStreamView: View {
 #endif
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: resolvedFold?.isHalfOpen)
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: resolvedFold?.isVertical)
+            .onAppear {
+                currentFold = resolvedFold
+            }
+            .onChange(of: resolvedFold) { _, newFold in
+                currentFold = newFold
+            }
             .onChange(of: resolvedFold?.isHalfOpen) { wasHalfOpen, halfOpen in
                 if halfOpen == true {
                     deckLearned = true
@@ -417,10 +415,6 @@ struct MirrorFullscreenStreamView: View {
                 return true
             } isTargeted: { targeted in
                 isFileDropTargeted = targeted
-            }
-            .onDisappear {
-                let connected = sessionCoordinator.phase == .receiving || sessionCoordinator.phase == .waitingForMedia
-                exitMultiDisplay(notifyHost: connected)
             }
             .onAppear {
                 lastVideoViewSize = proxy.size
@@ -551,20 +545,9 @@ struct MirrorFullscreenStreamView: View {
                 interactionVM.updateForConnectionState(state)
             }
         }
-        .onChangeCompat(of: sessionCoordinator.hostLockState) { newState in
-            if newState == .unlockedActiveSession {
-                unlockWatchdogTask?.cancel()
-                unlockWatchdogTask = nil
-                pendingUnlockPasswordToSave = nil
-                unlockPasswordText = ""
-                isUnlockSubmitting = false
-                unlockDidNotTake = false
-                unlockAuthError = nil
-                showsManualUnlockField = false
-                didAutoPromptBiometricUnlock = false
-            }
-        }
         .onChangeCompat(of: sessionCoordinator.activeSessionID) { sessionID in
+            sleepCloseTask?.cancel()
+            sleepCloseTask = nil
             interactionVM.sessionID = sessionID
             if let sessionID {
                 terminalSession.activate(sessionID: sessionID, send: { [weak sessionCoordinator = sessionCoordinator] env in
@@ -659,6 +642,8 @@ struct MirrorFullscreenStreamView: View {
         }
 #endif
         .onDisappear {
+            let connected = sessionCoordinator.phase == .receiving || sessionCoordinator.phase == .waitingForMedia
+            exitMultiDisplay(notifyHost: connected)
             activeDeckMode = nil
 #if os(iOS)
             if dictation.isRecording { dictation.cancel() }
@@ -682,8 +667,8 @@ struct MirrorFullscreenStreamView: View {
                 terminalSession.deactivate()
             }
             clipboardSync.deactivate()
-            unlockWatchdogTask?.cancel()
-            unlockWatchdogTask = nil
+            sleepCloseTask?.cancel()
+            sleepCloseTask = nil
             transferAutoDismissTask?.cancel()
             transferAutoDismissTask = nil
             fileTransfer.stopObserving()
@@ -691,6 +676,13 @@ struct MirrorFullscreenStreamView: View {
             sessionCoordinator.onTerminalReady = nil
             sessionCoordinator.onTerminalClose = nil
             sessionCoordinator.onClipboardSync = nil
+        }
+        .onChange(of: isDeckOpen) { _, open in
+            if open {
+                sleepCloseTask?.cancel()
+                sleepCloseTask = nil
+                NotificationCenter.default.post(name: .mirrorStopMomentum, object: nil)
+            }
         }
         .onChange(of: shouldPauseBluetoothKeyboard) { _, paused in
             bluetoothInput.sink = paused ? nil : interactionVM
@@ -705,13 +697,21 @@ struct MirrorFullscreenStreamView: View {
                 onSendKey: { keyCode in
                     interactionVM.sendKey(keyCode: keyCode, action: .down)
                     interactionVM.sendKey(keyCode: keyCode, action: .up)
-                }
+                },
+                allowsRemoteInput: effectiveSessionMode != .viewOnly
             )
         }
+#if canImport(UIKit) && !os(macOS)
+        .sheet(isPresented: $isShareSheetPresented) {
+            if let url = shareScreenshotURL {
+                ControlShareSheet(items: [url])
+            }
+        }
+#endif
         .sheet(isPresented: $showsControlsHelp) {
             ControlSessionControlsSheet(
                 isViewOnly: effectiveSessionMode == .viewOnly,
-                isDeckMode: fold?.isHalfOpen == true,
+                isDeckMode: currentFold?.isHalfOpen == true,
                 onOpenFullGuide: {
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(250))
@@ -852,7 +852,7 @@ struct MirrorFullscreenStreamView: View {
     private var shouldPauseBluetoothKeyboard: Bool {
         sessionCoordinator.isRecoveringTransport ||
         activeDeckMode == .systemKeyboard
-            || duoDeckMode == .systemKeyboard
+            || (currentFold?.isHalfOpen == true && duoDeckMode == .systemKeyboard)
             || isTerminalModePresented
             || showScreenAITools
             || isBluetoothStatusPresented
@@ -1469,7 +1469,6 @@ struct MirrorFullscreenStreamView: View {
                 y: (geo.size.height - fitted.height) / 2,
                 width: fitted.width,
                 height: fitted.height)
-            let _ = cursorModel.setSurface(size: geo.size, contentRect: fittedRect)
             VideoFrameRendererView(
                 pixelBuffer: rendererVM.latestPixelBuffer,
                 displayMode: interactionVM.displayMode,
@@ -1477,6 +1476,18 @@ struct MirrorFullscreenStreamView: View {
                 pictureInPicture: pictureInPicture,
                 letterbox: isPaper ? .clear : .black
             )
+                .onAppear {
+                    cursorModel.setSurface(size: geo.size, contentRect: fittedRect)
+                }
+                .onChange(of: geo.size) { _, newSize in
+                    let s = min(newSize.width / host.width, newSize.height / host.height)
+                    let f = CGSize(width: max(host.width * s, 1), height: max(host.height * s, 1))
+                    let r = CGRect(x: (newSize.width - f.width) / 2, y: (newSize.height - f.height) / 2, width: f.width, height: f.height)
+                    cursorModel.setSurface(size: newSize, contentRect: r)
+                }
+                .onChange(of: fittedRect) { _, newRect in
+                    cursorModel.setSurface(size: geo.size, contentRect: newRect)
+                }
                 .aspectRatio(host, contentMode: .fit)
                 .frame(width: fitted.width, height: fitted.height)
                 .scaleEffect(previewZoom, anchor: .center)
@@ -1585,13 +1596,13 @@ struct MirrorFullscreenStreamView: View {
         .padding(6)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Self.modernPanel.opacity(0.94))
+                .fill(isPaper ? ControlPaper.sheet.opacity(0.96) : Self.modernPanel.opacity(0.94))
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(ControlDesign.chrome.opacity(0.08), lineWidth: 1)
+                        .strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.chrome.opacity(0.08), lineWidth: isPaper ? 1.2 : 1)
                 )
         )
-        .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
+        .shadow(color: .black.opacity(isPaper ? 0.14 : 0.4), radius: isPaper ? 10 : 16, y: isPaper ? 4 : 8)
     }
 
     private func modernModeButton(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -1720,10 +1731,10 @@ struct MirrorFullscreenStreamView: View {
         .padding(.horizontal, 10)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Self.modernPanel.opacity(0.94))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(ControlDesign.chrome.opacity(0.08), lineWidth: 1))
+                .fill(isPaper ? ControlPaper.sheet.opacity(0.96) : Self.modernPanel.opacity(0.94))
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.chrome.opacity(0.08), lineWidth: isPaper ? 1.2 : 1))
         )
-        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+        .shadow(color: .black.opacity(isPaper ? 0.12 : 0.35), radius: isPaper ? 8 : 14, y: isPaper ? 3 : 6)
     }
 
     private func modernBarButton(icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -1760,377 +1771,14 @@ struct MirrorFullscreenStreamView: View {
         environment.prefersViewOnly || sessionCoordinator.sessionMode == .viewOnly ? .viewOnly : .fullControl
     }
 
-    private var unlockHostKey: String? {
-        if let fp = sessionCoordinator.connectedHostFingerprint, !fp.isEmpty {
-            return "sync:\(fp)"
-        }
-        if let id = sessionCoordinator.lastEndpoint?.id {
-            return "sync:\(id.uuidString)"
-        }
-        if let name = sessionCoordinator.connectedHostName, !name.isEmpty {
-            return "sync:\(name)"
-        }
-        return nil
-    }
-
     private var hostLockedOverlay: some View {
-        let canUnlock = sessionCoordinator.canOfferRemoteUnlock && effectiveSessionMode != .viewOnly
-        let biometry = MacUnlockCredentialStore.currentBiometry
-        let macName = sessionCoordinator.connectedHostName ?? "Your Mac"
-        let showBiometricCard = canUnlock && hasSavedUnlockPassword && !showsManualUnlockField && MacUnlockCredentialStore.canAuthenticateDeviceOwner
-        return ZStack {
-            ControlDesign.chromeGround(0.84).ignoresSafeArea()
-            RadialGradient(
-                colors: [ControlDesign.primary.opacity(0.16), .clear],
-                center: .top,
-                startRadius: 20,
-                endRadius: 340
-            )
-            .ignoresSafeArea()
-
-            GeometryReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        Spacer(minLength: max(deviceSafeAreaInsets.top, proxy.safeAreaInsets.top, 20) + 16)
-
-                        VStack(spacing: 18) {
-                            ZStack {
-                                Circle()
-                                    .fill(ControlDesign.primary.opacity(0.18))
-                                    .frame(width: 60, height: 60)
-                                    .overlay {
-                                        Circle()
-                                            .strokeBorder(ControlDesign.primary.opacity(0.38), lineWidth: 1)
-                                    }
-                                Image(systemName: showBiometricCard ? biometry.symbolName : "lock.fill")
-                                    .font(.system(size: 26, weight: .medium))
-                                    .foregroundStyle(ControlDesign.primary)
-                            }
-                            .accessibilityHidden(true)
-
-                            VStack(spacing: 8) {
-                                Text("Unlock your Mac")
-                                    .font(.title2.weight(.bold))
-                                    .foregroundStyle(ControlDesign.chrome)
-
-                                HStack(spacing: 6) {
-                                    Image(systemName: "laptopcomputer")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(ControlDesign.primary)
-                                    Text(macName)
-                                        .font(.caption.weight(.semibold).monospaced())
-                                        .foregroundStyle(ControlDesign.chrome.opacity(0.9))
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(ControlDesign.chrome.opacity(0.08), in: Capsule())
-                                .overlay {
-                                    Capsule().strokeBorder(ControlDesign.chrome.opacity(0.12), lineWidth: 0.6)
-                                }
-                            }
-
-                            if !canUnlock {
-                                Text("Unlock your Mac directly to resume this session.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(ControlDesign.chrome.opacity(0.75))
-                                    .multilineTextAlignment(.center)
-                            } else if showBiometricCard {
-                                Text("Authenticate with \(biometry.displayName) to unlock \(macName).")
-                                    .font(.subheadline)
-                                    .foregroundStyle(ControlDesign.chrome.opacity(0.72))
-                                    .multilineTextAlignment(.center)
-
-                                ControlPrimaryButton(
-                                    title: isUnlockSubmitting ? "Unlocking…" : "Unlock with \(biometry.displayName)",
-                                    symbol: biometry.symbolName,
-                                    isDisabled: isUnlockSubmitting,
-                                    fillsWidth: true
-                                ) {
-                                    Task { await submitBiometricUnlock() }
-                                }
-
-                                if let unlockAuthError {
-                                    Text(unlockAuthError)
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-                                if unlockDidNotTake && !isUnlockSubmitting {
-                                    Text("The Mac is still locked. Your saved password may have changed.")
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-
-                                HStack(spacing: 20) {
-                                    Button("Enter Password") {
-                                        AppHaptics.selection()
-                                        unlockAuthError = nil
-                                        showsManualUnlockField = true
-                                    }
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(ControlDesign.chrome.opacity(0.88))
-                                    .frame(minHeight: ControlDesign.minTouchTarget)
-
-                                    Button("Forget Saved") {
-                                        AppHaptics.selection()
-                                        confirmsForgetUnlockPassword = true
-                                    }
-                                    .confirmationDialog("Forget the saved password?", isPresented: $confirmsForgetUnlockPassword, titleVisibility: .visible) {
-                                        Button("Forget Password", role: .destructive) {
-                                            if let key = unlockHostKey {
-                                                MacUnlockCredentialStore.deletePassword(for: key)
-                                            }
-                                            hasSavedUnlockPassword = false
-                                            showsManualUnlockField = true
-                                            unlockAuthError = nil
-                                        }
-                                    } message: {
-                                        Text("You’ll type your Mac password to unlock \(macName) next time.")
-                                    }
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(ControlDesign.chrome.opacity(0.55))
-                                    .frame(minHeight: ControlDesign.minTouchTarget)
-                                }
-                            } else {
-                                Text("Enter your Mac login password to unlock remotely.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(ControlDesign.chrome.opacity(0.72))
-                                    .multilineTextAlignment(.center)
-
-                                HStack(spacing: 10) {
-                                    Image(systemName: "key.fill")
-                                        .font(.subheadline)
-                                        .foregroundStyle(ControlDesign.chrome.opacity(0.45))
-                                    SecureField(
-                                        "",
-                                        text: $unlockPasswordText,
-                                        prompt: Text("Mac login password").foregroundStyle(ControlDesign.chrome.opacity(0.42))
-                                    )
-                                    .font(.body)
-                                    .textContentType(.password)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .submitLabel(.go)
-                                    .privacySensitive()
-                                    .foregroundStyle(ControlDesign.chrome)
-                                    .tint(ControlDesign.primary)
-                                    .onSubmit { Task { await submitUnlock() } }
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .background(ControlDesign.chrome.opacity(0.09), in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
-                                        .strokeBorder(ControlDesign.chrome.opacity(0.16), lineWidth: 0.75)
-                                }
-
-                                if MacUnlockCredentialStore.canAuthenticateDeviceOwner {
-                                    Toggle(isOn: $rememberUnlockPassword) {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: biometry.symbolName)
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(rememberUnlockPassword ? ControlDesign.primary : ControlDesign.chrome.opacity(0.55))
-                                            Text("Save for \(biometry.displayName) Unlock")
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(ControlDesign.chrome.opacity(0.9))
-                                        }
-                                    }
-                                    .toggleStyle(.switch)
-                                    .tint(ControlDesign.primary)
-                                }
-
-                                if let unlockAuthError {
-                                    Text(unlockAuthError)
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-                                if unlockDidNotTake && !isUnlockSubmitting {
-                                    Text("The Mac is still locked. Check the password and try again.")
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-
-                                ControlPrimaryButton(
-                                    title: isUnlockSubmitting
-                                        ? "Unlocking…"
-                                        : (rememberUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner
-                                           ? "Unlock & Save \(biometry.displayName)"
-                                           : "Unlock Mac"),
-                                    symbol: rememberUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner
-                                        ? biometry.symbolName
-                                        : "lock.open.fill",
-                                    isDisabled: unlockPasswordText.isEmpty || isUnlockSubmitting,
-                                    fillsWidth: true
-                                ) {
-                                    Task { await submitUnlock() }
-                                }
-
-                                if hasSavedUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner {
-                                    Button {
-                                        AppHaptics.selection()
-                                        showsManualUnlockField = false
-                                        Task { await submitBiometricUnlock() }
-                                    } label: {
-                                        Label("Use \(biometry.displayName) instead", systemImage: biometry.symbolName)
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(ControlDesign.chrome.opacity(0.88))
-                                    }
-                                    .frame(minHeight: ControlDesign.minTouchTarget)
-                                }
-                            }
-
-                            Divider().overlay(ControlDesign.chrome.opacity(0.10))
-
-                            HStack(spacing: 10) {
-                                Button {
-                                    AppHaptics.selection()
-                                    sessionCoordinator.sendConnectionProbe()
-                                } label: {
-                                    Label("Refresh", systemImage: "arrow.clockwise")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(ControlDesign.chrome.opacity(0.9))
-                                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                                        .background(ControlDesign.chrome.opacity(0.08), in: Capsule())
-                                        .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.12), lineWidth: 0.6) }
-                                }
-                                .buttonStyle(ControlPressStyle())
-
-                                Button {
-                                    AppHaptics.selection()
-                                    (onMinimize ?? onClose)()
-                                } label: {
-                                    Text(onMinimize != nil ? "Back to Macs" : "Disconnect")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(ControlDesign.chrome.opacity(0.75))
-                                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                                        .background(ControlDesign.chrome.opacity(0.05), in: Capsule())
-                                        .overlay { Capsule().strokeBorder(ControlDesign.chrome.opacity(0.10), lineWidth: 0.6) }
-                                }
-                                .buttonStyle(ControlPressStyle())
-                            }
-                        }
-                        .padding(24)
-                        .frame(maxWidth: 344)
-                        .background(Color(red: 0.11, green: 0.115, blue: 0.13).opacity(0.92), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                                .strokeBorder(ControlDesign.chrome.opacity(0.12), lineWidth: 0.8)
-                        }
-                        .shadow(color: .black.opacity(0.5), radius: 32, y: 16)
-                        .padding(.horizontal, 20)
-
-                        Spacer(minLength: max(deviceSafeAreaInsets.bottom, proxy.safeAreaInsets.bottom, 24) + 16)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-                }
-                .scrollDismissesKeyboard(.interactively)
-            }
-        }
-        .fontDesign(.default)
-        .task(id: unlockHostKey) {
-            refreshSavedUnlockState()
-            if canUnlock,
-               hasSavedUnlockPassword,
-               !showsManualUnlockField,
-               !didAutoPromptBiometricUnlock,
-               MacUnlockCredentialStore.canAuthenticateDeviceOwner {
-                didAutoPromptBiometricUnlock = true
-                await submitBiometricUnlock()
-            }
-        }
-        .onDisappear {
-            didAutoPromptBiometricUnlock = false
-        }
-    }
-
-    private func refreshSavedUnlockState() {
-        if let key = unlockHostKey {
-            hasSavedUnlockPassword = MacUnlockCredentialStore.hasSavedPassword(for: key)
-        } else {
-            hasSavedUnlockPassword = false
-        }
-    }
-
-    @MainActor
-    private func submitBiometricUnlock() async {
-        guard sessionCoordinator.canOfferRemoteUnlock,
-              effectiveSessionMode != .viewOnly,
-              let key = unlockHostKey,
-              !isUnlockSubmitting else { return }
-        unlockAuthError = nil
-        unlockDidNotTake = false
-        do {
-            let password = try await MacUnlockCredentialStore.authenticateAndLoadPassword(
-                for: key,
-                macName: sessionCoordinator.connectedHostName ?? "your Mac"
-            )
-            AppHaptics.selection()
-            isUnlockSubmitting = true
-            sessionCoordinator.sendUnlockPassword(password)
-            unlockWatchdogTask?.cancel()
-            unlockWatchdogTask = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(4))
-                guard !Task.isCancelled else { return }
-                isUnlockSubmitting = false
-                unlockDidNotTake = sessionCoordinator.hostLockState == .lockedOrLoginWindow
-            }
-        } catch MacUnlockCredentialStore.AuthError.cancelled {
-            // User dismissed Face ID — leave button ready.
-        } catch {
-            unlockAuthError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func submitUnlock() async {
-        guard sessionCoordinator.canOfferRemoteUnlock,
-              effectiveSessionMode != .viewOnly,
-              !unlockPasswordText.isEmpty,
-              !isUnlockSubmitting else { return }
-        unlockDidNotTake = false
-        unlockAuthError = nil
-        let password = unlockPasswordText
-        let shouldSave = rememberUnlockPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner
-        let hostKey = unlockHostKey
-        let biometry = MacUnlockCredentialStore.currentBiometry
-        let macName = sessionCoordinator.connectedHostName ?? "your Mac"
-
-        var savedNow = false
-        if shouldSave, let hostKey {
-            do {
-                try await MacUnlockCredentialStore.authenticateDeviceOwner(
-                    reason: "Save password for \(biometry.displayName) Unlock on \(macName)"
-                )
-                savedNow = MacUnlockCredentialStore.savePassword(password, for: hostKey)
-                hasSavedUnlockPassword = savedNow
-            } catch MacUnlockCredentialStore.AuthError.cancelled {
-                return
-            } catch {
-                unlockAuthError = error.localizedDescription
-                return
-            }
-        }
-
-        isUnlockSubmitting = true
-        unlockPasswordText = ""
-        sessionCoordinator.sendUnlockPassword(password)
-        unlockWatchdogTask?.cancel()
-        unlockWatchdogTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            isUnlockSubmitting = false
-            let stillLocked = sessionCoordinator.hostLockState == .lockedOrLoginWindow
-            unlockDidNotTake = stillLocked
-            if stillLocked && savedNow, let hostKey {
-                // Wrong password — don't retain it in Keychain.
-                MacUnlockCredentialStore.deletePassword(for: hostKey)
-                hasSavedUnlockPassword = false
-            }
-        }
+        HostLockedUnlockView(
+            sessionCoordinator: sessionCoordinator,
+            isViewOnly: effectiveSessionMode == .viewOnly,
+            topSafeInset: deviceSafeAreaInsets.top,
+            bottomSafeInset: deviceSafeAreaInsets.bottom,
+            onLeave: onMinimize ?? onClose
+        )
     }
 
     private func captureScreenshot() {
@@ -2140,9 +1788,24 @@ struct MirrorFullscreenStreamView: View {
         }
         do {
             let url = try screenshotService.capture(pixelBuffer: pixelBuffer)
+            shareScreenshotURL = url
             showTransientStatus(String(localized: "Screenshot saved: \(url.lastPathComponent)"))
         } catch {
             showTransientStatus(String(localized: "Couldn’t save the screenshot"))
+        }
+    }
+
+    private func shareScreenshot() {
+        guard let pixelBuffer = activeVideoRenderer.latestPixelBuffer else {
+            showTransientStatus(String(localized: "No picture to share yet"))
+            return
+        }
+        do {
+            let url = try screenshotService.capture(pixelBuffer: pixelBuffer)
+            shareScreenshotURL = url
+            isShareSheetPresented = true
+        } catch {
+            showTransientStatus(String(localized: "Couldn’t prepare the screenshot"))
         }
     }
 
@@ -2510,6 +2173,12 @@ struct MirrorFullscreenStreamView: View {
                 viewportOffset = .zero
             }
             ControlMenuItem.action(String(localized: "Take screenshot"), systemImage: "camera") { captureScreenshot() }
+            ControlMenuItem.action(String(localized: "Share screenshot"), systemImage: "square.and.arrow.up") { shareScreenshot() }
+            ControlMenuItem.action(
+                annotationStore.isVisible ? String(localized: "Hide Markup") : String(localized: "Annotate (Local)"),
+                systemImage: annotationStore.isVisible ? "pencil.slash" : "pencil.tip"
+            ) { AppHaptics.selection(); annotationStore.isVisible.toggle() }
+            ControlMenuItem.action(String(localized: "Screen AI"), systemImage: "sparkles") { AppHaptics.selection(); showScreenAITools = true }
         }
         if RemotePictureInPictureController.isSupported {
             ControlMenuItem.action(
@@ -2588,7 +2257,10 @@ struct MirrorFullscreenStreamView: View {
                         AppHaptics.selection()
                         if sessionCoordinator.sendShortcut(.sleepMac) {
                             showTransientStatus(String(localized: "Putting Mac to sleep…"))
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            sleepCloseTask?.cancel()
+                            sleepCloseTask = Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(1))
+                                guard !Task.isCancelled else { return }
                                 onClose()
                             }
                         }
@@ -3069,72 +2741,6 @@ struct MirrorFullscreenStreamView: View {
     }
 #endif
 
-    private var chromeDivider: some View {
-        Rectangle()
-            .fill(ControlDesign.chrome.opacity(0.18))
-            .frame(width: 1, height: 22)
-            .padding(.horizontal, 6)
-    }
-
-    @ViewBuilder
-    private func chromeIconButton(
-        systemName: String,
-        isActive: Bool = false,
-        isDimmed: Bool = false,
-        accent: Color = ControlDesign.chrome,
-        isDestructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            chromeIconLabel(
-                systemName: systemName,
-                isActive: isActive,
-                isDimmed: isDimmed,
-                accent: accent,
-                isDestructive: isDestructive
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func chromeIconLabel(
-        systemName: String,
-        isActive: Bool,
-        isDimmed: Bool,
-        accent: Color,
-        isDestructive: Bool
-    ) -> some View {
-        ZStack {
-            if isDestructive {
-                Circle()
-                    .fill(Color.red.opacity(0.95))
-                    .frame(width: 30, height: 30)
-            }
-            Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(chromeIconForeground(
-                    isActive: isActive,
-                    isDimmed: isDimmed,
-                    accent: accent,
-                    isDestructive: isDestructive
-                ))
-        }
-        .frame(width: 44, height: 44)
-        .contentShape(Circle())
-    }
-
-    private func chromeIconForeground(
-        isActive: Bool,
-        isDimmed: Bool,
-        accent: Color,
-        isDestructive: Bool
-    ) -> Color {
-        if isDestructive { return .white }
-        if isDimmed { return ControlDesign.chrome.opacity(0.38) }
-        if isActive { return accent }
-        return ControlDesign.chrome.opacity(0.82)
-    }
-
     private var displayVMRequiresKeyboard: Bool {
         switch sessionCoordinator.phase {
         case .receiving, .waitingForMedia:
@@ -3187,21 +2793,6 @@ struct MirrorFullscreenStreamView: View {
                 fallbackID: displayLayoutViewModel.hostSelectedDisplayID
             )
         }
-    }
-
-    private func displayModeButton(
-        _ mode: DisplayMappingEngine.DisplayMode,
-        label: LocalizedStringKey,
-        systemImage: String
-    ) -> some View {
-        Button {
-            AppHaptics.selection()
-            resetModernZoom()
-            interactionVM.displayMode = mode
-        } label: {
-            Label(label, systemImage: interactionVM.displayMode == mode ? "checkmark" : systemImage)
-        }
-        .disabled(interactionVM.displayMode == mode)
     }
 
     /// Pinch-to-zoom on the video layer. Extracted so the gesture builder stays inside
@@ -3308,26 +2899,30 @@ private struct MirrorVideoPlaceholder: View {
 #endif
 
 private struct MirrorHUD: View {
+    @Environment(\.isPaper) private var isPaper
     let isDismissible: Bool
     let fps: String
     let latency: String
     let bandwidth: String
     let onClose: (() -> Void)?
 
+    private var labelInk: Color { isPaper ? ControlPaper.ink.opacity(0.65) : PR.dim }
+    private var valueInk: Color { isPaper ? ControlPaper.ink : PR.accent }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Text("stats")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundColor(PR.dim)
+                    .foregroundColor(labelInk)
                 Spacer(minLength: 0)
                 if isDismissible, let onClose {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
                             .font(.system(size: 8, weight: .bold))
-                            .foregroundColor(PR.dim)
+                            .foregroundColor(labelInk)
                             .frame(width: 20, height: 20)
-                            .background(ControlDesign.chrome.opacity(0.08), in: Circle())
+                            .background((isPaper ? ControlPaper.ink : ControlDesign.chrome).opacity(0.08), in: Circle())
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -3342,22 +2937,43 @@ private struct MirrorHUD: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(ControlDesign.chromeGround(0.62))
+        .background(isPaper ? ControlPaper.sheet.opacity(0.95) : ControlDesign.chromeGround(0.62))
         .clipShape(RoundedRectangle(cornerRadius: PR.r6))
+        .overlay {
+            if isPaper {
+                RoundedRectangle(cornerRadius: PR.r6)
+                    .strokeBorder(ControlPaper.ink.opacity(0.45), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private func hudLine(_ key: String, _ value: String) -> some View {
         HStack(spacing: 6) {
             Text(key)
                 .font(.system(size: 9, design: .monospaced))
-                .foregroundColor(PR.dim)
+                .foregroundColor(labelInk)
             Text(value)
                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.accent)
+                .foregroundColor(valueInk)
                 .monospacedDigit()
         }
     }
 }
+
+extension Notification.Name {
+    static let mirrorStopMomentum = Notification.Name("mirror.stop.momentum")
+}
+
+#if canImport(UIKit) && !os(macOS)
+struct ControlShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+#endif
 
 #if canImport(UIKit) && !os(macOS)
 private struct MirrorFullscreenGestureView: UIViewRepresentable {
@@ -3436,10 +3052,27 @@ private struct MirrorFullscreenGestureView: UIViewRepresentable {
         private var twoFingerPansViewport: Bool = false
         private var scrollVelocity: CGSize = .zero
         private var momentumLink: CADisplayLink?
+        private var momentumStopObserver: NSObjectProtocol?
         private var lastHoverLocation: CGPoint?
         private weak var pinchRecognizer: UIPinchGestureRecognizer?
 
+        deinit {
+            if let observer = momentumStopObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            momentumLink?.invalidate()
+        }
+
         func setup(on view: UIView) {
+            if momentumStopObserver == nil {
+                momentumStopObserver = NotificationCenter.default.addObserver(
+                    forName: .mirrorStopMomentum,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    self?.cancelMomentum()
+                }
+            }
             let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
             doubleTap.numberOfTouchesRequired = 1
             doubleTap.numberOfTapsRequired = 2

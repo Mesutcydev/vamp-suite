@@ -144,8 +144,12 @@ final class MacRemoteInputController: ObservableObject {
     // MARK: - Keyboard
 
     func keyEvent(keyCode: UInt16, action: KeyAction, modifiers: KeyboardModifierFlags) {
-        guard isEnabled else { return }
-        flushPendingMove()
+        // Always let `.up` releases through while a session is active so pausing input
+        // or losing focus mid-chord can never leave a key or modifier stuck down on the host.
+        guard isEnabled || action == .up else { return }
+        if action != .up {
+            flushPendingMove()
+        }
         enqueue(.key(KeyCommand(keyCode: keyCode, action: action, modifiers: modifiers)))
     }
 

@@ -85,8 +85,12 @@ struct ControlUIKitMenu<MenuLabel: View>: View {
 
     var body: some View {
         label
+            .accessibilityHidden(true)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .overlay {
                 ControlMenuButtonRepresentable(items: items, accessibilityLabel: accessibilityLabel)
+                    .frame(minWidth: 44, minHeight: 44)
             }
     }
 }
@@ -107,12 +111,17 @@ private struct ControlMenuButtonRepresentable: UIViewRepresentable {
         button.backgroundColor = .clear
         button.showsMenuAsPrimaryAction = true
         button.accessibilityLabel = accessibilityLabel
+        button.accessibilityTraits = [.button]
         let coordinator = context.coordinator
         // `uncached` asks for fresh children every time the menu opens. The menu
         // object itself is assigned once and never replaced, so SwiftUI updates
         // while the menu is open cannot rebuild or collapse it.
         button.menu = UIMenu(children: [
-            UIDeferredMenuElement.uncached { completion in
+            UIDeferredMenuElement.uncached { [weak coordinator] completion in
+                guard let coordinator else {
+                    completion([])
+                    return
+                }
                 completion(coordinator.items().map(Self.makeElement))
             },
         ])

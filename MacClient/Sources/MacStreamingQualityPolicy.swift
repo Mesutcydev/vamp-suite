@@ -14,6 +14,18 @@ import SharedModels
 enum MacStreamingQualityPolicy {
     static let promotionKey = "vampcontrol.quality.macDefault.v1"
 
+    /// Ensures a Picker or request never holds `.ultra` on hardware that does not
+    /// advertise Ultra decode entitlement.
+    static func sanitizedPreset(
+        _ preset: StreamQualityPreset,
+        supportsUltra: Bool
+    ) -> StreamQualityPreset {
+        if preset == .ultra && !supportsUltra {
+            return .quality
+        }
+        return preset
+    }
+
     /// The preset to use, given what is stored today. Never lowers a preset.
     static func preferredPreset(
         current: StreamQualityPreset,

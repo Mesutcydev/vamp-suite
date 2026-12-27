@@ -94,13 +94,46 @@ struct ScreenSharingCanvasView: UIViewRepresentable {
         private var pool: CVPixelBufferPool?
         private var poolSize: (width: Int, height: Int) = (0, 0)
         private weak var lastRenderedImage: CGImage?
+        private let renderQueue = DispatchQueue(label: "com.vamp.rfb.pixelBufferRender", qos: .userInteractive)
+        private let stateLock = NSLock()
+        private var isRendering = false
+        private var queuedImage: CGImage?
 
         func render(_ image: CGImage, into view: VideoDisplayUIView) {
             // Avoid re-blitting the exact same CGImage on unrelated SwiftUI updates.
             if lastRenderedImage === image { return }
             lastRenderedImage = image
-            guard let buffer = makePixelBuffer(from: image) else { return }
-            view.display(pixelBuffer: buffer)
+            stateLock.lock()
+            if isRendering {
+                queuedImage = image
+                stateLock.unlock()
+                return
+            }
+            isRendering = true
+            stateLock.unlock()
+            dispatchRender(image, into: view)
+        }
+
+        private func dispatchRender(_ image: CGImage, into view: VideoDisplayUIView) {
+            renderQueue.async { [weak self, weak view] in
+                guard let self else { return }
+                let buffer = self.makePixelBuffer(from: image)
+                DispatchQueue.main.async {
+                    if let buffer, let view {
+                        view.display(pixelBuffer: buffer)
+                    }
+                    self.stateLock.lock()
+                    let next = self.queuedImage
+                    self.queuedImage = nil
+                    if next == nil {
+                        self.isRendering = false
+                    }
+                    self.stateLock.unlock()
+                    if let next, let view {
+                        self.dispatchRender(next, into: view)
+                    }
+                }
+            }
         }
 
         private func makePixelBuffer(from image: CGImage) -> CVPixelBuffer? {
@@ -223,6 +256,11 @@ struct ScreenSharingSessionView: View {
     @State private var windowSafeAreaInsets = EdgeInsets()
     @State private var lastHoverPoint: CGPoint?
     @State private var didMarkConnected = false
+    @State private var isDetaching = false
+    @State private var lastThumbnailFrameID: ObjectIdentifier?
+    @StateObject private var annotationStore = AnnotationOverlayStore()
+    @State private var shareScreenshotImage: UIImage?
+    @State private var showsShareSheet = false
 
     private enum InputMode: String, CaseIterable {
         case direct
@@ -457,7 +495,9 @@ struct ScreenSharingSessionView: View {
                 }
             }
             pictureInPicture.onDidStop = { [self] in
+                guard !isDetaching else { return }
                 if UIApplication.shared.applicationState == .background {
+                    isDetaching = true
                     session.disconnect()
                     onClose()
                 }
@@ -469,7 +509,11 @@ struct ScreenSharingSessionView: View {
             guard isConnected else { return }
             while !Task.isCancelled && isConnected {
                 if scenePhase == .active, let frame = session.latestFrame {
-                    onThumbnail(frame)
+                    let frameID = ObjectIdentifier(frame)
+                    if frameID != lastThumbnailFrameID {
+                        lastThumbnailFrameID = frameID
+                        onThumbnail(frame)
+                    }
                 }
                 try? await Task.sleep(for: .seconds(3))
             }
@@ -521,6 +565,7 @@ struct ScreenSharingSessionView: View {
         }
         .onChange(of: session.isViewOnly) { _, viewOnly in
             if viewOnly {
+                if dictation.isRecording { dictation.cancel() }
                 activeDeckMode = nil
                 isFullScreenTrackpadOnly = false
                 isSimulatorTouchMode = false
@@ -532,17 +577,24 @@ struct ScreenSharingSessionView: View {
             }
         }
         .onDisappear {
+            isDetaching = true
             onConnectionStateChanged?(false)
             pictureInPicture.detach()
             toastTask?.cancel()
             if dictation.isRecording { dictation.cancel() }
             bluetoothInput.stopObserving()
-            if let frame = session.latestFrame {
+            if let frame = session.latestFrame, ObjectIdentifier(frame) != lastThumbnailFrameID {
+                lastThumbnailFrameID = ObjectIdentifier(frame)
                 onThumbnail(frame)
             }
             session.disconnect()
             sshTunnelForwarder?.stop()
             sshTunnelForwarder = nil
+        }
+        .sheet(isPresented: $showsShareSheet) {
+            if let img = shareScreenshotImage {
+                ControlShareSheet(items: [img])
+            }
         }
         .sheet(isPresented: $showsBluetoothStatus) {
             BluetoothInputStatusView(controller: bluetoothInput) { showsBluetoothStatus = false }
@@ -938,10 +990,15 @@ struct ScreenSharingSessionView: View {
             #endif
 
             if session.latestFrame != nil {
-                ControlPictureOutline(rect: pictureRect)
-                    .scaleEffect(viewportZoom, anchor: .center)
-                    .offset(viewportOffset)
-                    .frame(width: containerSize.width, height: containerSize.height)
+                ZStack {
+                    ControlPictureOutline(rect: pictureRect)
+                    if annotationStore.isVisible {
+                        AnnotationCanvasOverlay(store: annotationStore)
+                    }
+                }
+                .scaleEffect(viewportZoom, anchor: .center)
+                .offset(viewportOffset)
+                .frame(width: containerSize.width, height: containerSize.height)
             }
 
             if let cursorImage = session.cursorImage, !pictureInPicture.isActive {
@@ -1022,13 +1079,25 @@ struct ScreenSharingSessionView: View {
                         viewportOffset = clampedViewportOffset(
                             CGSize(width: viewportOffset.width + delta.width, height: viewportOffset.height + delta.height),
                             zoom: viewportZoom,
-                            in: containerSize
+                            in: containerSize,
+                            pictureRect: pictureRect
                         )
                     },
-                    onPinchChanged: { scale, _ in
+                    onPinchChanged: { scale, focalPoint in
+                        let oldZoom = viewportZoom
                         let nextZoom = min(max(viewportZoom * scale, 1.0), 4.0)
                         viewportZoom = nextZoom
-                        viewportOffset = clampedViewportOffset(viewportOffset, zoom: nextZoom, in: containerSize)
+                        guard nextZoom > 1.0 else {
+                            viewportOffset = .zero
+                            return
+                        }
+                        let ratio = nextZoom / max(oldZoom, 0.001)
+                        let center = CGPoint(x: containerSize.width / 2, y: containerSize.height / 2)
+                        let anchored = CGSize(
+                            width: viewportOffset.width + (1 - ratio) * (focalPoint.x - center.x - viewportOffset.width),
+                            height: viewportOffset.height + (1 - ratio) * (focalPoint.y - center.y - viewportOffset.height)
+                        )
+                        viewportOffset = clampedViewportOffset(anchored, zoom: nextZoom, in: containerSize, pictureRect: pictureRect)
                     },
                     onPinchEnded: {
                         if viewportZoom < 1.05 {
@@ -1645,6 +1714,22 @@ struct ScreenSharingSessionView: View {
             }
         }
 
+        ControlMenuItem.action(
+            annotationStore.isVisible ? String(localized: "Hide Markup") : String(localized: "Annotate (Local)"),
+            systemImage: annotationStore.isVisible ? "pencil.slash" : "pencil.tip"
+        ) {
+            AppHaptics.selection()
+            annotationStore.isVisible.toggle()
+        }
+        ControlMenuItem.action(String(localized: "Share Screenshot"), systemImage: "square.and.arrow.up") {
+            AppHaptics.selection()
+            if let frame = session.latestFrame {
+                shareScreenshotImage = UIImage(cgImage: frame)
+                showsShareSheet = true
+            } else {
+                showToast(String(localized: "No picture to share yet"))
+            }
+        }
         if RemotePictureInPictureController.isSupported {
             let lockBlockingPiP = appLockEnabled || appLock.isEnabled || appLock.isLocked
             ControlMenuItem.action(
@@ -2563,13 +2648,28 @@ struct ScreenSharingSessionView: View {
         return CGPoint(x: min(max(nx, 0), 1), y: min(max(ny, 0), 1))
     }
 
-    private func clampedViewportOffset(_ proposed: CGSize, zoom: CGFloat, in container: CGSize) -> CGSize {
+    private func clampedViewportOffset(
+        _ proposed: CGSize,
+        zoom: CGFloat,
+        in container: CGSize,
+        pictureRect: CGRect? = nil
+    ) -> CGSize {
         guard zoom > 1 else { return .zero }
-        let maxX = container.width * (zoom - 1) / 2
-        let maxY = container.height * (zoom - 1) / 2
+        let content = pictureRect ?? CGRect(origin: .zero, size: container)
+        let center = CGPoint(x: container.width / 2, y: container.height / 2)
+
+        func clampAxis(_ value: CGFloat, min edgeMin: CGFloat, max edgeMax: CGFloat, viewport: CGFloat, center: CGFloat) -> CGFloat {
+            let scaledMin = center + (edgeMin - center) * zoom
+            let scaledMax = center + (edgeMax - center) * zoom
+            if scaledMax - scaledMin <= viewport {
+                return viewport / 2 - (scaledMin + scaledMax) / 2
+            }
+            return min(max(value, viewport - scaledMax), -scaledMin)
+        }
+
         return CGSize(
-            width: min(max(proposed.width, -maxX), maxX),
-            height: min(max(proposed.height, -maxY), maxY)
+            width: clampAxis(proposed.width, min: content.minX, max: content.maxX, viewport: container.width, center: center.x),
+            height: clampAxis(proposed.height, min: content.minY, max: content.maxY, viewport: container.height, center: center.y)
         )
     }
 
@@ -2611,6 +2711,14 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
         context.coordinator.parent = self
     }
 
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.releaseActiveDrag()
+        for recognizer in uiView.gestureRecognizers ?? [] {
+            recognizer.delegate = nil
+            uiView.removeGestureRecognizer(recognizer)
+        }
+    }
+
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: ScreenSharingTrackpadOverlay
         private var lastPan: CGPoint = .zero
@@ -2622,6 +2730,13 @@ private struct ScreenSharingTrackpadOverlay: UIViewRepresentable {
         private weak var singlePanGR: UIPanGestureRecognizer?
         private weak var scrollPanGR: UIPanGestureRecognizer?
         private weak var threeFingerPanGR: UIPanGestureRecognizer?
+
+        func releaseActiveDrag() {
+            if isDragging {
+                isDragging = false
+                parent.onDragEnd()
+            }
+        }
 
         init(_ parent: ScreenSharingTrackpadOverlay) {
             self.parent = parent

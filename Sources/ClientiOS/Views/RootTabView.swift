@@ -6,6 +6,12 @@ import SharedModels
 /// A single native home for Sync, built-in Mac Screen Sharing, and Companion. Setup lives beside
 /// the empty state, so first launch and everyday use share the same navigation.
 struct RootTabView: View {
+    enum TabID: Hashable {
+        case macs
+        case trusted
+        case settings
+    }
+
     @ObservedObject var environment: ClientAppEnvironment
     let appLock: AppLockService
     @ObservedObject private var paletteManager = PaletteManager.shared
@@ -16,6 +22,7 @@ struct RootTabView: View {
     @StateObject private var screenSharing = ScreenSharingLibraryViewModel()
     @StateObject private var usage = DailyStreamingUsage()
     @StateObject private var unlock = StreamingUnlockStore()
+    @State private var selectedTab: TabID = .macs
 
     var body: some View {
         // The system tab bar: Liquid Glass on iOS 26, the standard bar before it.
@@ -23,6 +30,12 @@ struct RootTabView: View {
             .preferredColorScheme(appearance.colorScheme)
             .tint(ControlDesign.accent)
             .environmentObject(paletteManager)
+            .background {
+                keyboardShortcutButtons
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .task {
                 CrashSafeStartupDiagnostics.mark("root.startup.begin")
                 // Legacy session tools share this palette; keep them consistent with Control.
@@ -40,36 +53,61 @@ struct RootTabView: View {
             }
     }
 
+    private var keyboardShortcutButtons: some View {
+        Group {
+            Button("Macs") { selectedTab = .macs }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("Trusted") { selectedTab = .trusted }
+                .keyboardShortcut("2", modifiers: .command)
+            Button("Settings") { selectedTab = .settings }
+                .keyboardShortcut("3", modifiers: .command)
+            Button("Add Mac") {
+                selectedTab = .macs
+                NotificationCenter.default.post(name: .controlRequestAddMac, object: nil)
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            Button("Refresh") {
+                NotificationCenter.default.post(name: .controlRequestRefresh, object: nil)
+                screenSharing.refresh()
+                Task { await environment.sharedHostsViewModel.refresh() }
+            }
+            .keyboardShortcut("r", modifiers: .command)
+        }
+    }
+
     @ViewBuilder
     private var tabContainer: some View {
         if #available(iOS 18.0, *) {
-            TabView {
-                Tab("Macs", systemImage: "display") {
+            TabView(selection: $selectedTab) {
+                Tab("Macs", systemImage: "display", value: TabID.macs) {
                     ControlHomeView(environment: environment, appLock: appLock, companion: companion,
                                     screenSharing: screenSharing, usage: usage, unlock: unlock)
                 }
-                Tab("Trusted", systemImage: "checkmark.shield") {
+                Tab("Trusted", systemImage: "checkmark.shield", value: TabID.trusted) {
                     ControlTrustedTab(environment: environment, companion: companion, screenSharing: screenSharing)
                 }
                 .accessibilityIdentifier("control.trusted")
-                Tab("Settings", systemImage: "gearshape") {
+                Tab("Settings", systemImage: "gearshape", value: TabID.settings) {
                     ControlSettingsView(environment: environment, appLock: appLock, companion: companion,
                                         screenSharing: screenSharing, unlock: unlock, usage: usage)
                 }
                 .accessibilityIdentifier("control.settings")
             }
         } else {
-            TabView {
+            TabView(selection: $selectedTab) {
                 ControlHomeView(environment: environment, appLock: appLock, companion: companion,
                                 screenSharing: screenSharing, usage: usage, unlock: unlock)
                     .tabItem { Label("Macs", systemImage: "display") }
+                    .tag(TabID.macs)
                 ControlTrustedTab(environment: environment, companion: companion, screenSharing: screenSharing)
                     .tabItem { Label("Trusted", systemImage: "checkmark.shield") }
                     .accessibilityIdentifier("control.trusted")
+                    .tag(TabID.trusted)
                 ControlSettingsView(environment: environment, appLock: appLock, companion: companion,
                                     screenSharing: screenSharing, unlock: unlock, usage: usage)
                     .tabItem { Label("Settings", systemImage: "gearshape") }
                     .accessibilityIdentifier("control.settings")
+                    .tag(TabID.settings)
             }
         }
     }
@@ -77,7 +115,8 @@ struct RootTabView: View {
 }
 
 extension Notification.Name {
-    static let prRequestTabChange = Notification.Name("pr.request.tab.change")
+    static let controlRequestAddMac = Notification.Name("control.request.addMac")
+    static let controlRequestRefresh = Notification.Name("control.request.refresh")
 }
 
 #Preview("RootTabView") {

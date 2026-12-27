@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import SharedProtocol
 import UIKit
@@ -7,6 +8,7 @@ import UIKit
 /// canvas, clear glass surfaces, monospaced meta labels, capsule actions, and color only for status.
 struct ControlAppLibrary: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let macName: String
     /// Already filtered and ordered by the caller, so the list and its count agree.
     let apps: [RemoteApplication]
@@ -47,7 +49,7 @@ struct ControlAppLibrary: View {
                         emptyState
                     } else {
                         sectionLabel
-                        list
+                        listItems
                         ControlMono(text: "Tap an app to stream its window. Hold for windows and favorites.", size: 8.5)
                             .padding(.leading, 4)
                     }
@@ -149,43 +151,71 @@ struct ControlAppLibrary: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    private var list: some View {
-        VStack(spacing: 0) {
+    @ViewBuilder
+    private var listItems: some View {
+        if horizontalSizeClass == .regular {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 260, maximum: 420), spacing: 12)],
+                spacing: 12
+            ) {
+                ForEach(apps) { app in
+                    let isFavorite = favoriteIDs.contains(app.id)
+                    ControlAppRow(application: app, isFavorite: isFavorite) {
+                        onOpen(app, nil)
+                    }
+                    .controlGlass(radius: 20, interactive: false, emphasis: .surface)
+                    .contextMenu { appContextMenu(for: app, isFavorite: isFavorite) }
+                }
+            }
+        } else {
+            // Flattened directly inside the parent LazyVStack so offscreen rows recycle cleanly.
             ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
                 let isFavorite = favoriteIDs.contains(app.id)
                 ControlAppRow(application: app, isFavorite: isFavorite) {
                     onOpen(app, nil)
                 }
-                .contextMenu {
-                    if app.windowIDs.count > 1 {
-                        Menu("Windows", systemImage: "macwindow.on.rectangle") {
-                            ForEach(Array(app.windowIDs.enumerated()), id: \.element) { position, id in
-                                Button(app.windowTitles?[id] ?? "Window \(position + 1)") {
-                                    onOpen(app, id)
-                                }
-                            }
-                        }
-                    }
-                    Button(isFavorite ? "Remove from Favorites" : "Add to Favorites",
-                           systemImage: isFavorite ? "star.slash" : "star") {
-                        onToggleFavorite(app)
-                    }
-                    if !isViewOnly, app.isRunning, ApplicationClosePolicy.canClose(app.bundleIdentifier) {
-                        Button("Close \(app.name)", systemImage: "xmark.app", role: .destructive) {
-                            onRequestClose(app)
-                        }
-                    }
+                .background {
+                    let shape = rowShape(index: index, count: apps.count)
+                    shape.fill(.ultraThinMaterial)
+                        .overlay { shape.strokeBorder(ControlDesign.line, lineWidth: 0.5) }
                 }
-                if index < apps.count - 1 {
-                    Rectangle()
-                        .fill(ControlDesign.line)
-                        .frame(height: 0.5)
-                        .padding(.leading, 72)
+                .contextMenu { appContextMenu(for: app, isFavorite: isFavorite) }
+            }
+        }
+    }
+
+    private func rowShape(index: Int, count: Int) -> UnevenRoundedRectangle {
+        let top: CGFloat = index == 0 ? 22 : 4
+        let bottom: CGFloat = index == count - 1 ? 22 : 4
+        return UnevenRoundedRectangle(
+            topLeadingRadius: top,
+            bottomLeadingRadius: bottom,
+            bottomTrailingRadius: bottom,
+            topTrailingRadius: top,
+            style: .continuous
+        )
+    }
+
+    @ViewBuilder
+    private func appContextMenu(for app: RemoteApplication, isFavorite: Bool) -> some View {
+        if app.windowIDs.count > 1 {
+            Menu("Windows", systemImage: "macwindow.on.rectangle") {
+                ForEach(Array(app.windowIDs.enumerated()), id: \.element) { position, id in
+                    Button(app.windowTitles?[id] ?? "Window \(position + 1)") {
+                        onOpen(app, id)
+                    }
                 }
             }
         }
-        .padding(.vertical, 6)
-        .controlGlass(radius: 24, interactive: false, emphasis: .surface)
+        Button(isFavorite ? "Remove from Favorites" : "Add to Favorites",
+               systemImage: isFavorite ? "star.slash" : "star") {
+            onToggleFavorite(app)
+        }
+        if !isViewOnly, app.isRunning, ApplicationClosePolicy.canClose(app.bundleIdentifier) {
+            Button("Close \(app.name)", systemImage: "xmark.app", role: .destructive) {
+                onRequestClose(app)
+            }
+        }
     }
 
     private var emptyState: some View {
@@ -314,14 +344,21 @@ private struct ControlAppRow: View {
     }
 }
 
-/// The app's own icon as the Mac sent it, decoded once per payload.
+/// The app's own icon as the Mac sent it, decoded asynchronously once per payload into a bounded cache.
 private struct ControlAppIcon: View {
     let encoded: String?
-    private static let cache = NSCache<NSString, UIImage>()
+    @State private var image: UIImage?
+
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 120
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
 
     var body: some View {
         Group {
-            if let image = decoded() {
+            if let image {
                 Image(uiImage: image)
                     .resizable()
                     .interpolation(.high)
@@ -335,14 +372,32 @@ private struct ControlAppIcon: View {
         .frame(width: 44, height: 44)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityHidden(true)
+        .task(id: encoded) {
+            guard let encoded, !encoded.isEmpty else {
+                image = nil
+                return
+            }
+            let key = Self.stableCacheKey(for: encoded)
+            if let cached = Self.cache.object(forKey: key) {
+                image = cached
+                return
+            }
+            let decoded = await Task.detached(priority: .utility) { () -> (UIImage, Int)? in
+                guard let data = Data(base64Encoded: encoded),
+                      let uiImage = UIImage(data: data) else {
+                    return nil
+                }
+                let cost = uiImage.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
+                return (uiImage, cost)
+            }.value
+            guard !Task.isCancelled, let (uiImage, cost) = decoded else { return }
+            Self.cache.setObject(uiImage, forKey: key, cost: cost)
+            image = uiImage
+        }
     }
 
-    private func decoded() -> UIImage? {
-        guard let encoded, !encoded.isEmpty else { return nil }
-        let key = "\(encoded.count):\(encoded.hashValue)" as NSString
-        if let cached = Self.cache.object(forKey: key) { return cached }
-        guard let data = Data(base64Encoded: encoded), let image = UIImage(data: data) else { return nil }
-        Self.cache.setObject(image, forKey: key)
-        return image
+    private static func stableCacheKey(for payload: String) -> NSString {
+        let digest = SHA256.hash(data: Data(payload.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined() as NSString
     }
 }

@@ -13,6 +13,9 @@ import ActivityKit
 final class LiveActivityService {
     private var activeSessionID: UUID?
     private var activity: Activity<RemoteSessionActivityAttributes>?
+    /// Chains async ActivityKit `update`/`end` calls in strict FIFO order so rapid
+    /// network-quality updates never race with each other or with session teardown.
+    private var pendingOperationTask: Task<Void, Never>?
 
     func start(sessionID: UUID, hostDisplayName: String, quality: NetworkQuality, startedAt: Date) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -37,13 +40,15 @@ final class LiveActivityService {
             startedAt: startedAt,
             isReconnecting: false
         )
+        let requested: Activity<RemoteSessionActivityAttributes>?
         if #available(iOS 16.2, *) {
             let content = ActivityContent(state: state, staleDate: nil)
-            activity = try? Activity.request(attributes: attributes, content: content, pushType: nil)
+            requested = try? Activity.request(attributes: attributes, content: content, pushType: nil)
         } else {
-            activity = try? Activity.request(attributes: attributes, contentState: state, pushType: nil)
+            requested = try? Activity.request(attributes: attributes, contentState: state, pushType: nil)
         }
-        activeSessionID = sessionID
+        activity = requested
+        activeSessionID = requested != nil ? sessionID : nil
     }
 
     func update(
@@ -59,7 +64,7 @@ final class LiveActivityService {
             startedAt: startedAt,
             isReconnecting: isReconnecting
         )
-        Task {
+        enqueueOperation {
             if #available(iOS 16.2, *) {
                 await activity.update(ActivityContent(state: state, staleDate: nil))
             } else {
@@ -74,7 +79,7 @@ final class LiveActivityService {
         self.activity = nil
         self.activeSessionID = nil
 
-        Task {
+        enqueueOperation {
             if let trackedActivity {
                 await Self.endActivity(trackedActivity)
             }
@@ -83,6 +88,14 @@ final class LiveActivityService {
             for existing in Activity<RemoteSessionActivityAttributes>.activities where existing.attributes.sessionID == currentSessionID {
                 await Self.endActivity(existing)
             }
+        }
+    }
+
+    private func enqueueOperation(_ work: @escaping @Sendable () async -> Void) {
+        let previous = pendingOperationTask
+        pendingOperationTask = Task {
+            await previous?.value
+            await work()
         }
     }
 

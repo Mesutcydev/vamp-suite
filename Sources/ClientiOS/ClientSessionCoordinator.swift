@@ -179,13 +179,24 @@ final class ClientSessionCoordinator: ObservableObject {
             guard phase != oldValue else { return }
             connectionDebugger.record("phase", phase.rawValue)
             if phase != .error { isRecoveringTransport = false }
+            transportRegistry.refresh()
         }
     }
     @Published private(set) var activeSessionID: UUID?
-    @Published private(set) var connectedHostName: String?
+    @Published private(set) var connectedHostName: String? {
+        didSet {
+            if connectedHostName != oldValue { transportRegistry.refresh() }
+        }
+    }
     @Published private(set) var connectedHostAddress: String?
     @Published private(set) var connectedSignalingPort: UInt16?
     @Published private(set) var connectedHostFingerprint: String?
+    /// Latest cursor shape reported by the host via `CursorStateMessage.cursorShape`.
+    @Published private(set) var remoteCursorShape: CursorShape = .arrow
+    /// Most recent clipboard acknowledgement returned by the host.
+    @Published private(set) var lastClipboardAck: ClipboardAckMessage?
+    /// Most recent virtual display profile result returned by the host.
+    @Published private(set) var lastVirtualDisplayProfileResult: VirtualDisplayProfileResult?
     /// Set while the connection is paused for the user to compare the Mac's fingerprint (or to
     /// accept an older Vamp Sync). The UI answers with `confirmPendingHost()`; cancelling the
     /// connection declines.
@@ -210,7 +221,11 @@ final class ClientSessionCoordinator: ObservableObject {
     @Published private(set) var activeQualityPreset: StreamQualityPreset = .balanced
     @Published private(set) var errorMessage: String?
     @Published private(set) var blockedState: ClientHostBlockedState?
-    @Published private(set) var sessionMode: SessionControlMode = .fullControl
+    @Published private(set) var sessionMode: SessionControlMode = .fullControl {
+        didSet {
+            if sessionMode != oldValue { transportRegistry.refresh() }
+        }
+    }
     @Published private(set) var hostLockState: HostLockState = .unlockedActiveSession
     @Published private(set) var canOfferRemoteUnlock = false
     @Published private(set) var networkQuality: NetworkQuality = .good
@@ -226,7 +241,11 @@ final class ClientSessionCoordinator: ObservableObject {
     /// True while the coordinator is tearing down and rebuilding a previous session.
     /// The Mac client uses this to keep its session view mounted during the brief
     /// `.idle` phase produced by `disconnect()` inside a reconnect attempt.
-    @Published private(set) var isReconnectInProgress = false
+    @Published private(set) var isReconnectInProgress = false {
+        didSet {
+            if isReconnectInProgress != oldValue { transportRegistry.refresh() }
+        }
+    }
     /// The socket of a live session dropped and is being reopened for the same session, so the
     /// session screen can wait in place instead of closing. Ends with any other phase.
     @Published private(set) var isRecoveringTransport = false
@@ -265,11 +284,21 @@ final class ClientSessionCoordinator: ObservableObject {
     private var syncRequestedForSessionID: UUID?
     /// UserDefaults key prefix for the per-session applied journal baseline.
     private static let journalBaselineKeyPrefix = "client.journal.baseline."
+    private static let journalBaselineIndexKey = "client.journal.baseline.index"
+    private static let maxPersistedJournalBaselines = 64
     var currentSessionTokenHex: String? { expectedSessionTokenHex }
+    /// Stage-by-stage frame latency tracker (`capture -> encode -> wire -> decode -> present`).
+    let frameLatencyTracker = FrameLatencyTracker()
     /// Called on MainActor when an audio frame arrives. Set by RemoteDesktopView.
     var onAudioFrame: ((AudioFrameMessage) -> Void)?
     /// Called on MainActor when a clipboard sync message arrives from the host.
     var onClipboardSync: ((ClipboardSyncMessage) -> Void)?
+    /// Called on MainActor when a clipboard acknowledgement arrives from the host.
+    var onClipboardAck: ((ClipboardAckMessage) -> Void)?
+    /// Called on MainActor when a host cursor state update arrives (including `cursorShape`).
+    var onCursorState: ((CursorStateMessage) -> Void)?
+    /// Called on MainActor when the host reports the result of a virtual display profile request.
+    var onVirtualDisplayProfileResult: ((VirtualDisplayProfileResult) -> Void)?
     /// Called on MainActor when a terminal output chunk arrives from the host.
     var onTerminalOutput: ((TerminalOutputMessage) -> Void)?
     /// Called on MainActor when the host signals the terminal closed (shell exited).
@@ -310,6 +339,7 @@ final class ClientSessionCoordinator: ObservableObject {
     // Dependencies
     private let clientIdentity: ClientIdentity
     private let isMacClient: Bool
+    private let requestsDesktopControl: Bool
     private let hdrStreamingExplicitlyEnabled: Bool
     let clientProductRole: ClientProductRole
     private let webRTCSessionManager: any WebRTCSessionManaging
@@ -317,6 +347,8 @@ final class ClientSessionCoordinator: ObservableObject {
     private let eventLogStore: any EventLogStoreProtocol
     private let signalingService: any SessionCoordinatorSignaling
     private let displayLayoutViewModel: DisplayLayoutViewModel
+    private let transportRegistry: ActiveTransportRegistry
+    private let controlRoomModel: AgentControlRoomModel
 
     // Signaling
     private var signalingListenTask: Task<Void, Never>?
@@ -426,16 +458,20 @@ final class ClientSessionCoordinator: ObservableObject {
     init(
         clientIdentity: ClientIdentity,
         isMacClient: Bool = false,
+        requestsDesktopControl: Bool = false,
         hdrStreamingExplicitlyEnabled: Bool = false,
         clientProductRole: ClientProductRole = .remoteControl,
         webRTCSessionManager: any WebRTCSessionManaging,
         peerConnectionProvider: LANPeerConnectionProvider,
         eventLogStore: any EventLogStoreProtocol,
         signalingService: any SessionCoordinatorSignaling,
-        displayLayoutViewModel: DisplayLayoutViewModel
+        displayLayoutViewModel: DisplayLayoutViewModel,
+        transportRegistry: ActiveTransportRegistry = .shared,
+        controlRoomModel: AgentControlRoomModel = .shared
     ) {
         self.clientIdentity = clientIdentity
         self.isMacClient = isMacClient
+        self.requestsDesktopControl = requestsDesktopControl || isMacClient
         self.hdrStreamingExplicitlyEnabled = hdrStreamingExplicitlyEnabled
         self.clientProductRole = clientProductRole
         self.webRTCSessionManager = webRTCSessionManager
@@ -443,6 +479,8 @@ final class ClientSessionCoordinator: ObservableObject {
         self.eventLogStore = eventLogStore
         self.signalingService = signalingService
         self.displayLayoutViewModel = displayLayoutViewModel
+        self.transportRegistry = transportRegistry
+        self.controlRoomModel = controlRoomModel
         self.connectionDebugger = ConnectionDebugger(role: "client", eventLogStore: eventLogStore)
         self.connectionDebugger.snapshotProvider = { [weak self] in
             guard let self else { return [:] }
@@ -476,6 +514,7 @@ final class ClientSessionCoordinator: ObservableObject {
             return snapshot
         }
         startVPNMonitoring()
+        transportRegistry.register(self)
     }
 
     deinit {
@@ -611,12 +650,21 @@ final class ClientSessionCoordinator: ObservableObject {
             let connectTimeout = signalingConnectTimeout(for: endpoint)
             var signalingConnected = false
 
+            let effectiveTLSFingerprint: String? = {
+                if let pinned = pinnedFingerprint, !pinned.isEmpty {
+                    return normalizedFingerprint(pinned)
+                }
+                if !advertisedFingerprint.isEmpty {
+                    return advertisedFingerprint
+                }
+                return nil
+            }()
+
             if let bonjourSig = sigSvc as? BonjourSignalingService,
-               let advertisedFingerprint = endpoint.metadata.publicKeyFingerprint {
-                let fingerprint = normalizedFingerprint(advertisedFingerprint)
+               let fingerprint = effectiveTLSFingerprint {
                 let tlsPort = endpoint.metadata.secureTLSPort ?? RemoteDesktopConstants.defaultTLSSignalingPort
                 guard isValidNormalizedFingerprint(fingerprint) else {
-                    logger.warning("Ignoring malformed advertised TLS fingerprint for \(endpoint.metadata.displayName)")
+                    logger.warning("Ignoring malformed TLS fingerprint for \(endpoint.metadata.displayName)")
                     bonjourSig.requireTLS = false
                     bonjourSig.connectionPIN = nil
                     throw RemoteDesktopError.connectionFailed(
@@ -735,7 +783,13 @@ final class ClientSessionCoordinator: ObservableObject {
                     offer.sessionToken = sessionTokenHex
                 }
             }
-            offer.clientCapabilities = .currentClient(isMacClient: isMacClient)
+            var clientCaps = HostCapabilityFlags.currentClient(isMacClient: isMacClient)
+            if requestsDesktopControl {
+                clientCaps.insert(.supportsDesktopControl)
+            }
+            clientCaps.insert(.supportsCursorShape)
+            clientCaps.insert(.supportsVirtualDisplayProfiles)
+            offer.clientCapabilities = clientCaps
             offer.clientProductRole = clientProductRole
             offer.preferredDynamicRange = ClientVideoDynamicRangePolicy.preferredDynamicRange(
                 qualityPreset: effectiveQualityPreset,
@@ -988,26 +1042,15 @@ final class ClientSessionCoordinator: ObservableObject {
         return raw
     }
 
-    /// On macOS, tailscaled runs split-tunnel: the default route stays on Wi-Fi/Ethernet
-    /// and the utun never appears in NWPath's interfaces, so the `.other` heuristic below
-    /// reports Tailscale as off even while it's connected. Detect it directly instead by
-    /// looking for an interface holding a Tailscale CGNAT address (100.64.0.0/10).
+    /// Detects an active local Tailscale tunnel interface (IPv4 CGNAT `100.64.0.0/10`
+    /// or Tailscale IPv6 `fd7a:115c:a1e0::/48`) via `getifaddrs` on both macOS and iOS,
+    /// reusing `VampDistributionPolicy` so split-tunnel Tailscale configurations are
+    /// recognized accurately even when the default route stays on Wi-Fi/Cellular.
     nonisolated private static func hasTailscaleCGNATInterface() -> Bool {
-#if os(macOS)
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return false }
-        defer { freeifaddrs(ifaddr) }
-        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
-            guard let sa = ptr.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
-            var sin = sockaddr_in()
-            memcpy(&sin, sa, MemoryLayout<sockaddr_in>.size)
-            let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
-            if (ip & 0xFFC0_0000) == 0x6440_0000 { return true }
+        let interfaces = VampDistributionPolicy.currentNetworkInterfaces()
+        return interfaces.contains { iface in
+            iface.isUp && VampDistributionPolicy.isTailscaleAddress(iface.address)
         }
-        return false
-#else
-        return false
-#endif
     }
 
     private func startVPNMonitoring() {
@@ -1140,7 +1183,9 @@ final class ClientSessionCoordinator: ObservableObject {
         }
         resumeTask = task
         await task.value
-        resumeTask = nil
+        if resumeTask == task {
+            resumeTask = nil
+        }
     }
 
     private static let reconnectMaxAttempts = 3
@@ -1227,6 +1272,7 @@ final class ClientSessionCoordinator: ObservableObject {
         lastEndpoint = candidates.first ?? refreshed
 
         for candidate in candidates {
+            if Task.isCancelled || phase == .idle { return }
             // `connect` no-ops unless phase is .idle/.error; it tears down a prior
             // failed attempt itself, so the loop just needs to keep calling it.
             // This sweep is only reached from reconnectLast()/forceReconnectLast(), both
@@ -1236,13 +1282,16 @@ final class ClientSessionCoordinator: ObservableObject {
                 // Remember the address that actually worked so the next resume tries it first.
                 // Idle is not a success: the user ended the session while this attempt was in
                 // flight, and writing the endpoint back would reconnect it on next foreground.
-                if phase != .idle { lastEndpoint = candidate }
+                if !Task.isCancelled && phase != .idle { lastEndpoint = candidate }
                 return
             }
             logger.warning("Reconnect candidate \(candidate.hostname):\(candidate.port) failed, trying next path")
         }
-        // All candidates failed; keep the best-known endpoint for the next attempt.
-        lastEndpoint = refreshed
+        // All candidates failed; keep the best-known endpoint for the next attempt unless
+        // the user explicitly cancelled or ended the session.
+        if !Task.isCancelled && phase != .idle {
+            lastEndpoint = refreshed
+        }
     }
 
     /// Disconnect from the current session.
@@ -1274,6 +1323,13 @@ final class ClientSessionCoordinator: ObservableObject {
             break
         }
 
+        let hostIDForControlRoom = self.connectedHostFingerprint ?? self.connectedHostAddress ?? self.connectedHostName
+        if let hostIDForControlRoom {
+            self.controlRoomModel.markHostSuspended(hostID: hostIDForControlRoom)
+        }
+
+        reconnectFallbackTask?.cancel()
+        reconnectFallbackTask = nil
         signalingListenTask?.cancel()
         signalingListenTask = nil
         connectionObserverTask?.cancel()
@@ -1304,6 +1360,10 @@ final class ClientSessionCoordinator: ObservableObject {
         self.connectedHostAddress = nil
         self.connectedSignalingPort = nil
         self.connectedHostFingerprint = nil
+        self.remoteCursorShape = .arrow
+        self.lastClipboardAck = nil
+        self.lastVirtualDisplayProfileResult = nil
+        self.frameLatencyTracker.reset()
         self.activeQualityPreset = .balanced
         self.preOverrideQualityPreset = nil
         self.qualityAdjustRetryTask?.cancel()
@@ -1422,6 +1482,10 @@ final class ClientSessionCoordinator: ObservableObject {
 
         switch event {
         case .answer(let answer):
+            guard message.envelope.sender.role == .host else {
+                logger.warning("Ignoring answer from non-host sender role=\(message.envelope.sender.role.rawValue, privacy: .public)")
+                return
+            }
             let claimed = normalizedFingerprint(message.envelope.sender.publicKeyFingerprint)
             if let expected = expectedHostFingerprint, !expected.isEmpty {
                 guard claimed == expected else {
@@ -1455,6 +1519,10 @@ final class ClientSessionCoordinator: ObservableObject {
             await handleHostAnswer(answer, sessionID: sessionID)
 
         case .hostKeyBundle(let bundle):
+            guard message.envelope.sender.role == .host else {
+                logger.warning("Ignoring hostKeyBundle from non-host sender")
+                return
+            }
             // Verified in `exchangeHostKey`; only the bundle answering the request in flight
             // is kept, so a late or replayed one cannot be mistaken for it.
             if let pendingHostKeyNonce, bundle.nonce == pendingHostKeyNonce {
@@ -1462,6 +1530,10 @@ final class ClientSessionCoordinator: ObservableObject {
             }
 
         case .iceCandidate(let candidate):
+            guard isAuthenticatedHostSignalingSender(message.envelope.sender) else {
+                logger.warning("Ignoring iceCandidate from unverified signaling sender")
+                return
+            }
             guard candidate.sessionID == sessionID else {
                 logger.debug("Ignoring ICE candidate for stale session \(candidate.sessionID.uuidString)")
                 return
@@ -1473,6 +1545,10 @@ final class ClientSessionCoordinator: ObservableObject {
             }
 
         case .sessionReady(let ready):
+            guard isAuthenticatedHostSignalingSender(message.envelope.sender) else {
+                logger.warning("Ignoring sessionReady from unverified signaling sender")
+                return
+            }
             guard ready.sessionID == sessionID else {
                 logger.debug("Ignoring session-ready for stale session \(ready.sessionID.uuidString)")
                 return
@@ -1495,6 +1571,10 @@ final class ClientSessionCoordinator: ObservableObject {
             phase = .waitingForMedia
 
         case .permissionBlocked(let blocked):
+            guard isAuthenticatedHostSignalingSender(message.envelope.sender) else {
+                logger.warning("Ignoring permissionBlocked from unverified signaling sender")
+                return
+            }
             guard blocked.sessionID == sessionID else {
                 logger.debug("Ignoring permission-blocked for stale session \(blocked.sessionID.uuidString)")
                 return
@@ -1504,6 +1584,10 @@ final class ClientSessionCoordinator: ObservableObject {
             phase = .error
 
         case .hostBusy:
+            guard isAuthenticatedHostSignalingSender(message.envelope.sender) else {
+                logger.warning("Ignoring hostBusy from unverified signaling sender")
+                return
+            }
             logger.info("Host rejected session because another client is connected")
             autoReconnectSuppressed = true
             activeSessionID = nil
@@ -1570,17 +1654,25 @@ final class ClientSessionCoordinator: ObservableObject {
 
     // MARK: - Observation
 
-    /// The data transport retries its own socket for about 16 s. If it has not come back by
-    /// then, nothing else reconnected on iOS while the app stayed in the foreground on a
-    /// network path that never went down (the Mac restarted Vamp Sync, an AP roam): the
-    /// banner read "reconnecting…" indefinitely. macOS has `ClientReconnectCoordinator`.
+    private func isAuthenticatedHostSignalingSender(_ sender: SignalingPeer) -> Bool {
+        guard sender.role == .host else { return false }
+        if let expected = expectedHostFingerprint, !expected.isEmpty {
+            return normalizedFingerprint(sender.publicKeyFingerprint) == expected
+        }
+        return true
+    }
+
+    /// The data transport retries its own socket briefly; if it has not come back, kick off
+    /// a coordinated reconnect on iOS while the app stays in the foreground on a network path
+    /// that never went down (e.g. the Mac restarted Vamp Sync, or an AP roam).
     private func armReconnectFallback(sessionID: UUID) {
         #if os(iOS)
         reconnectFallbackTask?.cancel()
         reconnectFallbackTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 18_000_000_000)
-            guard let self, !Task.isCancelled,
-                  self.phase == .error, self.activeSessionID == sessionID else { return }
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.reconnectFallbackTask = nil
+            guard self.phase == .error, self.activeSessionID == sessionID else { return }
             await self.reconnectLast()
         }
         #endif
@@ -1830,6 +1922,7 @@ final class ClientSessionCoordinator: ObservableObject {
                         self.preferredReconnectDisplayID = message.configuration.displayID
                     }
                 case .displaySwitch:
+                    guard self.acceptAuthenticatedInboundControl(envelope, sessionID: sessionID) else { break }
                     if let result = try? envelope.decodeDisplaySwitchResult(),
                        result.sessionID == sessionID,
                        result.senderDeviceID == self.clientIdentity.id {
@@ -1846,6 +1939,35 @@ final class ClientSessionCoordinator: ObservableObject {
                             )
                         }
                         self.onDisplaySwitchResult?(result)
+                    }
+                case .cursorState:
+                    if let cursor = try? envelope.decodeCursorState() {
+                        if let shape = cursor.resolvedCursorShape {
+                            if self.remoteCursorShape != shape {
+                                self.remoteCursorShape = shape
+                            }
+                        } else if cursor.cursorShape == nil {
+                            if self.remoteCursorShape != .arrow {
+                                self.remoteCursorShape = .arrow
+                            }
+                        }
+                        self.onCursorState?(cursor)
+                    }
+                case .clipboardAck:
+                    guard self.acceptAuthenticatedInboundControl(envelope, sessionID: sessionID) else { break }
+                    if let ack = try? envelope.decodeClipboardAck(),
+                       envelope.sessionID == ack.sessionID,
+                       ack.sessionID == self.activeSessionID {
+                        self.lastClipboardAck = ack
+                        self.onClipboardAck?(ack)
+                    }
+                case .virtualDisplayProfile:
+                    guard self.acceptAuthenticatedInboundControl(envelope, sessionID: sessionID) else { break }
+                    if let result = try? envelope.decodeVirtualDisplayProfileResult(),
+                       envelope.sessionID == result.sessionID,
+                       result.sessionID == self.activeSessionID {
+                        self.lastVirtualDisplayProfileResult = result
+                        self.onVirtualDisplayProfileResult?(result)
                     }
                 case .hostStatus:
                     if let message = try? envelope.decodeHostStatus() {
@@ -1931,6 +2053,11 @@ final class ClientSessionCoordinator: ObservableObject {
                                 )
                             }
                         }
+                        self.controlRoomModel.applyTerminalReady(
+                            message,
+                            hostID: self.connectedHostFingerprint ?? self.connectedHostAddress ?? sessionID.uuidString,
+                            hostName: self.connectedHostName ?? "Mac"
+                        )
                         self.onTerminalReady?(message)
                     }
                 case .terminalClose:
@@ -1938,6 +2065,7 @@ final class ClientSessionCoordinator: ObservableObject {
                     if let message = try? envelope.decodeTerminalClose() {
                         guard envelope.sessionID == message.sessionID,
                               message.sessionID == self.activeSessionID else { break }
+                        self.controlRoomModel.applyTerminalClose(message)
                         self.onTerminalClose?(message)
                     }
                 case .workspaceListResponse:
@@ -1967,6 +2095,11 @@ final class ClientSessionCoordinator: ObservableObject {
                        envelope.sessionID == message.sessionID,
                        message.sessionID == self.activeSessionID {
                         if self.applyJournaledLiveEvent(sequence: message.journalSequence, sessionID: sessionID) {
+                            self.controlRoomModel.applyTaskPlanEvent(
+                                message,
+                                hostID: self.connectedHostFingerprint ?? self.connectedHostAddress ?? sessionID.uuidString,
+                                hostName: self.connectedHostName ?? "Mac"
+                            )
                             self.onTaskPlanEvent?(message)
                         }
                     }
@@ -1976,6 +2109,11 @@ final class ClientSessionCoordinator: ObservableObject {
                        envelope.sessionID == message.sessionID,
                        message.sessionID == self.activeSessionID {
                         if self.applyJournaledLiveEvent(sequence: message.journalSequence, sessionID: sessionID) {
+                            self.controlRoomModel.applyProviderSemanticEvent(
+                                message,
+                                hostID: self.connectedHostFingerprint ?? self.connectedHostAddress ?? sessionID.uuidString,
+                                hostName: self.connectedHostName ?? "Mac"
+                            )
                             self.onProviderSemanticEvent?(message)
                         }
                     }
@@ -1984,6 +2122,11 @@ final class ClientSessionCoordinator: ObservableObject {
                     if let message = try? envelope.decodeSessionSnapshot(),
                        envelope.sessionID == message.sessionID,
                        message.sessionID == self.activeSessionID {
+                        self.controlRoomModel.applySessionSnapshot(
+                            message,
+                            hostID: self.connectedHostFingerprint ?? self.connectedHostAddress ?? sessionID.uuidString,
+                            hostName: self.connectedHostName ?? "Mac"
+                        )
                         self.onSessionSnapshot?(message)
                     }
                 case .sessionSyncEvent:
@@ -2012,7 +2155,7 @@ final class ClientSessionCoordinator: ObservableObject {
         guard envelope.hasAcceptableTimestamp,
               envelope.sessionID == sessionID,
               let expectedToken = expectedSessionTokenHex,
-              envelope.hasValidAuthentication(sessionTokenHex: expectedToken),
+              envelope.hasValidAuthentication(sessionTokenHex: expectedToken, expectedDirection: .hostToClient),
               let counter = envelope.authCounter,
               counter > lastAcceptedInboundAuthCounter,
               counter - lastAcceptedInboundAuthCounter <= DataChannelEnvelope.maxCounterGap else {
@@ -2020,6 +2163,85 @@ final class ClientSessionCoordinator: ObservableObject {
         }
         lastAcceptedInboundAuthCounter = counter
         return true
+    }
+
+    /// Requests a virtual display aspect/HiDPI profile on the connected Mac host
+    /// when both peers negotiated `.supportsVirtualDisplayProfiles`.
+    @discardableResult
+    func requestVirtualDisplayProfile(
+        _ preset: VirtualDisplayProfilePreset,
+        pixelWidth: Int? = nil,
+        pixelHeight: Int? = nil,
+        scaleFactor: Double? = nil,
+        refreshRate: Double? = nil,
+        hiDPI: Bool = true
+    ) throws -> UUID {
+        guard let sessionID = activeSessionID,
+              webRTCSessionManager.connectionState == .connected else {
+            throw WebRTCSessionError.dataChannelUnavailable
+        }
+        let request = VirtualDisplayProfileRequest(
+            sessionID: sessionID,
+            preset: preset,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            scaleFactor: scaleFactor,
+            refreshRate: refreshRate,
+            hiDPI: hiDPI
+        ).sanitized
+        let envelope = try DataChannelEnvelope.virtualDisplayProfileRequest(request)
+        try webRTCSessionManager.sendDataMessage(envelope)
+        return request.requestID
+    }
+
+    /// Exports a redacted diagnostic support bundle containing session metadata,
+    /// stage-by-stage frame latency telemetry, and recent event log entries.
+    func exportSupportBundle(
+        destinationDirectory: URL = FileManager.default.temporaryDirectory,
+        eventLimit: Int = 500
+    ) async throws -> URL {
+        var capabilities: [String] = []
+        if let caps = negotiatedCapabilities {
+            capabilities.append("codec:\(caps.videoCodec.rawValue)")
+            if caps.supportsMultiDisplay { capabilities.append("supportsMultiDisplay") }
+            if caps.supportsAudio { capabilities.append("supportsAudio") }
+            if caps.supportsMacClient { capabilities.append("supportsMacClient") }
+            if caps.supportsHDR10 { capabilities.append("supportsHDR10") }
+            if caps.supportsTerminal { capabilities.append("supportsTerminal") }
+            if caps.supportsMultipleTerminals { capabilities.append("supportsMultipleTerminals") }
+            if caps.supportsAppStreaming { capabilities.append("supportsAppStreaming") }
+            if caps.supportsCursorlessCapture { capabilities.append("supportsCursorlessCapture") }
+            if caps.supportsAV1 { capabilities.append("supportsAV1") }
+            if caps.supportsBinaryFraming { capabilities.append("supportsBinaryFraming") }
+            if caps.supportsQUICTransport { capabilities.append("supportsQUICTransport") }
+            if caps.supportsCursorShape { capabilities.append("supportsCursorShape") }
+            if caps.supportsVirtualDisplayProfiles { capabilities.append("supportsVirtualDisplayProfiles") }
+            if caps.supportsTextSharpness { capabilities.append("supportsTextSharpness") }
+        }
+        let peer = SupportBundlePeerMetadata(
+            peerID: clientIdentity.id.uuidString,
+            displayName: connectedHostName ?? clientIdentity.displayName,
+            role: clientProductRole.rawValue,
+            appVersion: clientIdentity.appVersion,
+            osVersion: clientIdentity.osVersion,
+            transportMode: connectionMode.label,
+            negotiatedCapabilities: capabilities,
+            extra: [
+                "phase": phase.rawValue,
+                "qualityPreset": activeQualityPreset.rawValue,
+                "networkQuality": networkQuality.rawValue,
+                "sessionMode": sessionMode.rawValue
+            ]
+        )
+        let exporter = SupportBundleExporter()
+        return try await exporter.export(
+            sessionID: activeSessionID,
+            peer: peer,
+            latencyTracker: frameLatencyTracker,
+            eventLogStore: eventLogStore,
+            eventLimit: eventLimit,
+            destinationDirectory: destinationDirectory
+        )
     }
 
     func dismissError() {
@@ -2114,7 +2336,21 @@ final class ClientSessionCoordinator: ObservableObject {
     }
 
     private func persistJournalBaseline(_ value: UInt64, sessionID: UUID) {
-        UserDefaults.standard.set(NSNumber(value: value), forKey: Self.journalBaselineKeyPrefix + sessionID.uuidString)
+        let defaults = UserDefaults.standard
+        let id = sessionID.uuidString
+        defaults.set(NSNumber(value: value), forKey: Self.journalBaselineKeyPrefix + id)
+
+        var index = defaults.stringArray(forKey: Self.journalBaselineIndexKey) ?? []
+        index.removeAll { $0 == id }
+        index.append(id)
+        if index.count > Self.maxPersistedJournalBaselines {
+            let evicted = index.prefix(index.count - Self.maxPersistedJournalBaselines)
+            for staleID in evicted {
+                defaults.removeObject(forKey: Self.journalBaselineKeyPrefix + staleID)
+            }
+            index.removeFirst(index.count - Self.maxPersistedJournalBaselines)
+        }
+        defaults.set(index, forKey: Self.journalBaselineIndexKey)
     }
 
     /// Terminal opens are created as soon as the workspace mounts, which can
@@ -2471,5 +2707,41 @@ struct PingLossWindow {
     var lossPercent: Double? {
         guard !outcomes.isEmpty else { return nil }
         return Double(outcomes.filter { !$0 }.count) / Double(outcomes.count) * 100
+    }
+}
+
+extension ClientSessionCoordinator: RemoteSessionControlling {
+    var transportKind: RemoteTransportKind { .vampSync }
+
+    var isSessionActive: Bool {
+        if isReconnectInProgress || isRecoveringTransport { return true }
+        switch phase {
+        case .idle, .error:
+            return false
+        case .connecting, .signalingConnected, .negotiating, .waitingForMedia, .receiving:
+            return true
+        }
+    }
+
+    var isStreamingActive: Bool {
+        phase == .receiving || phase == .waitingForMedia
+    }
+
+    var isViewOnlySession: Bool {
+        sessionMode == .viewOnly
+    }
+
+    var activeHostDisplayName: String? {
+        connectedHostName ?? lastEndpoint?.metadata.displayName
+    }
+
+    var activeSessionStartedAt: Date? {
+        sessionStartedAt
+    }
+
+    func disconnectTransport(reason: String) async {
+        connectionDebugger.mark("disconnectTransport (\(reason))")
+        autoReconnectSuppressed = true
+        await endSession()
     }
 }

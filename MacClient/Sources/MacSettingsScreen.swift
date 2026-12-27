@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import SharedModels
 import Diagnostics
+import UniformTypeIdentifiers
 
 /// App settings window (⌘,): stream quality, behavior toggles, trusted hosts,
 /// diagnostics, and Vamp Pro (store) or open-source release information (website).
@@ -10,12 +11,15 @@ struct MacSettingsScreen: View {
     @ObservedObject var environment: ClientAppEnvironment
     @StateObject private var trustedHostsVM: ClientTrustedHostsViewModel
 
-    // Diagnostics tab: connection log + on-device "explain this log".
+    // Diagnostics tab: connection log + on-device "explain this log" + support bundle export.
     @State private var logItems: [EventLogItem] = []
     @State private var explainAvailable = false
     @State private var explaining = false
     @State private var explanation: String?
     @State private var explainEngine: LogExplainer.Engine?
+    @State private var exportStatus: String?
+    @State private var isExportingBundle = false
+    @AppStorage(MacAppearanceTheme.storageKey) private var appearanceThemeRaw = MacAppearanceTheme.system.rawValue
 
     // Feature toggles share the same keys the iOS client uses, so a user's
     // preference is consistent across both apps' shared logic.
@@ -28,35 +32,74 @@ struct MacSettingsScreen: View {
     // Vamp Pro tab (store builds only).
     @ObservedObject var unlock: StreamingUnlockStore
     @ObservedObject var usage: DailyStreamingUsage
+    @ObservedObject var ageGate: DeclaredAgeRangeGateModel
     @State private var showsPaywall = false
 
-    init(environment: ClientAppEnvironment, usage: DailyStreamingUsage, unlock: StreamingUnlockStore) {
+    @MainActor
+    init(
+        environment: ClientAppEnvironment,
+        usage: DailyStreamingUsage,
+        unlock: StreamingUnlockStore,
+        ageGate: DeclaredAgeRangeGateModel? = nil
+    ) {
         self.environment = environment
         self.usage = usage
         self.unlock = unlock
+        self.ageGate = ageGate ?? DeclaredAgeRangeGateModel(isStoreDistribution: false)
         _trustedHostsVM = StateObject(wrappedValue: ClientTrustedHostsViewModel(
             peerStore: environment.trustedPeerStore
         ))
     }
 
     var body: some View {
-        TabView {
-            generalTab
-                .tabItem { Label("General", systemImage: "gearshape") }
-            trustedHostsTab
-                .tabItem { Label("Trusted Hosts", systemImage: "checkmark.shield") }
-            diagnosticsTab
-                .tabItem { Label("Diagnostics", systemImage: "stethoscope") }
-            if StreamingUnlockStore.isEnforced {
-                proTab
-                    .tabItem { Label("Vamp Pro", systemImage: "sparkles") }
+        Group {
+            if ageGate.isGateActive {
+                VStack(spacing: 12) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text(ageGate.isPendingInitialCheck ? "Completing age check…" : "Settings unavailable")
+                        .font(.headline)
+                    Text(ageGate.isPendingInitialCheck
+                         ? "Please finish the initial check in the main Vamp Control window."
+                         : "Access to Vamp Control settings is restricted on this device.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(32)
+                .frame(width: 560, height: 320)
+                .background(MacBrand.pageBackdrop)
             } else {
-                openSourceTab
-                    .tabItem { Label("Open Source", systemImage: "checkmark.seal") }
+                TabView {
+                    generalTab
+                        .tabItem { Label("General", systemImage: "gearshape") }
+                    trustedHostsTab
+                        .tabItem { Label("Trusted Hosts", systemImage: "checkmark.shield") }
+                    diagnosticsTab
+                        .tabItem { Label("Diagnostics", systemImage: "stethoscope") }
+                    if StreamingUnlockStore.isEnforced {
+                        proTab
+                            .tabItem { Label("Vamp Pro", systemImage: "sparkles") }
+                    } else {
+                        openSourceTab
+                            .tabItem { Label("Open Source", systemImage: "checkmark.seal") }
+                    }
+                }
+                // Sized to the tallest tab; each tab scrolls rather than clipping.
+                .frame(width: 560, height: 600)
+                .preferredColorScheme(MacAppearanceTheme(rawValue: appearanceThemeRaw)?.preferredColorScheme)
             }
         }
-        // Sized to the tallest tab; each tab scrolls rather than clipping.
-        .frame(width: 560, height: 600)
+        .onAppear {
+            let sanitized = MacStreamingQualityPolicy.sanitizedPreset(
+                environment.preferredQualityPreset,
+                supportsUltra: environment.isUltraQualityEntitled
+            )
+            if sanitized != environment.preferredQualityPreset {
+                environment.preferredQualityPreset = sanitized
+            }
+        }
     }
 
     private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -71,11 +114,41 @@ struct MacSettingsScreen: View {
 
     // MARK: - General
 
+    private var qualitySelectionBinding: Binding<StreamQualityPreset> {
+        Binding(
+            get: {
+                MacStreamingQualityPolicy.sanitizedPreset(
+                    environment.preferredQualityPreset,
+                    supportsUltra: environment.isUltraQualityEntitled
+                )
+            },
+            set: { newValue in
+                environment.preferredQualityPreset = MacStreamingQualityPolicy.sanitizedPreset(
+                    newValue,
+                    supportsUltra: environment.isUltraQualityEntitled
+                )
+            }
+        )
+    }
+
     private var generalTab: some View {
         page {
+            MacSettingsGroup(title: "Appearance") {
+                MacSettingsRow(title: "Theme", detail: "Paper uses warm archival light surfaces", systemImage: "paintpalette") {
+                    Picker("Theme", selection: $appearanceThemeRaw) {
+                        ForEach(MacAppearanceTheme.allCases) { theme in
+                            Text(theme.title).tag(theme.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+            }
+
             MacSettingsGroup(title: "Streaming") {
-                MacSettingsRow(title: "Stream quality", detail: "Used when a session starts", systemImage: "dial.high") {
-                    Picker("Stream quality", selection: $environment.preferredQualityPreset) {
+                MacSettingsRow(title: "Default stream quality", detail: "Used for new Macs; customizable per Mac inside a session", systemImage: "dial.high") {
+                    Picker("Stream quality", selection: qualitySelectionBinding) {
                         Text("Performance · 30 fps").tag(StreamQualityPreset.performance)
                         Text("Balanced · 30 fps").tag(StreamQualityPreset.balanced)
                         Text("Quality · 4K, 60 fps").tag(StreamQualityPreset.quality)
@@ -211,6 +284,25 @@ struct MacSettingsScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            MacSettingsGroup(title: "Support bundle",
+                             footer: "Exports a redacted JSON diagnostic file containing session metadata and recent logs.") {
+                HStack(spacing: 12) {
+                    Button {
+                        exportSupportBundle()
+                    } label: {
+                        Label(isExportingBundle ? "Exporting…" : "Export Support Bundle…", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+                    .disabled(isExportingBundle)
+                    if let exportStatus {
+                        Text(exportStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(14)
+            }
             MacSettingsGroup(title: "Connection log") {
                 VStack(alignment: .leading, spacing: 4) {
                     if logItems.isEmpty {
@@ -242,6 +334,50 @@ struct MacSettingsScreen: View {
     private func reloadLog() async {
         logItems = await environment.eventLogStore.recentItems(limit: 500)
         explainAvailable = LogExplainer.availability.isAvailable
+    }
+
+    private func exportSupportBundle() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "vamp-control-support-bundle.json"
+        panel.title = "Export Support Bundle"
+        panel.begin { response in
+            guard response == .OK, let destinationURL = panel.url else { return }
+            isExportingBundle = true
+            exportStatus = nil
+            let sessionID = environment.sessionCoordinator.activeSessionID
+            let peerName = environment.sessionCoordinator.connectedHostName
+            let transport = environment.sessionCoordinator.lastEndpoint?.hostname
+            let store = environment.eventLogStore
+            Task {
+                let items = await store.recentItems(limit: 500)
+                let peer = SupportBundlePeerMetadata(
+                    peerID: environment.clientIdentity.id.uuidString,
+                    displayName: peerName ?? environment.clientIdentity.displayName,
+                    role: "client-macos",
+                    appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+                    osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                    transportMode: transport != nil ? "lan-or-tailscale" : nil,
+                    extra: ["product": "Vamp Control macOS"]
+                )
+                do {
+                    let data = try SupportBundleExporter().encodeBundle(
+                        sessionID: sessionID,
+                        peer: peer,
+                        latency: nil,
+                        items: items
+                    )
+                    try await Task.detached(priority: .userInitiated) {
+                        try data.write(to: destinationURL, options: .atomic)
+                    }.value
+                    exportStatus = "Exported"
+                } catch {
+                    exportStatus = "Export failed"
+                }
+                isExportingBundle = false
+            }
+        }
     }
 
     private func explain() async {

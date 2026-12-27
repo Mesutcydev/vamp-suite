@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import OSLog
+import SharedModels
 
 /// Sends a Wake-on-LAN magic packet to a target MAC address.
 ///
@@ -13,12 +14,15 @@ struct WakeOnLANService {
 
     enum WakeError: Error, LocalizedError {
         case invalidMACAddress(String)
+        case tailscaleNotSupported
         case sendFailed(Error)
 
         var errorDescription: String? {
             switch self {
             case .invalidMACAddress(let mac):
                 return "Invalid MAC address: \(mac)"
+            case .tailscaleNotSupported:
+                return "Wake-on-LAN requires a local Wi-Fi or Ethernet connection and cannot be sent over Tailscale."
             case .sendFailed(let underlying):
                 return "Wake packet send failed: \(underlying.localizedDescription)"
             }
@@ -36,21 +40,41 @@ struct WakeOnLANService {
     ///   - macAddress: Colon- or dash-separated hex octets, e.g. "a1:b2:c3:d4:e5:f6".
     ///   - targetHost: Optional known host IPv4 address, used to derive subnet broadcast.
     func wake(macAddress: String, targetHost: String? = nil) async throws {
+        if let targetHost {
+            let trimmed = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, VampDistributionPolicy.isTailnetDestination(trimmed) {
+                Self.logger.warning("WoL blocked: Tailscale destination cannot receive L2 magic packets")
+                throw WakeError.tailscaleNotSupported
+            }
+        }
+
         let macBytes = try parseMACBytes(macAddress)
         let packet = buildMagicPacket(macBytes: macBytes)
 
         let hosts = destinationHosts(targetHost: targetHost)
-        Self.logger.info("WoL: dispatching magic packets to \(hosts.count, privacy: .public) destination(s) on ports 9/7")
+        Self.logger.info("WoL: dispatching magic packets to \(hosts.count, privacy: .public) destination(s) on ports 9/7 in parallel")
 
         var lastError: Error?
         var sent = false
-        for host in hosts {
-            for port in Self.wolPorts {
-                do {
-                    try await sendPackets(packet, to: host, port: port)
+        await withTaskGroup(of: (NWEndpoint.Host, NWEndpoint.Port, Result<Void, Error>).self) { group in
+            for host in hosts {
+                for port in Self.wolPorts {
+                    group.addTask {
+                        do {
+                            try await sendPackets(packet, to: host, port: port)
+                            return (host, port, .success(()))
+                        } catch {
+                            return (host, port, .failure(error))
+                        }
+                    }
+                }
+            }
+            for await (host, port, outcome) in group {
+                switch outcome {
+                case .success:
                     sent = true
                     Self.logger.info("WoL: sent to \(String(describing: host), privacy: .private):\(port.rawValue, privacy: .public)")
-                } catch {
+                case .failure(let error):
                     lastError = error
                     Self.logger.error("WoL: failed to \(String(describing: host), privacy: .private):\(port.rawValue, privacy: .public) — \(error.localizedDescription, privacy: .public)")
                 }
@@ -63,13 +87,34 @@ struct WakeOnLANService {
         }
     }
 
+    /// Strict 6-octet MAC address parser: requires exactly 6 two-character hexadecimal
+    /// octets separated by `:` or `-` (no silent dropping of malformed tokens).
     private func parseMACBytes(_ mac: String) throws -> [UInt8] {
-        let parts = mac.lowercased()
-            .components(separatedBy: CharacterSet(charactersIn: ":- "))
-            .filter { !$0.isEmpty }
-        let bytes = parts.compactMap { UInt8($0, radix: 16) }
-        guard bytes.count == 6 else {
+        let trimmed = mac.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
             throw WakeError.invalidMACAddress(mac)
+        }
+        let separator: Character
+        if trimmed.contains(":") && !trimmed.contains("-") {
+            separator = ":"
+        } else if trimmed.contains("-") && !trimmed.contains(":") {
+            separator = "-"
+        } else {
+            throw WakeError.invalidMACAddress(mac)
+        }
+        let parts = trimmed.split(separator: separator, omittingEmptySubsequences: false)
+        guard parts.count == 6 else {
+            throw WakeError.invalidMACAddress(mac)
+        }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(6)
+        for part in parts {
+            guard part.count == 2,
+                  part.allSatisfy(\.isHexDigit),
+                  let byte = UInt8(part, radix: 16) else {
+                throw WakeError.invalidMACAddress(mac)
+            }
+            bytes.append(byte)
         }
         return bytes
     }
@@ -93,7 +138,7 @@ struct WakeOnLANService {
 
         if let targetHost {
             let trimmed = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
+            if !trimmed.isEmpty, !VampDistributionPolicy.isTailnetDestination(trimmed) {
                 if let broadcast = subnetBroadcastAddress(fromIPv4: trimmed), !addresses.contains(broadcast) {
                     addresses.append(broadcast)
                 }
@@ -194,70 +239,109 @@ struct WakeOnLANService {
         "\((value >> 24) & 0xFF).\((value >> 16) & 0xFF).\((value >> 8) & 0xFF).\(value & 0xFF)"
     }
 
-    /// Opens one UDP connection and sends `burstCount` copies of the packet sequentially.
+    /// Opens one UDP connection and sends `burstCount` copies of the packet sequentially,
+    /// cancelling its timeout task immediately upon completion or caller cancellation.
     private func sendPackets(_ data: Data, to host: NWEndpoint.Host, port: NWEndpoint.Port) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            final class ResumeGate: @unchecked Sendable {
-                private let lock = NSLock()
-                private var resumed = false
+        final class SendBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Void, Error>?
+            private var pendingResult: Result<Void, Error>?
+            private var completed = false
+            private var timeoutTask: Task<Void, Never>?
+            let connection: NWConnection
 
-                func take() -> Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !resumed else { return false }
-                    resumed = true
-                    return true
-                }
+            init(connection: NWConnection) {
+                self.connection = connection
             }
 
-            let connection = NWConnection(host: host, port: port, using: .udp)
-            let resumeGate = ResumeGate()
+            func install(continuation: CheckedContinuation<Void, Error>) {
+                lock.lock()
+                if completed, let result = pendingResult {
+                    pendingResult = nil
+                    lock.unlock()
+                    continuation.resume(with: result)
+                    return
+                }
+                self.continuation = continuation
+                lock.unlock()
+            }
 
-            @Sendable func resumeOnce(_ result: Result<Void, Error>) {
-                guard resumeGate.take() else { return }
+            func setTimeoutTask(_ task: Task<Void, Never>) {
+                lock.lock()
+                if completed {
+                    lock.unlock()
+                    task.cancel()
+                    return
+                }
+                timeoutTask = task
+                lock.unlock()
+            }
+
+            func finish(_ result: Result<Void, Error>) {
+                lock.lock()
+                guard !completed else {
+                    lock.unlock()
+                    return
+                }
+                completed = true
+                let cont = continuation
+                continuation = nil
+                if cont == nil {
+                    pendingResult = result
+                }
+                let task = timeoutTask
+                timeoutTask = nil
+                lock.unlock()
+                task?.cancel()
                 connection.cancel()
-                switch result {
-                case .success:
-                    continuation.resume()
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                }
+                cont?.resume(with: result)
             }
+        }
 
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    @Sendable func sendNext(_ remaining: Int) {
-                        guard remaining > 0 else {
-                            resumeOnce(.success(()))
-                            return
-                        }
-                        connection.send(content: data, completion: .contentProcessed { error in
-                            if let error {
-                                resumeOnce(.failure(error))
-                            } else {
-                                sendNext(remaining - 1)
+        let connection = NWConnection(host: host, port: port, using: .udp)
+        let box = SendBox(connection: connection)
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                box.install(continuation: continuation)
+
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        @Sendable func sendNext(_ remaining: Int) {
+                            guard remaining > 0 else {
+                                box.finish(.success(()))
+                                return
                             }
-                        })
+                            connection.send(content: data, completion: .contentProcessed { error in
+                                if let error {
+                                    box.finish(.failure(error))
+                                } else {
+                                    sendNext(remaining - 1)
+                                }
+                            })
+                        }
+                        sendNext(Self.burstCount)
+                    case .failed(let error):
+                        box.finish(.failure(error))
+                    case .cancelled:
+                        box.finish(.failure(CancellationError()))
+                    default:
+                        break
                     }
-                    sendNext(Self.burstCount)
-                case .failed(let error):
-                    resumeOnce(.failure(error))
-                default:
-                    break
                 }
-            }
 
-            connection.start(queue: .global(qos: .userInitiated))
+                connection.start(queue: .global(qos: .userInitiated))
 
-            // Safety net: guarantee the continuation is resumed and the connection torn down even if
-            // it never reaches .ready or .failed (e.g. a broadcast that stalls in .preparing). Without
-            // this, each stuck destination would leak an NWConnection + continuation and the caller's
-            // "waking…" UI would never clear. resumeOnce() is gated, so this is a no-op once finished.
-            Task {
-                try? await Task.sleep(for: .seconds(Self.sendTimeout))
-                resumeOnce(.failure(WakeError.sendFailed(URLError(.timedOut))))
+                let timeoutTask = Task {
+                    try? await Task.sleep(for: .seconds(Self.sendTimeout))
+                    guard !Task.isCancelled else { return }
+                    box.finish(.failure(WakeError.sendFailed(URLError(.timedOut))))
+                }
+                box.setTimeoutTask(timeoutTask)
             }
+        } onCancel: {
+            box.finish(.failure(CancellationError()))
         }
     }
 }

@@ -24,6 +24,7 @@ struct MacAssistantRemoteView: View {
     @State private var showsStats = true
     @State private var sessionToast: String?
     @State private var sessionToastIsError = false
+    @State private var sessionActivity: NSObjectProtocol?
     @State private var unlockPassword = ""
     @State private var isUnlockSubmitting = false
     @State private var confirmUnencryptedUnlock = false
@@ -81,8 +82,21 @@ struct MacAssistantRemoteView: View {
         }
         .background(Color.black)
         .onDisappear {
+            endSessionActivity()
             renderer.stop()
             input.stop()
+        }
+        .onChange(of: model.connected?.status.ready) { ready in
+            if ready == true {
+                beginSessionActivity()
+            } else {
+                endSessionActivity()
+            }
+        }
+        .onAppear {
+            if model.connected?.status.ready == true {
+                beginSessionActivity()
+            }
         }
     }
 
@@ -372,6 +386,21 @@ struct MacAssistantRemoteView: View {
             } catch {
                 showToast("Couldn't save screenshot", isError: true)
             }
+        }
+    }
+
+    private func beginSessionActivity() {
+        guard sessionActivity == nil else { return }
+        sessionActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.idleDisplaySleepDisabled, .userInitiatedAllowingIdleSystemSleep],
+            reason: "Active Vamp Assistant remote session"
+        )
+    }
+
+    private func endSessionActivity() {
+        if let sessionActivity {
+            ProcessInfo.processInfo.endActivity(sessionActivity)
+            self.sessionActivity = nil
         }
     }
 
@@ -669,12 +698,16 @@ final class MacAssistantInputController: ObservableObject, MacRemoteInputHandlin
     }
 
     func pointerButton(_ button: MouseButton, action: ButtonAction, at point: CGPoint) {
-        guard isEnabled, let mapped = map(point, clamp: action == .up) else { return }
-        flushMove()
-        enqueue(.move(x: mapped.x, y: mapped.y))
+        // Always let `.up` releases through while connected so disabling input
+        // mid-drag can never leave a mouse button stuck down on the host.
+        guard isEnabled || action == .up, let mapped = map(point, clamp: action == .up) else { return }
+        if action != .up {
+            flushMove()
+            enqueue(.move(x: mapped.x, y: mapped.y))
+        }
         switch action {
         case .down: enqueue(.down(button: button.rawValue))
-        case .up: enqueue(.up(button: button.rawValue))
+        case .up: enqueue(.up(button: button.rawValue), allowWhenDisabled: true)
         case .click: enqueue(.click(x: mapped.x, y: mapped.y, button: button.rawValue, count: 1))
         case .doubleClick: enqueue(.click(x: mapped.x, y: mapped.y, button: button.rawValue, count: 2))
         }
@@ -683,6 +716,11 @@ final class MacAssistantInputController: ObservableObject, MacRemoteInputHandlin
     func scrolled(deltaX: Double, deltaY: Double, isPrecise: Bool) {
         guard isEnabled else { return }
         enqueue(.scroll(x: nil, y: nil, dx: deltaX, dy: deltaY))
+    }
+
+    func insertText(_ text: String) {
+        guard isEnabled, !text.isEmpty else { return }
+        enqueue(.type(text))
     }
 
     func keyEvent(_ event: NSEvent, action: KeyAction) {
@@ -728,8 +766,8 @@ final class MacAssistantInputController: ObservableObject, MacRemoteInputHandlin
         enqueue(pendingMove)
     }
 
-    private func enqueue(_ command: BeetCodeInputCommand) {
-        guard isEnabled, client != nil else { return }
+    private func enqueue(_ command: BeetCodeInputCommand, allowWhenDisabled: Bool = false) {
+        guard (isEnabled || allowWhenDisabled), client != nil else { return }
         sendQueue.enqueue(command)
         startSenderIfNeeded()
     }

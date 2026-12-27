@@ -961,12 +961,13 @@ final class TerminalWorkspaceViewModel: ObservableObject {
     deinit {
         phaseObservation?.cancel()
         dataChannelObservation?.cancel()
-        clipboardStatusTask?.cancel()
-        sessionObservations.values.forEach { $0.cancel() }
-        chatObservations.values.forEach { $0.cancel() }
-        openingRetryTasks.values.forEach { $0.cancel() }
+        viewUpdateTask?.cancel()
         clipboardStatusTask?.cancel()
         clipboardStatusTask = nil
+        sessionObservations.values.forEach { $0.cancel() }
+        chatObservations.values.forEach { $0.cancel() }
+        activityFlushTasks.values.forEach { $0.cancel() }
+        openingRetryTasks.values.forEach { $0.cancel() }
     }
 
     var selectedTab: Tab? {
@@ -1148,6 +1149,18 @@ final class TerminalWorkspaceViewModel: ObservableObject {
             launchExecutable: launchExecutable,
             launchArguments: launchArguments
         )
+        if let terminalID = session.terminalID {
+            AgentControlRoomModel.shared.upsertSession(
+                terminalID: terminalID,
+                sessionID: sessionID,
+                hostID: coordinator.connectedHostFingerprint ?? coordinator.connectedHostAddress ?? sessionID.uuidString,
+                hostName: coordinator.connectedHostName ?? "Mac",
+                title: tabTitle,
+                provider: provider?.semanticProvider,
+                workingDirectory: workspace?.path,
+                turnStatus: .opening
+            )
+        }
         if let workspace {
             workspaceStore.markOpened(workspace)
         }
@@ -1170,6 +1183,9 @@ final class TerminalWorkspaceViewModel: ObservableObject {
         openingRetryTasks[tabID]?.cancel()
         openingRetryTasks.removeValue(forKey: tabID)
         let wasSelected = selectedTabID == tabID
+        if let closedTerminalID = tabs[index].session.terminalID {
+            AgentControlRoomModel.shared.removeSession(terminalID: closedTerminalID)
+        }
         tabs[index].session.close(reason: "user-closed")
         tabs[index].session.deactivate()
         sessionObservations[tabID]?.cancel()
@@ -1476,7 +1492,11 @@ final class TerminalWorkspaceViewModel: ObservableObject {
         guard message.sessionID == activeSessionID,
               message.source == "host" else { return }
         clipboardSync.receive(message)
-        showClipboardStatus("Mac clipboard copied to iPhone")
+        #if os(macOS)
+        showClipboardStatus("Remote clipboard copied to this Mac")
+        #else
+        showClipboardStatus("Mac clipboard copied to this device")
+        #endif
     }
 
     private func showClipboardStatus(_ message: String) {

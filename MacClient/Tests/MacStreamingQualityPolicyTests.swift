@@ -52,4 +52,23 @@ final class MacStreamingQualityPolicyTests: XCTestCase {
             .quality
         )
     }
+
+    func testSanitizedPresetFallsBackFromUltraWhenUnentitled() {
+        XCTAssertEqual(
+            MacStreamingQualityPolicy.sanitizedPreset(.ultra, supportsUltra: false),
+            .quality
+        )
+        XCTAssertEqual(
+            MacStreamingQualityPolicy.sanitizedPreset(.ultra, supportsUltra: true),
+            .ultra
+        )
+        XCTAssertEqual(
+            MacStreamingQualityPolicy.sanitizedPreset(.balanced, supportsUltra: false),
+            .balanced
+        )
+        XCTAssertEqual(
+            MacStreamingQualityPolicy.sanitizedPreset(.performance, supportsUltra: false),
+            .performance
+        )
+    }
 }

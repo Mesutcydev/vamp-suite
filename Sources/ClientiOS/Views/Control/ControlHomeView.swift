@@ -58,6 +58,10 @@ struct ControlHomeView: View {
     @State private var pendingForgetScreenSharing: SavedScreenSharingHost?
     @State private var activeScreenSharing: ActiveScreenSharingSession?
     @State private var pendingPostConnectShortcut: ShortcutAction?
+    @State private var postConnectTask: Task<Void, Never>?
+    @State private var pendingDeepLinkConfirmation: ControlDeepLinkRouter.Request?
+    @State private var showsDeepLinkConfirmation = false
+    @State private var lastThumbnailBufferToken: UInt?
     @State private var pendingScreenSharingAuth: PendingScreenSharingAuth?
     @State private var layoutSize = CGSize.zero
     @State private var appeared = false
@@ -192,10 +196,14 @@ struct ControlHomeView: View {
             .task(id: isLive) {
                 // Keeps each Mac's card close to its screen as the session ends. Desktop sessions
                 // only: an app-window session is not a picture of the Mac. Skip while backgrounded
-                // (e.g. during PiP) so we don't run GPU/CPU thumbnail renders every 3 s invisibly.
+                // (e.g. during PiP) or when the frame hasn't changed.
                 while isLive, !Task.isCancelled {
                     if scenePhase == .active, let frame = renderer.latestPixelBuffer, let hostID = coordinator.lastEndpoint?.id {
-                        thumbnails.record(frame, for: hostID)
+                        let token = UInt(bitPattern: Unmanaged.passUnretained(frame).toOpaque())
+                        if token != lastThumbnailBufferToken {
+                            lastThumbnailBufferToken = token
+                            thumbnails.record(frame, for: hostID)
+                        }
                     }
                     try? await Task.sleep(for: .seconds(3))
                 }
@@ -287,7 +295,7 @@ struct ControlHomeView: View {
                 }
             }
         }
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: .topTrailing) {
             if addsMacOnPage, let fold, fold.isVertical, layoutSize.width > 0 {
                 ControlAddMacView(hosts: hosts, companion: companion, screenSharing: screenSharing, onConnectSync: { host in
                     addsMacOnPage = false
@@ -301,8 +309,7 @@ struct ControlHomeView: View {
                     presentPairedCompanion()
                 })
                 // The right page, from the hardware secondary edge to the trailing edge.
-                .frame(width: max(layoutSize.width - fold.secondaryStart, 320))
-                .frame(maxHeight: .infinity)
+                .frame(width: max(layoutSize.width - fold.secondaryStart, 320), height: max(layoutSize.height, 320))
                 .clipped()
                 .overlay(alignment: .leading) {
                     Rectangle().fill(ControlDesign.line).frame(width: 0.6)
@@ -478,7 +485,10 @@ struct ControlHomeView: View {
         ), titleVisibility: .visible) {
             Button("Forget Mac", role: .destructive) {
                 if let pendingForget { companion.forget(pendingForget) }
-                if let pendingForgetScreenSharing { screenSharing.forgetHost(pendingForgetScreenSharing.id) }
+                if let pendingForgetScreenSharing {
+                    thumbnails.prune(keeping: Set(hosts.hosts.map(\.id) + screenSharing.savedHosts.filter { $0.id != pendingForgetScreenSharing.id }.map(\.id)))
+                    screenSharing.forgetHost(pendingForgetScreenSharing.id)
+                }
                 pendingForget = nil
                 pendingForgetScreenSharing = nil
             }
@@ -496,15 +506,15 @@ struct ControlHomeView: View {
             stats.start(refreshInterval: 1)
             #if SCREENSHOTS
             if !UserDefaults.standard.bool(forKey: "VampScreenshotDisableLiveDiscovery") {
-                screenSharing.start()
                 await hosts.start()
                 await companion.refreshAvailability()
             }
             #else
-            screenSharing.start()
             await hosts.start()
             await companion.refreshAvailability()
             #endif
+            deepLinkRouter.markStoreReady()
+            handlePendingDeepLinkIfUnlocked()
             #if !SCREENSHOTS
             if !onboardingCompleted {
                 let storedPeers = (try? await environment.trustedPeerStore.trustedPeers()) ?? []
@@ -547,20 +557,23 @@ struct ControlHomeView: View {
                 notice = nil
                 if let pendingAction = pendingPostConnectShortcut {
                     pendingPostConnectShortcut = nil
+                    postConnectTask?.cancel()
                     let hostName = coordinator.connectedHostName ?? "your Mac"
                     if coordinator.sendShortcut(pendingAction) {
                         AppHaptics.selection()
                         if pendingAction == .sleepMac {
                             notice = String(localized: "Put \(hostName) to sleep.")
-                            Task { @MainActor in
+                            postConnectTask = Task { @MainActor in
                                 try? await Task.sleep(for: .milliseconds(500))
+                                guard !Task.isCancelled else { return }
                                 closeSession()
                             }
                             return
                         } else if pendingAction == .lockScreen {
                             notice = String(localized: "Locked \(hostName).")
-                            Task { @MainActor in
+                            postConnectTask = Task { @MainActor in
                                 try? await Task.sleep(for: .milliseconds(500))
+                                guard !Task.isCancelled else { return }
                                 closeSession()
                             }
                             return
@@ -602,6 +615,9 @@ struct ControlHomeView: View {
                 AppHaptics.selection()
             case .idle:
                 connectingHost = nil
+                pendingPostConnectShortcut = nil
+                postConnectTask?.cancel()
+                postConnectTask = nil
                 pipQualityTask?.cancel()
                 pipQualityTask = nil
                 pictureInPicture.stop()
@@ -663,10 +679,35 @@ struct ControlHomeView: View {
             syncPictureInPictureEligibility()
         }
         .onChange(of: hosts.hosts) { _, _ in
+            thumbnails.prune(keeping: Set(hosts.hosts.map(\.id) + screenSharing.savedHosts.map(\.id)))
             ControlDeepLinkRouter.updateQuickActions(syncHosts: syncHosts, screenSharingHosts: savedScreenSharingHosts)
         }
         .onChange(of: screenSharing.savedHosts) { _, _ in
+            thumbnails.prune(keeping: Set(hosts.hosts.map(\.id) + screenSharing.savedHosts.map(\.id)))
             ControlDeepLinkRouter.updateQuickActions(syncHosts: syncHosts, screenSharingHosts: savedScreenSharingHosts)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .controlRequestAddMac)) { _ in
+            addMac()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .controlRequestRefresh)) { _ in
+            Task { await refresh() }
+        }
+        .confirmationDialog(
+            "Confirm action from link",
+            isPresented: $showsDeepLinkConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Continue") {
+                if let confirmed = pendingDeepLinkConfirmation {
+                    pendingDeepLinkConfirmation = nil
+                    executeDeepLink(confirmed)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeepLinkConfirmation = nil
+            }
+        } message: {
+            Text(deepLinkConfirmationMessage)
         }
         .onAppear {
             ControlDeepLinkRouter.updateQuickActions(syncHosts: syncHosts, screenSharingHosts: savedScreenSharingHosts)
@@ -922,7 +963,7 @@ struct ControlHomeView: View {
     }
 
     private var desk: some View {
-        ControlDesk(macs: deskMacs, selectedID: deskSelection?.id, renderer: renderer) { mac in
+        ControlDesk(macs: deskMacs, selectedID: deskSelection?.id, renderer: renderer, showsLivePicture: !hasPages) { mac in
             deskMacID = mac.id
             guard hasPages else { return }
             if let stageID = mac.stageID { stagedHostID = stageID } else { mac.open() }
@@ -936,10 +977,14 @@ struct ControlHomeView: View {
 
     // MARK: The featured Mac
 
-    /// The Mac whose session is running behind Home, when it is in the list.
+    /// The Mac whose session is running behind Home, matched by stable endpoint ID first.
     private var liveHost: DiscoveredHostRow? {
         guard isLive else { return nil }
-        return syncHosts.first { coordinator.connectedHostName == $0.endpoint.metadata.displayName }
+        if let activeID = coordinator.lastEndpoint?.id,
+           let byID = syncHosts.first(where: { $0.endpoint.id == activeID || $0.id == activeID }) {
+            return byID
+        }
+        return nil
     }
     /// Live: the live Mac (or none, when it was added by address and isn't listed). Otherwise the first Mac.
     private var heroSync: DiscoveredHostRow? {
@@ -1295,8 +1340,32 @@ struct ControlHomeView: View {
         )
     }
 
+    private var deepLinkConfirmationMessage: String {
+        switch pendingDeepLinkConfirmation {
+        case .syncAddress(let address):
+            return String(localized: "Connect to Vamp Sync at \(address)?")
+        case .sleepComputer(let name):
+            return String(localized: "Put \(name?.isEmpty == false ? name! : "your Mac") to sleep?")
+        case .lockComputer(let name):
+            return String(localized: "Lock \(name?.isEmpty == false ? name! : "your Mac")?")
+        default:
+            return String(localized: "Run this action from the link?")
+        }
+    }
+
     private func handlePendingDeepLinkIfUnlocked() {
-        guard !appLock.isLocked, let request = deepLinkRouter.consume() else { return }
+        guard !appLock.isLocked else { return }
+        let needsConfirmation = deepLinkRouter.pendingRequiresConfirmation
+        guard let request = deepLinkRouter.consume() else { return }
+        if needsConfirmation {
+            pendingDeepLinkConfirmation = request
+            showsDeepLinkConfirmation = true
+            return
+        }
+        executeDeepLink(request)
+    }
+
+    private func executeDeepLink(_ request: ControlDeepLinkRouter.Request) {
         switch request {
         case .openActiveSession:
             if isLive {
@@ -1433,10 +1502,13 @@ struct ControlHomeView: View {
     private func connect(_ host: DiscoveredHostRow) {
         guard !host.isTerminalOnlyHost else { return }
         guard allowsNewSession else {
+            pendingPostConnectShortcut = nil
             showsPaywall = true
             return
         }
         connectionTask?.cancel()
+        postConnectTask?.cancel()
+        postConnectTask = nil
         companion.disconnect()
         notice = nil
         AppHaptics.impact(.light)
@@ -1451,6 +1523,8 @@ struct ControlHomeView: View {
 
     private func cancelConnection() {
         connectionTask?.cancel()
+        postConnectTask?.cancel()
+        postConnectTask = nil
         pendingPostConnectShortcut = nil
         companion.cancelConnectionAttempt()
         notice = nil
@@ -1508,6 +1582,10 @@ struct ControlHomeView: View {
     }
 
     private func switchToMac(_ optionID: String) {
+        guard allowsNewSession else {
+            showsPaywall = true
+            return
+        }
         if optionID.hasPrefix("sync:") {
             let hostID = String(optionID.dropFirst("sync:".count))
             guard let target = hosts.hosts.first(where: { $0.id.uuidString == hostID }) else { return }
@@ -1579,8 +1657,12 @@ struct ControlHomeView: View {
     }
 
     private func closeSession() {
+        postConnectTask?.cancel()
+        postConnectTask = nil
+        pendingPostConnectShortcut = nil
         pipQualityTask?.cancel()
         pipQualityTask = nil
+        lastThumbnailBufferToken = nil
         pictureInPicture.detach()
         usage.stopSession()
         destination = nil
@@ -2240,6 +2322,10 @@ final class ControlHostThumbnails: ObservableObject {
                 }
             }
         }
+    }
+
+    func prune(keeping validIDs: Set<UUID>) {
+        images = images.filter { validIDs.contains($0.key) }
     }
 
     func record(_ cgImage: CGImage, for hostID: UUID) {

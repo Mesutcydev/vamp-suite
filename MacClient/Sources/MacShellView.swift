@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SharedModels
 
@@ -13,17 +14,21 @@ struct MacShellView: View {
     @ObservedObject var environment: ClientAppEnvironment
     @ObservedObject private var coordinator: ClientSessionCoordinator
     @StateObject private var reconnectCoordinator: ClientReconnectCoordinator
-    @StateObject private var assistant = MacAssistantSession()
-    @StateObject private var screenSharing = MacScreenSharingSessionModel()
+    @ObservedObject var assistant: MacAssistantSession
+    @ObservedObject var screenSharing: MacScreenSharingSessionModel
     @ObservedObject private var nicknames = MacHostNicknameStore.shared
+
+    let initialTarget: MacSessionWindowTarget?
 
     /// Latches once a session reaches `.receiving`, so a subsequent transient
     /// `.error`/`.connecting`/`.negotiating` keeps showing the session view
     /// (with the reconnect overlay) instead of flickering back to the hosts list.
     /// Cleared when the session ends (`.idle`).
     @State private var hasStreamedThisSession = false
+    @State private var didApplyInitialTarget = false
 
     @AppStorage("client.onboarding.completed") private var onboardingCompleted = false
+    @AppStorage(MacAppearanceTheme.storageKey) private var appearanceThemeRaw = MacAppearanceTheme.system.rawValue
     @State private var showOnboarding = false
 
     /// Free 15-minute daily allowance and the Vamp Pro unlock that removes it (store builds only).
@@ -32,10 +37,20 @@ struct MacShellView: View {
     @State private var showsPaywall = false
     @State private var floatsOnTop = false
 
-    init(environment: ClientAppEnvironment, usage: DailyStreamingUsage, unlock: StreamingUnlockStore) {
+    init(
+        environment: ClientAppEnvironment,
+        assistant: MacAssistantSession,
+        screenSharing: MacScreenSharingSessionModel,
+        usage: DailyStreamingUsage,
+        unlock: StreamingUnlockStore,
+        initialTarget: MacSessionWindowTarget? = nil
+    ) {
         self.environment = environment
+        self.assistant = assistant
+        self.screenSharing = screenSharing
         self.usage = usage
         self.unlock = unlock
+        self.initialTarget = initialTarget
         self.coordinator = environment.sessionCoordinator
         _reconnectCoordinator = StateObject(wrappedValue: ClientReconnectCoordinator(
             webRTCSessionManager: environment.webRTCSessionManager,
@@ -61,6 +76,12 @@ struct MacShellView: View {
         }
     }
 
+    /// Unified active-stream flag driving the Daily Streaming Usage timer across
+    /// Sync, Reconnect, Assistant, and Screen Sharing (RFB).
+    private var hasAnyActiveStream: Bool {
+        showsSession || reconnectIsActive || assistant.connected != nil || screenSharing.isConnectedOrConnecting
+    }
+
     /// Store builds stop new sessions once the free 15 minutes are used; website builds are never gated.
     private var allowsNewSession: Bool {
         !StreamingUnlockStore.isEnforced || unlock.isEffectivelyUnlocked || usage.hasTimeRemaining
@@ -78,6 +99,11 @@ struct MacShellView: View {
         assistant.connected != nil || screenSharing.isConnectedOrConnecting || showsSession
     }
 
+    private var effectiveColorScheme: ColorScheme? {
+        if showsStreamChrome { return .dark }
+        return MacAppearanceTheme(rawValue: appearanceThemeRaw)?.preferredColorScheme
+    }
+
     var body: some View {
         Group {
             if screenSharing.isConnectedOrConnecting {
@@ -88,7 +114,8 @@ struct MacShellView: View {
                 MacRemoteSessionView(
                     environment: environment,
                     reconnectCoordinator: reconnectCoordinator,
-                    floatsOnTop: $floatsOnTop
+                    floatsOnTop: $floatsOnTop,
+                    initialDisplayID: initialTarget?.displayID
                 )
             } else {
                 MacHostsScreen(environment: environment, assistant: assistant, screenSharing: screenSharing,
@@ -108,7 +135,7 @@ struct MacShellView: View {
         .onChange(of: showsStreamChrome) { active in
             if !active && floatsOnTop { floatsOnTop = false }
         }
-        .preferredColorScheme(showsStreamChrome ? .dark : nil)
+        .preferredColorScheme(effectiveColorScheme)
         // Keep the title for Window menus and accessibility. The toolbar's host
         // status already names the remote Mac, so do not repeat it in the bar.
         .navigationTitle(showsStreamChrome ? windowTitle : "")
@@ -118,43 +145,34 @@ struct MacShellView: View {
         .onChange(of: usage.secondsUsedToday) { _ in
             // The cap ends a live session and presents Vamp Pro in its place.
             guard StreamingUnlockStore.isEnforced, !unlock.isEffectivelyUnlocked, !usage.hasTimeRemaining,
-                  coordinator.activeSessionID != nil || assistant.connected != nil || screenSharing.isConnectedOrConnecting else { return }
+                  hasAnyActiveStream else { return }
             if assistant.connected != nil { assistant.disconnect() }
             if screenSharing.isConnectedOrConnecting { screenSharing.disconnect() }
             Task { await coordinator.endSession() }
             showsPaywall = true
         }
+        .onChange(of: hasAnyActiveStream) { active in
+            syncUsageTimer(active: active)
+        }
         .onChange(of: screenSharing.activeHost?.id) { id in
-            guard id != nil else {
-                if !showsSession && assistant.connected == nil { usage.stopSession() }
-                return
-            }
+            guard id != nil else { return }
             guard allowsNewSession else {
                 screenSharing.disconnect()
                 showsPaywall = true
                 return
             }
-            usage.startSession()
+            syncUsageTimer(active: hasAnyActiveStream)
         }
-        // Assistant sessions stream the Mac too, so they share the daily allowance.
         .onChange(of: assistant.connected?.id) { id in
-            guard id != nil else {
-                if !showsSession { usage.stopSession() }
-                return
-            }
+            guard id != nil else { return }
             guard allowsNewSession else {
                 assistant.disconnect()
                 showsPaywall = true
                 return
             }
-            usage.startSession()
+            syncUsageTimer(active: hasAnyActiveStream)
         }
         .onChange(of: coordinator.phase) { phase in
-            if phase == .receiving || phase == .waitingForMedia {
-                usage.startSession()
-            } else if !reconnectIsActive {
-                usage.stopSession()
-            }
             switch phase {
             case .receiving:
                 hasStreamedThisSession = true
@@ -165,6 +183,7 @@ struct MacShellView: View {
             default:
                 break
             }
+            syncUsageTimer(active: hasAnyActiveStream)
         }
         .onChange(of: reconnectCoordinator.isReconnecting) { isReconnecting in
             if !isReconnecting,
@@ -180,6 +199,9 @@ struct MacShellView: View {
                 hasStreamedThisSession = false
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            handleSystemWake()
+        }
         .sheet(isPresented: $showOnboarding) {
             MacOnboardingView(fingerprint: environment.clientIdentity.publicKeyFingerprint) {
                 onboardingCompleted = true
@@ -189,6 +211,59 @@ struct MacShellView: View {
         }
         .onAppear {
             if !onboardingCompleted { showOnboarding = true }
+            syncUsageTimer(active: hasAnyActiveStream)
+            applyInitialTargetIfNeeded()
+        }
+    }
+
+    private func syncUsageTimer(active: Bool) {
+        if active {
+            if allowsNewSession {
+                usage.startSession()
+            }
+        } else {
+            usage.stopSession()
+        }
+    }
+
+    /// Fast-reconnect hook when this Mac wakes from sleep so stale TCP/WebRTC/RFB
+    /// sockets recover immediately rather than waiting on multi-second timeouts.
+    private func handleSystemWake() {
+        if hasStreamedThisSession {
+            if reconnectCoordinator.isReconnecting {
+                reconnectCoordinator.retryNow()
+            } else if coordinator.phase == .error || coordinator.phase == .waitingForMedia {
+                Task { try? await coordinator.forceReconnectLast() }
+            } else if coordinator.phase == .receiving {
+                coordinator.sendConnectionProbe()
+            }
+        }
+        if screenSharing.isConnectedOrConnecting {
+            if case .failed = screenSharing.rfbSession.state {
+                screenSharing.retry()
+            } else {
+                screenSharing.rfbSession.requestFullRefresh()
+            }
+        }
+        if assistant.connected != nil {
+            Task { _ = await assistant.refreshStatus() }
+        }
+    }
+
+    private func applyInitialTargetIfNeeded() {
+        guard !didApplyInitialTarget, let target = initialTarget, target.kind == .syncSession,
+              let hostID = target.hostID else { return }
+        didApplyInitialTarget = true
+        Task {
+            await environment.sharedHostsViewModel.start()
+            if let row = environment.sharedHostsViewModel.displayHosts.first(where: { $0.endpoint.metadata.hostID == hostID }) {
+                let prefs = MacConnectionPreferenceStore().load(for: MacHostNicknameStore.key(for: row.endpoint))
+                let preset = prefs.resolvedQualityPreset(
+                    fallback: environment.effectivePreferredQualityPreset,
+                    supportsUltra: environment.isUltraQualityEntitled
+                )
+                await coordinator.connect(to: row.endpoint, qualityPreset: preset)
+            }
         }
     }
 

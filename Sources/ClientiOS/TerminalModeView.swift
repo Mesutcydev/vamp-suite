@@ -212,6 +212,8 @@ struct TerminalModeView: View {
     @State private var aiResult: String?
     @State private var aiThinking = false
     @State private var showAI = false
+    @State private var showControlRoom = false
+    @State private var confirmCloseTab = false
     @AppStorage("control.guidance.terminalTipSeen") private var terminalTipSeen = false
     #if VAMP_CONTROL_APP
     @State private var showsTerminalGuide = false
@@ -298,7 +300,38 @@ struct TerminalModeView: View {
             }
         }
         .onDisappear {
-            session.close(reason: "view-dismissed")
+            // Dismissing the view is an attachment event — detach so the PTY and any running
+            // agent processes stay alive on the Mac for instant reattach.
+            session.suspendForReattach()
+        }
+        .confirmationDialog("Close this terminal tab?", isPresented: $confirmCloseTab, titleVisibility: .visible) {
+            Button("Close Tab & End Shell", role: .destructive) {
+                session.close(reason: "user-closed")
+                dismiss()
+            }
+            Button("Keep Running (Detach)", role: .cancel) {}
+        } message: {
+            Text("Closing ends the running shell and any processes inside it. Leaving with Back detaches safely instead.")
+        }
+        .sheet(isPresented: $showControlRoom) {
+            AgentControlRoomView(
+                session: session,
+                blocks: transcript.blocks,
+                onJumpToTerminal: {
+                    showControlRoom = false
+                    presentation = .raw
+                },
+                onJumpToComposer: {
+                    showControlRoom = false
+                    presentation = .stream
+                    composerFocused = true
+                },
+                onCloseTab: {
+                    showControlRoom = false
+                    confirmCloseTab = true
+                }
+            )
+            .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showAI) {
             NavigationStack {
@@ -358,6 +391,15 @@ struct TerminalModeView: View {
 
             Spacer(minLength: 4)
 
+            Button { showControlRoom = true } label: {
+                Image(systemName: "rectangle.grid.2x2")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Agent Control Room")
+
             Button { toggleTerminalKeyboard() } label: {
                 Image(systemName: (input.isKeyboardVisible || composerFocused) ? "keyboard.chevron.compact.down" : "keyboard")
                     .font(.system(size: 15, weight: .semibold))
@@ -374,8 +416,13 @@ struct TerminalModeView: View {
                 Button { presentation = .raw } label: {
                     Label("Raw terminal", systemImage: presentation == .raw ? "checkmark" : "terminal")
                 }
+                Button { showControlRoom = true } label: { Label("Agent Control Room", systemImage: "rectangle.grid.2x2") }
                 Button { copyTranscript() } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
                 Button { terminalExplain() } label: { Label("Explain output", systemImage: "sparkles") }
+                Divider()
+                Button(role: .destructive) { confirmCloseTab = true } label: {
+                    Label("Close Tab", systemImage: "xmark.square")
+                }
                 #if VAMP_CONTROL_APP
                 Divider()
                 Button { showsTerminalGuide = true } label: { Label("Terminal guide", systemImage: "questionmark.circle") }
@@ -812,7 +859,7 @@ private struct LegacyTerminalBlockView: View {
 final class TerminalInputController: ObservableObject {
     /// Whether the software keyboard is currently on screen. Driven by keyboard
     /// notifications so it stays accurate regardless of how it was dismissed.
-    @Published var isKeyboardVisible = true
+    @Published var isKeyboardVisible = false
     /// Whether the sticky Ctrl modifier is armed for the next keypress.
     @Published var ctrlActive = false
 
@@ -846,6 +893,137 @@ final class TerminalInputController: ObservableObject {
         if next, !isKeyboardVisible {
             _ = terminalView?.becomeFirstResponder()
             isKeyboardVisible = true
+        }
+    }
+}
+
+// MARK: - Agent Control Room
+
+private struct AgentControlRoomView: View {
+    @ObservedObject var session: ClientTerminalSessionManager
+    let blocks: [LegacyTerminalChatStore.Block]
+    let onJumpToTerminal: () -> Void
+    let onJumpToComposer: () -> Void
+    let onCloseTab: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var recentCommands: [LegacyTerminalChatStore.Block] {
+        blocks.filter { $0.role == .command }.suffix(6).reversed()
+    }
+
+    private var recentErrors: [LegacyTerminalChatStore.Block] {
+        blocks.filter { $0.role == .error }.suffix(3).reversed()
+    }
+
+    private var sessionTitle: String {
+        if let id = session.terminalID {
+            return "Terminal \(id.uuidString.prefix(6))"
+        }
+        return "Active terminal"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Active session") {
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(sessionColor)
+                            .frame(width: 10, height: 10)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(sessionTitle)
+                                .font(.headline)
+                            Text(sessionSubtitle)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Open") { onJumpToTerminal() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                    .padding(.vertical, 4)
+
+                    Button {
+                        onJumpToComposer()
+                    } label: {
+                        Label("Jump to command composer", systemImage: "text.cursor")
+                    }
+
+                    Button(role: .destructive) {
+                        onCloseTab()
+                    } label: {
+                        Label("Close tab & end shell", systemImage: "xmark.square")
+                    }
+                }
+
+                if !recentErrors.isEmpty {
+                    Section("Needs attention") {
+                        ForEach(recentErrors) { block in
+                            Label(block.text, systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(.orange)
+                                .lineLimit(3)
+                                .contentShape(Rectangle())
+                                .onTapGesture { onJumpToTerminal() }
+                        }
+                    }
+                }
+
+                Section("Recent tasks & commands") {
+                    if recentCommands.isEmpty {
+                        Text("No commands run yet in this session.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(recentCommands) { command in
+                            Button {
+                                onJumpToTerminal()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "arrow.turn.down.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(command.text)
+                                        .font(.system(.footnote, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Agent Control Room")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var sessionColor: SwiftUI.Color {
+        switch session.state {
+        case .open: return .green
+        case .opening: return .orange
+        case .closed: return .red
+        case .idle: return .gray
+        }
+    }
+
+    private var sessionSubtitle: String {
+        switch session.state {
+        case .open: return "Connected · detaches on Back"
+        case .opening: return "Opening shell…"
+        case .closed(_, _, let reason): return reason ?? "Closed"
+        case .idle: return "Idle"
         }
     }
 }

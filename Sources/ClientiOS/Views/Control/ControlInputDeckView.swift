@@ -642,6 +642,14 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     @State private var showsMacKeys = false
     @State private var deckWidth: CGFloat = 0
     @State private var echoExpiryTask: Task<Void, Never>?
+    @State private var composerFeedback: String?
+    @State private var isCodeComposerMode: Bool = false
+    @State private var measuredComposerBarHeight: CGFloat = 0
+    @State private var observedKeyboardHeight: CGFloat = 0
+
+    private var codeModeDefaultsKey: String {
+        "control.composer.codeMode.\(macName.lowercased())"
+    }
 
     static func estimatedSheetHeight(
         mode: ControlDeckSurfaceMode,
@@ -847,11 +855,40 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                     theme: keyboardTheme,
                     maxLines: isCompactHeight ? 1 : 4,
                     isModifierLatched: !modifierState.activeModifiers.isEmpty,
+                    isCodeMode: $isCodeComposerMode,
+                    feedback: composerFeedback,
                     onLatchedInput: sendLatchedShortcut,
-                    onSend: sendDraft
+                    onSend: { latestText in sendDraft(override: latestText) }
                 )
                 .disabled(!isInputEnabled)
                 .opacity(isInputEnabled ? 1 : 0.48)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredComposerBarHeight = $0 }
+                .onAppear {
+                    isCodeComposerMode = UserDefaults.standard.bool(forKey: codeModeDefaultsKey)
+                }
+                .onChange(of: macName) { _, _ in
+                    isCodeComposerMode = UserDefaults.standard.bool(forKey: codeModeDefaultsKey)
+                }
+                .onChange(of: isCodeComposerMode) { _, enabled in
+                    UserDefaults.standard.set(enabled, forKey: codeModeDefaultsKey)
+                }
+                .onChange(of: draft) { _, _ in
+                    if composerFeedback != nil { composerFeedback = nil }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                    guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                    let screenHeight = UIScreen.main.bounds.height
+                    observedKeyboardHeight = max(0, screenHeight - frame.minY)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    observedKeyboardHeight = 0
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .controlComposerHardwareChord)) { note in
+                    guard isInputEnabled,
+                          let rawKeyCode = note.userInfo?["keyCode"] as? UInt16,
+                          let rawMods = note.userInfo?["modifiers"] as? KeyboardModifierFlags.RawValue else { return }
+                    onSendKey(rawKeyCode, KeyboardModifierFlags(rawValue: rawMods))
+                }
             }
         }
         .padding(.horizontal, 10)
@@ -1245,14 +1282,30 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         return true
     }
 
-    /// Types the draft at the Mac's cursor. Kept as a draft while the Mac can't take input.
-    private func sendDraft() {
-        guard isInputEnabled, !draft.isEmpty else { return }
-        AppHaptics.impact(.light)
-        for step in ComposedDraft.steps(for: draft) {
-            if let step { onSendText(step) } else { onSendKey(36, []) }
+    /// Types the draft at the Mac's cursor. Kept as a draft while the Mac can't take input or
+    /// when it contained only unsupported control characters.
+    private func sendDraft(override: String? = nil) {
+        let payload = override ?? draft
+        guard isInputEnabled, !payload.isEmpty else { return }
+        switch ComposedDraft.prepare(payload) {
+        case .empty:
+            return
+        case .emptyAfterStripping:
+            composerFeedback = String(localized: "Only unsupported control characters were entered, so nothing was sent.")
+            UIAccessibility.post(notification: .announcement, argument: composerFeedback!)
+            return
+        case .ready(let steps, let stripped):
+            AppHaptics.impact(.light)
+            for step in steps {
+                if let step { onSendText(step) } else { onSendKey(36, []) }
+            }
+            draft = ""
+            if stripped > 0 {
+                composerFeedback = String(localized: "Sent (\(stripped) unsupported control character\(stripped == 1 ? "" : "s") removed).")
+            } else {
+                composerFeedback = nil
+            }
         }
-        draft = ""
     }
 
     // MARK: Typing Echo
@@ -1353,6 +1406,7 @@ extension ControlInputDeckView where LeadingBarContent == EmptyView {
 /// hide it. Same glass language as the utility bar: white-alpha capsule, mono caps label,
 /// Vamp-crimson block caret that blinks while the strip is live and fades after idle.
 private struct ControlDeckTypingEcho: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
 
     var body: some View {
@@ -1366,14 +1420,21 @@ private struct ControlDeckTypingEcho: View {
                     Text(text.isEmpty ? " " : text)
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                         .foregroundStyle(ControlDesign.chrome.opacity(0.92))
-                    TimelineView(.periodic(from: .now, by: 0.55)) { context in
+                    if text.isEmpty || reduceMotion {
+                        // Pause the periodic TimelineView while idle or when Reduce Motion is enabled.
                         Text("▌")
                             .font(.system(size: 13, weight: .regular, design: .monospaced))
-                            .foregroundStyle(
-                                ControlDesign.primary.opacity(
-                                    Int(context.date.timeIntervalSince1970 / 0.55).isMultiple(of: 2) ? 0.90 : 0.18
+                            .foregroundStyle(ControlDesign.primary.opacity(0.45))
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 0.55)) { context in
+                            Text("▌")
+                                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                                .foregroundStyle(
+                                    ControlDesign.primary.opacity(
+                                        Int(context.date.timeIntervalSince1970 / 0.55).isMultiple(of: 2) ? 0.90 : 0.18
+                                    )
                                 )
-                            )
+                        }
                     }
                 }
                 .fixedSize()
@@ -1530,9 +1591,9 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    /// On an upright iPhone the text field needs this space; there, swipe the bar down or use the menu.
+    /// Always keep a compact hide button reachable in sheet mode, including upright iPhone `.systemKeyboard`.
     private var showsHideButton: Bool {
-        mode != .systemKeyboard || horizontalSizeClass == .regular || verticalSizeClass == .compact
+        true
     }
 
     private var shortcuts: [ControlDeckShortcut] {
@@ -1806,7 +1867,7 @@ private struct ControlDeckUtilityBar<LeadingContent: View>: View {
                         Label("Release Active Modifiers", systemImage: "xmark.circle")
                     }
                 }
-                if style == .sheet, mode != .systemKeyboard, let onDismiss {
+                if style == .sheet, let onDismiss {
                     Button {
                         AppHaptics.selection()
                         onDismiss()
@@ -2709,60 +2770,60 @@ private struct ControlDeckTrackpadWell: View {
 
     @State private var touchPoint: CGPoint?
     @State private var isDragging = false
+    @State private var measuredSize: CGSize = .zero
 
     private var borderRadius: CGFloat {
         theme == .spaceBlack ? 11 : 17
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let demoTouch: CGPoint? = {
-                #if SCREENSHOTS
-                if touchPoint == nil && UserDefaults.standard.bool(forKey: "VampScreenshotTrackpadTouch") {
-                    return CGPoint(x: geo.size.width * 0.56, y: geo.size.height * 0.48)
+        let demoTouch: CGPoint? = {
+            #if SCREENSHOTS
+            if touchPoint == nil && UserDefaults.standard.bool(forKey: "VampScreenshotTrackpadTouch") && measuredSize != .zero {
+                return CGPoint(x: measuredSize.width * 0.56, y: measuredSize.height * 0.48)
+            }
+            #endif
+            return touchPoint
+        }()
+        ZStack {
+            trackpadSurfaceFill
+
+            // Active drag rim highlight
+            RoundedRectangle(cornerRadius: borderRadius, style: .continuous)
+                .strokeBorder(
+                    isDragging
+                        ? ControlDesign.primary.opacity(0.80)
+                        : (theme == .paper ? ControlPaper.ink : theme == .spaceBlack ? ControlDesign.chrome.opacity(0.09) : Color.clear),
+                    lineWidth: isDragging ? 1.5 : (theme == .paper ? 1 : 0.6)
+                )
+
+            // Subtle tactile contact indicator under the user's thumb
+            if let activeTouch = demoTouch, theme == .paper {
+                // Paper marks the finger with crosshairs, like a point on a drawing.
+                ZStack {
+                    Path { path in
+                        path.move(to: CGPoint(x: activeTouch.x, y: 0))
+                        path.addLine(to: CGPoint(x: activeTouch.x, y: measuredSize.height))
+                        path.move(to: CGPoint(x: 0, y: activeTouch.y))
+                        path.addLine(to: CGPoint(x: measuredSize.width, y: activeTouch.y))
+                    }
+                    .stroke(ControlDesign.primary, lineWidth: 1)
+                    Circle().fill(ControlDesign.primary.opacity(isDragging ? 0.24 : 0.1))
+                        .overlay { Circle().strokeBorder(ControlDesign.primary, lineWidth: 1.5) }
+                        .frame(width: 46, height: 46)
+                        .position(activeTouch)
                 }
-                #endif
-                return touchPoint
-            }()
-            ZStack {
-                trackpadSurfaceFill
-
-                // Active drag rim highlight
-                RoundedRectangle(cornerRadius: borderRadius, style: .continuous)
-                    .strokeBorder(
-                        isDragging
-                            ? ControlDesign.primary.opacity(0.80)
-                            : (theme == .paper ? ControlPaper.ink : theme == .spaceBlack ? ControlDesign.chrome.opacity(0.09) : Color.clear),
-                        lineWidth: isDragging ? 1.5 : (theme == .paper ? 1 : 0.6)
-                    )
-
-                // Subtle tactile contact indicator under the user's thumb
-                if let activeTouch = demoTouch, theme == .paper {
-                    // Paper marks the finger with crosshairs, like a point on a drawing.
-                    ZStack {
-                        Path { path in
-                            path.move(to: CGPoint(x: activeTouch.x, y: 0))
-                            path.addLine(to: CGPoint(x: activeTouch.x, y: geo.size.height))
-                            path.move(to: CGPoint(x: 0, y: activeTouch.y))
-                            path.addLine(to: CGPoint(x: geo.size.width, y: activeTouch.y))
-                        }
-                        .stroke(ControlDesign.primary, lineWidth: 1)
-                        Circle().fill(ControlDesign.primary.opacity(isDragging ? 0.24 : 0.1))
-                            .overlay { Circle().strokeBorder(ControlDesign.primary, lineWidth: 1.5) }
-                            .frame(width: 46, height: 46)
-                            .position(activeTouch)
-                    }
-                    .allowsHitTesting(false)
-                } else if let activeTouch = demoTouch {
-                    ZStack {
-                        Circle()
-                            .fill(ControlDesign.primary.opacity(isDragging ? 0.34 : 0.24))
-                            .frame(width: isDragging ? 58 : 50, height: isDragging ? 58 : 50)
-                            .blur(radius: 6)
-                        Circle()
-                            .strokeBorder(ControlDesign.chrome.opacity(isDragging ? 0.55 : 0.30), lineWidth: 1)
-                            .frame(width: isDragging ? 38 : 30, height: isDragging ? 38 : 30)
-                    }
+                .allowsHitTesting(false)
+            } else if let activeTouch = demoTouch {
+                ZStack {
+                    Circle()
+                        .fill(ControlDesign.primary.opacity(isDragging ? 0.34 : 0.24))
+                        .frame(width: isDragging ? 58 : 50, height: isDragging ? 58 : 50)
+                        .blur(radius: 6)
+                    Circle()
+                        .strokeBorder(ControlDesign.chrome.opacity(isDragging ? 0.55 : 0.30), lineWidth: 1)
+                        .frame(width: isDragging ? 38 : 30, height: isDragging ? 38 : 30)
+                }
                     .position(activeTouch)
                     .allowsHitTesting(false)
                 }
@@ -2830,13 +2891,31 @@ private struct ControlDeckTrackpadWell: View {
                     onThreeFingerSwipe: onThreeFingerSwipe
                 )
             }
-        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { measuredSize = $0 }
         .frame(height: fillsHeight ? nil : fixedHeight)
         .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Trackpad")
-        .accessibilityHint("Slide one finger to move pointer, tap to click, two fingers to scroll or right-click")
+        .accessibilityHint("Slide one finger to move pointer, tap or double-tap-and-drag, two fingers to scroll or right-click")
         .accessibilityAddTraits(.allowsDirectInteraction)
+        .accessibilityAction(named: "Left click") {
+            AppHaptics.impact(.light)
+            onLeftClick()
+        }
+        .accessibilityAction(named: "Double click") {
+            AppHaptics.impact(.light)
+            onDoubleClick()
+        }
+        .accessibilityAction(named: "Right click") {
+            AppHaptics.selection()
+            onRightClick()
+        }
+        .accessibilityAction(named: "Scroll up") {
+            onScroll(0, 60)
+        }
+        .accessibilityAction(named: "Scroll down") {
+            onScroll(0, -60)
+        }
     }
 
     @ViewBuilder
@@ -2956,9 +3035,19 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
             let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
             longPress.minimumPressDuration = 0.38
 
-            let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+            // 1-finger double-tap-and-drag (standard macOS / iOS trackpad drag gesture).
+            let doubleTapDrag = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            doubleTapDrag.numberOfTapsRequired = 1
+            doubleTapDrag.minimumPressDuration = 0.08
+            doubleTapDrag.allowableMovement = 14
 
-            for gr in [tap, twoTap, threeTap, pan, scroll, threeFingerPan, longPress, hover] {
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+            hover.allowedTouchTypes = [
+                NSNumber(value: UITouch.TouchType.direct.rawValue),
+                NSNumber(value: UITouch.TouchType.pencil.rawValue)
+            ]
+
+            for gr in [tap, twoTap, threeTap, pan, scroll, threeFingerPan, longPress, doubleTapDrag, hover] {
                 gr.delegate = self
                 view.addGestureRecognizer(gr)
             }
@@ -3056,6 +3145,9 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
             guard let view = gr.view else { return }
             switch gr.state {
             case .began:
+                if let p = singlePanGR, p.state == .began || p.state == .changed {
+                    p.isEnabled = false; p.isEnabled = true
+                }
                 isDragging = true
                 lastPan = gr.location(in: view)
                 lastLongPressTime = ProcessInfo.processInfo.systemUptime
@@ -3131,46 +3223,101 @@ private struct ControlComposerField: View {
     let theme: ControlKeyboardTheme
     let maxLines: Int
     let isModifierLatched: Bool
+    @Binding var isCodeMode: Bool
+    let feedback: String?
     let onLatchedInput: (String) -> Bool
-    let onSend: () -> Void
+    let onSend: (String?) -> Void
+
+    @State private var activeTextView: ControlComposerUITextView?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            HStack(alignment: .bottom, spacing: 0) {
-                ControlComposerTextView(text: $draft, isPaper: theme == .paper, maxLines: maxLines, onLatchedInput: onLatchedInput)
-                    .overlay(alignment: .topLeading) {
-                        if draft.isEmpty {
-                            Text(isModifierLatched ? "Now press a key" : "Write to \(macName)")
-                                .font(.body)
-                                .foregroundStyle(ControlDesign.chrome.opacity(0.5))
-                                .lineLimit(1)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 6) {
+                HStack(alignment: .bottom, spacing: 0) {
+                    ControlComposerTextView(
+                        text: $draft,
+                        isPaper: theme == .paper,
+                        isCodeMode: isCodeMode,
+                        maxLines: maxLines,
+                        onLatchedInput: onLatchedInput,
+                        onTextViewReady: { activeTextView = $0 },
+                        onHardwareChord: { keyCode, modifiers in
+                            // Forward iPad hardware-keyboard chords (Cmd+Tab, Cmd+Space, Esc, Ctrl+Arrows)
+                            _ = onLatchedInput("")
+                            NotificationCenter.default.post(
+                                name: .controlComposerHardwareChord,
+                                object: nil,
+                                userInfo: ["keyCode": keyCode, "modifiers": modifiers.rawValue]
+                            )
                         }
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.leading, 13)
-                    .padding(.trailing, draft.isEmpty ? 0 : 13)
-                    .frame(minHeight: Self.height)
-                if draft.isEmpty { pasteButton }
-            }
-            .background(fill, in: shape)
-            .overlay {
-                Group {
-                    if theme == .paper { shape.strokeBorder(ControlPaper.ink, lineWidth: 1) }
-                    else { shape.stroke(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65) }
+                    )
+                        .overlay(alignment: .topLeading) {
+                            if draft.isEmpty {
+                                Text(isModifierLatched ? "Now press a key" : (isCodeMode ? "Code / shell for \(macName)" : "Write to \(macName)"))
+                                    .font(isCodeMode ? .system(.body, design: .monospaced) : .body)
+                                    .foregroundStyle(theme == .paper ? ControlPaper.ink.opacity(0.45) : ControlDesign.chrome.opacity(0.5))
+                                    .lineLimit(1)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.vertical, 8)
+                        .padding(.leading, 13)
+                        .padding(.trailing, 4)
+                        .frame(minHeight: Self.height)
+                    codeModeToggle
+                    if draft.isEmpty { pasteButton }
                 }
-                .allowsHitTesting(false)
-            }
+                .background(fill, in: shape)
+                .overlay {
+                    Group {
+                        if theme == .paper { shape.strokeBorder(ControlPaper.ink, lineWidth: 1) }
+                        else { shape.stroke(controlLiquidGlassRim(alpha: 0.28), lineWidth: 0.65) }
+                    }
+                    .allowsHitTesting(false)
+                }
 
-            sendButton
+                sendButton
+            }
+            if let feedback, !feedback.isEmpty {
+                Text(feedback)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(ControlDesign.caution)
+                    .padding(.horizontal, 12)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    private var codeModeToggle: some View {
+        Button {
+            AppHaptics.selection()
+            isCodeMode.toggle()
+        } label: {
+            Text(isCodeMode ? "CODE" : "TXT")
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(isCodeMode ? .white : (theme == .paper ? ControlPaper.ink.opacity(0.65) : ControlDesign.chrome.opacity(0.65)))
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(
+                    isCodeMode ? ControlDesign.primary : (theme == .paper ? ControlPaper.ink.opacity(0.08) : ControlDesign.chrome.opacity(0.10)),
+                    in: Capsule()
+                )
+                .frame(minWidth: 36, minHeight: Self.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isCodeMode ? "Code mode on" : "Plain text mode on")
+        .accessibilityHint("Toggles autocorrect and auto-capitalization for this Mac")
     }
 
     private var sendButton: some View {
         Button {
-            UIApplication.shared.sendAction(#selector(UITextView.acceptPendingAutocorrection), to: nil, from: nil, for: nil)
-            onSend()
+            // Read text directly from the UITextView after committing any pending autocorrect
+            // so the binding cannot lag behind the final word.
+            activeTextView?.acceptPendingAutocorrection()
+            let latest = activeTextView?.text ?? draft
+            onSend(latest)
         } label: {
             Image(systemName: "arrow.up")
                 .font(.system(size: 17, weight: .bold))
@@ -3180,8 +3327,8 @@ private struct ControlComposerField: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ControlPressStyle())
-        .disabled(draft.isEmpty)
-        .opacity(draft.isEmpty ? 0.45 : 1)
+        .disabled(draft.isEmpty && (activeTextView?.text.isEmpty ?? true))
+        .opacity((draft.isEmpty && (activeTextView?.text.isEmpty ?? true)) ? 0.45 : 1)
         .keyboardShortcut(.return, modifiers: .command)
         .accessibilityLabel("Send to \(macName)")
         .accessibilityIdentifier("control.composer.send")
@@ -3208,6 +3355,36 @@ private struct ControlComposerField: View {
     }
 }
 
+extension Notification.Name {
+    static let controlComposerHardwareChord = Notification.Name("control.composer.hardwareChord")
+}
+
+private final class ControlComposerUITextView: UITextView {
+    var onHardwareChord: ((UInt16, KeyboardModifierFlags) -> Void)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        let commands: [UIKeyCommand] = [
+            UIKeyCommand(input: "\t", modifierFlags: .command, action: #selector(forwardCmdTab)),
+            UIKeyCommand(input: " ", modifierFlags: .command, action: #selector(forwardCmdSpace)),
+            UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(forwardEscape)),
+            UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: .control, action: #selector(forwardCtrlLeft)),
+            UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: .control, action: #selector(forwardCtrlRight)),
+            UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .control, action: #selector(forwardCtrlUp)),
+            UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .control, action: #selector(forwardCtrlDown)),
+        ]
+        commands.forEach { $0.wantsPriorityOverSystemBehavior = true }
+        return commands + (super.keyCommands ?? [])
+    }
+
+    @objc private func forwardCmdTab() { onHardwareChord?(48, [.command]) }
+    @objc private func forwardCmdSpace() { onHardwareChord?(49, [.command]) }
+    @objc private func forwardEscape() { onHardwareChord?(53, []) }
+    @objc private func forwardCtrlLeft() { onHardwareChord?(123, [.control]) }
+    @objc private func forwardCtrlRight() { onHardwareChord?(124, [.control]) }
+    @objc private func forwardCtrlUp() { onHardwareChord?(126, [.control]) }
+    @objc private func forwardCtrlDown() { onHardwareChord?(125, [.control]) }
+}
+
 private extension UITextView {
     @objc func insertComposerText(_ text: Any?) {
         if let text = text as? String { insertText(text) }
@@ -3221,45 +3398,80 @@ private extension UITextView {
 }
 
 /// A plain `UITextView`, because SwiftUI's field can't turn off smart quotes (they break code and
-/// commands on the Mac) or hand a single key press to the Mac while a modifier is latched.
+/// commands on the Mac), forward iPad hardware chords, or hand a single key press to the Mac while
+/// a modifier is latched.
 private struct ControlComposerTextView: UIViewRepresentable {
     @Binding var text: String
     let isPaper: Bool
+    let isCodeMode: Bool
     let maxLines: Int
     let onLatchedInput: (String) -> Bool
+    var onTextViewReady: ((ControlComposerUITextView) -> Void)? = nil
+    var onHardwareChord: ((UInt16, KeyboardModifierFlags) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+    func makeUIView(context: Context) -> ControlComposerUITextView {
+        let view = ControlComposerUITextView()
         view.delegate = context.coordinator
         view.text = text
-        view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
-        view.textColor = UIColor(isPaper ? ControlPaper.ink : .white)
-        view.tintColor = UIColor(ControlDesign.primary)
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        view.keyboardAppearance = isPaper ? .light : .dark
         view.smartQuotesType = .no
         view.smartDashesType = .no
+        view.smartInsertDeleteType = .no
+        view.onHardwareChord = onHardwareChord
+        applyAppearance(to: view)
         view.accessibilityLabel = String(localized: "Text to send")
         view.accessibilityIdentifier = "control.composer.field"
-        DispatchQueue.main.async { view.becomeFirstResponder() }
+        DispatchQueue.main.async {
+            onTextViewReady?(view)
+            view.becomeFirstResponder()
+        }
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ view: ControlComposerUITextView, context: Context) {
         context.coordinator.parent = self
-        if view.text != text { view.text = text }
+        view.onHardwareChord = onHardwareChord
+        applyAppearance(to: view)
+        // Never overwrite text while IME / dead-key composition is active.
+        if view.markedTextRange == nil && view.text != text {
+            view.text = text
+        }
     }
 
-    static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+    private func applyAppearance(to view: ControlComposerUITextView) {
+        let desiredColor = UIColor(isPaper ? ControlPaper.ink : .white)
+        if view.textColor != desiredColor { view.textColor = desiredColor }
+        let desiredTint = UIColor(ControlDesign.primary)
+        if view.tintColor != desiredTint { view.tintColor = desiredTint }
+        let desiredKeyboard: UIKeyboardAppearance = isPaper ? .light : .dark
+        if view.keyboardAppearance != desiredKeyboard { view.keyboardAppearance = desiredKeyboard }
+        let desiredAutocorrect: UITextAutocorrectionType = isCodeMode ? .no : .default
+        let desiredAutocap: UITextAutocapitalizationType = isCodeMode ? .none : .sentences
+        let desiredSpellCheck: UITextSpellCheckingType = isCodeMode ? .no : .default
+        if view.autocorrectionType != desiredAutocorrect
+            || view.autocapitalizationType != desiredAutocap
+            || view.spellCheckingType != desiredSpellCheck {
+            view.autocorrectionType = desiredAutocorrect
+            view.autocapitalizationType = desiredAutocap
+            view.spellCheckingType = desiredSpellCheck
+            view.reloadInputViews()
+        }
+        let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+        view.font = isCodeMode
+            ? UIFont.monospacedSystemFont(ofSize: bodyFont.pointSize, weight: .regular)
+            : bodyFont
+    }
+
+    static func dismantleUIView(_ view: ControlComposerUITextView, coordinator: Coordinator) {
         view.resignFirstResponder()
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ControlComposerUITextView, context: Context) -> CGSize? {
         // Grows with the draft up to `maxLines`, then scrolls.
         let width = proposal.replacingUnspecifiedDimensions().width
         let line = uiView.font.map { $0.lineHeight + max($0.leading, 0) } ?? 22
@@ -3288,7 +3500,9 @@ private struct ControlComposerTextView: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            !parent.onLatchedInput(text)
+            // Do not intercept IME / dead-key composition candidates as latched shortcuts.
+            guard textView.markedTextRange == nil else { return true }
+            return !parent.onLatchedInput(text)
         }
     }
 }

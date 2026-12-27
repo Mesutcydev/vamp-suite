@@ -5,6 +5,7 @@ import AVKit
 import Combine
 import CoreMedia
 import CoreVideo
+import Diagnostics
 import Foundation
 import SharedModels
 import SharedUtilities
@@ -28,6 +29,8 @@ final class VideoFrameDecoder: @unchecked Sendable {
     /// (6K Pro Display XDR = 6016×3384, 8K = 7680×4320) while bounding the worst-case
     /// allocation a malformed or hostile keyframe's parameter sets can request.
     private static let maxDecodeDimension: Int32 = 8192
+    /// FourCC `'av01'` (`kCMVideoCodecType_AV1`), safe on all deployment targets.
+    private static let av1CodecType: CMVideoCodecType = 0x61763031
 
     private let lock = NSLock()
     private let decodeQueue = DispatchQueue(label: "com.mesutcy.remotedesktop.terminal.video-decode", qos: .userInitiated)
@@ -95,17 +98,21 @@ final class VideoFrameDecoder: @unchecked Sendable {
     func requestKeyframeIfStalled(stallSeconds: TimeInterval = 2.0) {
         let now = Date().timeIntervalSinceReferenceDate
         let stalled = lock.withLock { () -> Bool in
+            guard let submitted = _lastFrameSubmittedAt else {
+                // No frame has ever been submitted yet — do not spam IDR requests while
+                // waiting for the video channel to open or browsing App Stream apps.
+                return false
+            }
             guard let last = _lastSuccessfulDecodeAt else {
-                // No successful decode yet at all — treat as stalled so we keep nudging
-                // the host for an IDR until the first frame lands.
-                return true
+                // Frames have arrived but none has decoded successfully yet.
+                return (now - submitted) >= stallSeconds || _decodeErrors > 0
             }
             // Stalled means frames keep arriving and none decodes. With nothing arriving
             // since the last good frame the Mac's screen is simply still; asking for a
             // keyframe then (every second, as this did) made the first frame after each
             // pause a full keyframe — a burst of bitrate and a soft picture exactly when
             // the user starts scrolling or typing again.
-            guard let submitted = _lastFrameSubmittedAt, submitted > last else { return false }
+            guard submitted > last else { return false }
             return (now - last) >= stallSeconds
         }
         guard stalled else { return }
@@ -195,10 +202,31 @@ final class VideoFrameDecoder: @unchecked Sendable {
         // when VideoToolbox actually fails to decode (debounced), which is correct
         // regardless of ordering.
 
-        // If this is a keyframe with parameter sets, try to (re-)initialize
-        if frame.isKeyframe, let paramSets = frame.parameterSets, !paramSets.isEmpty {
-            let codec: CMVideoCodecType = frame.codec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
-            if let newFmt = createFormatDescription(parameterSets: paramSets, codec: codec) {
+        // If this is a keyframe, (re-)initialize format description and session if needed.
+        if frame.isKeyframe {
+            let newFmt: CMVideoFormatDescription?
+            switch frame.codec {
+            case .av1:
+                newFmt = createAV1FormatDescription(
+                    parameterSets: frame.parameterSets,
+                    width: frame.width,
+                    height: frame.height
+                )
+            case .hevc:
+                if let paramSets = frame.parameterSets, !paramSets.isEmpty {
+                    newFmt = createFormatDescription(parameterSets: paramSets, codec: kCMVideoCodecType_HEVC)
+                } else {
+                    newFmt = nil
+                }
+            case .h264:
+                if let paramSets = frame.parameterSets, !paramSets.isEmpty {
+                    newFmt = createFormatDescription(parameterSets: paramSets, codec: kCMVideoCodecType_H264)
+                } else {
+                    newFmt = nil
+                }
+            }
+
+            if let newFmt {
                 let needsReset: Bool
                 lock.lock()
                 if let formatDescription {
@@ -322,12 +350,9 @@ final class VideoFrameDecoder: @unchecked Sendable {
                 requestKeyframeRecovery()
             } else {
                 logger.error("Decode failed: \(decodeStatus)")
-                // A delta failed to decode — its reference frame is likely lost.
-                // Recover by requesting a fresh keyframe instead of emitting errors
-                // forever waiting for one that never comes.
-                if !frame.isKeyframe {
-                    requestKeyframeRecovery()
-                }
+                // Request a fresh keyframe on both corrupt keyframes and orphaned deltas
+                // (debounced by `requestKeyframeRecovery`).
+                requestKeyframeRecovery()
             }
         }
     }
@@ -410,6 +435,41 @@ final class VideoFrameDecoder: @unchecked Sendable {
             return nil
         }
         return createdFmt
+    }
+
+    /// Creates a `CMVideoFormatDescription` for AV1 (`av01`) video frames, attaching the
+    /// `av1C` codec configuration box when supplied by the host.
+    private func createAV1FormatDescription(
+        parameterSets: Data?,
+        width: Int,
+        height: Int
+    ) -> CMVideoFormatDescription? {
+        guard width > 0, height > 0,
+              width <= Int(Self.maxDecodeDimension),
+              height <= Int(Self.maxDecodeDimension) else {
+            logger.error("Rejecting AV1 stream: implausible video dimensions \(width)×\(height)")
+            return nil
+        }
+        var extensions: [CFString: Any] = [:]
+        if let parameterSets, !parameterSets.isEmpty {
+            extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = [
+                "av1C": parameterSets as CFData
+            ]
+        }
+        var fmt: CMVideoFormatDescription?
+        let status = CMVideoFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            codecType: Self.av1CodecType,
+            width: Int32(width),
+            height: Int32(height),
+            extensions: extensions.isEmpty ? nil : (extensions as CFDictionary),
+            formatDescriptionOut: &fmt
+        )
+        if status != noErr {
+            logger.warning("AV1 format description creation failed: \(status)")
+            return nil
+        }
+        return fmt
     }
 
     /// Split Annex-B data into individual NAL units (removing 3- or 4-byte start codes).
@@ -621,8 +681,46 @@ final class VideoRendererViewModel: ObservableObject {
     /// subscribe independently.
     let framePublisher = PassthroughSubject<CVPixelBuffer, Never>()
 
+    /// Coalesces decoded frames arriving on VideoToolbox's callback thread into at most
+    /// one scheduled main-thread drain at a time, eliminating per-frame `Task { @MainActor }` storms.
+    private final class PendingFrameSlot: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pendingBuffer: CVPixelBuffer?
+        private var pendingGeneration: UInt64 = 0
+        private var scheduled = false
+
+        func enqueue(_ buffer: CVPixelBuffer, generation: UInt64) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            pendingBuffer = buffer
+            pendingGeneration = generation
+            if scheduled { return false }
+            scheduled = true
+            return true
+        }
+
+        func take() -> (CVPixelBuffer, UInt64)? {
+            lock.lock()
+            defer { lock.unlock() }
+            scheduled = false
+            guard let buffer = pendingBuffer else { return nil }
+            pendingBuffer = nil
+            return (buffer, pendingGeneration)
+        }
+
+        func clear() {
+            lock.lock()
+            pendingBuffer = nil
+            scheduled = false
+            lock.unlock()
+        }
+    }
+
     let decoder = VideoFrameDecoder()
+    /// Optional latency tracker wired by the owning view/coordinator to capture wire/decode/present stats.
+    weak var latencyTracker: FrameLatencyTracker?
     private let webRTCSessionManager: any WebRTCSessionManaging
+    private let pendingFrameSlot = PendingFrameSlot()
     private var videoTask: Task<Void, Never>?
     /// Periodically asks the decoder to request a keyframe if the stream is receiving
     /// frames but not decoding any (lost initial keyframe). The decoder's own debounce
@@ -652,22 +750,28 @@ final class VideoRendererViewModel: ObservableObject {
         receiveGeneration &+= 1
         let generation = receiveGeneration
         decoder.stopDecoding()
+        pendingFrameSlot.clear()
+        let slot = pendingFrameSlot
         decoder.onDecodedFrame = { [weak self] pixelBuffer, _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.acceptingFrames, self.receiveGeneration == generation else { return }
-                // Direct, un-coalesced fan-out to subscribed display views (held while paused in PiP).
-                self.lastDecodedAt = ProcessInfo.processInfo.systemUptime
-                self.latestPixelBuffer = pixelBuffer
-                self.framesDecoded = self.decoder.decodedFrames
-                if !self.isPresentationPaused {
-                    self.framePublisher.send(pixelBuffer)
-                }
-                if !self.hasDecodedFrame {
-                    self.hasDecodedFrame = true
-                }
-                if !self.hasLoggedFirstRender {
-                    self.hasLoggedFirstRender = true
-                    self.logger.info("Renderer: first decoded frame presented to UI")
+            guard slot.enqueue(pixelBuffer, generation: generation) else { return }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let (latestBuffer, frameGen) = slot.take() else { return }
+                    guard self.acceptingFrames, self.receiveGeneration == frameGen else { return }
+                    // Direct fan-out of the latest coalesced decoded frame to subscribed views.
+                    self.lastDecodedAt = ProcessInfo.processInfo.systemUptime
+                    self.latestPixelBuffer = latestBuffer
+                    self.framesDecoded = self.decoder.decodedFrames
+                    if !self.isPresentationPaused {
+                        self.framePublisher.send(latestBuffer)
+                    }
+                    if !self.hasDecodedFrame {
+                        self.hasDecodedFrame = true
+                    }
+                    if !self.hasLoggedFirstRender {
+                        self.hasLoggedFirstRender = true
+                        self.logger.info("Renderer: first decoded frame presented to UI")
+                    }
                 }
             }
         }
@@ -702,10 +806,15 @@ final class VideoRendererViewModel: ObservableObject {
                 if self.frameSize != newSize {
                     self.frameSize = newSize
                 }
-                let newCodec = frame.codec == .hevc ? "HEVC" : "H.264"
+                let newCodec: String = switch frame.codec {
+                case .hevc: "HEVC"
+                case .h264: "H.264"
+                case .av1: "AV1"
+                }
                 if self.codecName != newCodec {
                     self.codecName = newCodec
                 }
+                self.latencyTracker?.recordStage(.wire, sequenceNumber: frame.sequenceNumber, displayID: frame.displayID)
                 self.decoder.decodeAsync(frame)
             }
             guard self.receiveGeneration == generation else { return }
@@ -740,6 +849,7 @@ final class VideoRendererViewModel: ObservableObject {
         decodeWatchdogTask = nil
         receiveGeneration &+= 1
         acceptingFrames = false
+        pendingFrameSlot.clear()
         decoder.stopDecoding()
         isReceiving = false
         lastDecodedAt = nil
@@ -856,7 +966,10 @@ enum VideoLayerPresenter {
     /// iOS 17 / macOS 14+; older OSes stay on the system's SDR path.
     static func updateDynamicRange(for pixelBuffer: CVPixelBuffer?, on layer: AVSampleBufferDisplayLayer) {
         if #available(iOS 17.0, macOS 14.0, *) {
-            layer.wantsExtendedDynamicRangeContent = pixelBuffer.map(isHDRPixelBuffer) ?? false
+            let wantsEDR = pixelBuffer.map(isHDRPixelBuffer) ?? false
+            if layer.wantsExtendedDynamicRangeContent != wantsEDR {
+                layer.wantsExtendedDynamicRangeContent = wantsEDR
+            }
         }
     }
 

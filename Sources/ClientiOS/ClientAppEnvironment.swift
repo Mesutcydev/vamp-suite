@@ -171,17 +171,22 @@ final class ClientAppEnvironment: ObservableObject {
         let trustedPeerStore = PersistentTrustedPeerStore()
         let browser = BonjourHostDiscoveryBrowser()
         let signalingService = BonjourSignalingService()
-        signalingService.identityService = CryptoIdentityService(tag: "com.mesutcy.remotedesktop.terminal.p256")
+        signalingService.identityService = cryptoIdentity
         let peerConnectionProvider = LANPeerConnectionProvider()
         let webRTCSessionManager = WebRTCSessionManager(peerConnectionProvider: peerConnectionProvider)
         let displayLayoutViewModel = DisplayLayoutViewModel()
-        let eventLogStore = InMemoryEventLogStore()
+        let eventLogStore = PersistentEventLogStore()
+        #if os(macOS)
+        let isMacPlatform = true
+        #else
+        let isMacPlatform = false
+        #endif
         let sessionCoordinator = ClientSessionCoordinator(
             clientIdentity: client,
-            // Vamp Sync grants desktop capture only to clients advertising both
-            // .supportsDesktopControl and .supportsMacClient (every shipped Sync build).
-            // Control wants the desktop; Stream keeps Sync's app-first handshake.
-            isMacClient: requestsDesktop,
+            // Wave 2 decoupled `.supportsDesktopControl` from `.supportsMacClient` so iOS
+            // Vamp Control requests desktop capture cleanly without spoofing a Mac client.
+            isMacClient: isMacPlatform,
+            requestsDesktopControl: requestsDesktop,
             clientProductRole: clientProductRole,
             webRTCSessionManager: webRTCSessionManager,
             peerConnectionProvider: peerConnectionProvider,
@@ -277,18 +282,37 @@ final class ClientAppEnvironment: ObservableObject {
     }
     #endif
 
-    /// Ultra is available whenever the client hardware supports it.
-    var isUltraQualityEntitled: Bool {
+    /// Resolves Ultra capability from the active scene's screen (avoiding deprecated
+    /// `UIScreen.main` when a window scene is available).
+    private var resolvedSupportsUltraQualityPreset: Bool {
         #if canImport(UIKit)
-        if let screen = activeWindowScreen {
+        if let screen = activeWindowScreen
+            ?? UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive })?.screen
+            ?? UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first?.screen {
             return supportsUltraQualityPreset(screen: screen)
         }
+        return Self.supportsUltraQualityPreset(
+            isPhone: UIDevice.current.userInterfaceIdiom == .phone,
+            deviceModelIdentifier: Self.currentDeviceModelIdentifier(),
+            nativeBounds: .zero,
+            physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory
+        )
+        #else
+        return true
         #endif
-        return supportsUltraQualityPreset
+    }
+
+    /// Ultra is available whenever the client hardware supports it.
+    var isUltraQualityEntitled: Bool {
+        resolvedSupportsUltraQualityPreset
     }
 
     var ultraQualityAvailabilityMessage: String? {
-        if !supportsUltraQualityPreset {
+        if !resolvedSupportsUltraQualityPreset {
             #if os(macOS)
             return "Ultra needs a newer Mac with more HEVC decoder headroom."
             #else
@@ -438,6 +462,7 @@ final class ClientAppEnvironment: ObservableObject {
     private func handleDidEnterBackground() {
         backgroundDisconnectGraceTask?.cancel()
         backgroundDisconnectGraceTask = nil
+        sessionCoordinator.checkpointForBackground()
         let pip = pictureInPictureStateProvider?() ?? (isActive: false, isStarting: false, canAutoStart: false)
         let action = PictureInPictureBackgroundPolicy.actionOnEnterBackground(
             phase: sessionCoordinator.phase,
@@ -449,13 +474,23 @@ final class ClientAppEnvironment: ObservableObject {
         case .keepAlive:
             return
         case .disconnectImmediately:
-            Task { await self.sessionCoordinator.disconnect() }
+            // Give quick app-switchers and background keepalive bookkeeping a brief grace
+            // window (aligned with BackgroundKeepaliveService) before tearing down the socket;
+            // returning to foreground cancels this task so brief switches stay hot.
+            backgroundDisconnectGraceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(2500))
+                guard let self, !Task.isCancelled else { return }
+                let latest = self.pictureInPictureStateProvider?() ?? (isActive: false, isStarting: false, canAutoStart: false)
+                guard UIApplication.shared.applicationState == .background,
+                      !latest.isActive, !latest.isStarting else { return }
+                await self.sessionCoordinator.disconnect()
+            }
         case .graceWindow:
             // Auto-PiP's `willStartPictureInPicture` can arrive right after
             // `didEnterBackgroundNotification`. Hold briefly, then disconnect
             // cleanly if the system did not start PiP.
             backgroundDisconnectGraceTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(1500))
+                try? await Task.sleep(for: .milliseconds(2500))
                 guard let self, !Task.isCancelled else { return }
                 let latest = self.pictureInPictureStateProvider?() ?? (isActive: false, isStarting: false, canAutoStart: false)
                 guard UIApplication.shared.applicationState == .background,

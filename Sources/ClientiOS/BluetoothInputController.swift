@@ -45,6 +45,10 @@ final class BluetoothInputController: ObservableObject {
     private var activeSink: (any RemotePointerInputSink)? { Self.isSuspended ? nil : sink }
     private var notificationObservers: [NSObjectProtocol] = []
     private var isObserving = false
+    private var connectedKeyboard: GCKeyboard?
+    private var connectedMouse: GCMouse?
+    private var pressedMacKeyCodes: Set<UInt16> = []
+    private var pressedMouseButtons: Set<MouseButton> = []
 
     // MARK: - Lifecycle
 
@@ -60,8 +64,8 @@ final class BluetoothInputController: ObservableObject {
         isObserving = false
         notificationObservers.forEach { NotificationCenter.default.removeObserver($0) }
         notificationObservers.removeAll()
-        detachKeyboard(GCKeyboard.coalesced)
-        detachMouse(GCMouse.current)
+        detachKeyboard(connectedKeyboard ?? GCKeyboard.coalesced)
+        detachMouse(connectedMouse ?? GCMouse.current)
     }
 
     // MARK: - Connection Events
@@ -73,18 +77,20 @@ final class BluetoothInputController: ObservableObject {
             forName: .GCKeyboardDidConnect, object: nil, queue: .main
         ) { [weak self] note in
             Task { @MainActor [weak self] in
-                self?.attachKeyboard(note.object as? GCKeyboard)
+                self?.attachKeyboard(note.object as? GCKeyboard ?? GCKeyboard.coalesced)
             }
         })
 
         notificationObservers.append(nc.addObserver(
             forName: .GCKeyboardDidDisconnect, object: nil, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let disconnected = note.object as? GCKeyboard
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.isKeyboardConnected = false
-                self.keyboardName = "None"
-                self.activeModifiers = []
+                self.detachKeyboard(disconnected ?? self.connectedKeyboard)
+                if let remaining = GCKeyboard.coalesced, remaining !== disconnected {
+                    self.attachKeyboard(remaining)
+                }
             }
         })
 
@@ -92,17 +98,20 @@ final class BluetoothInputController: ObservableObject {
             forName: .GCMouseDidConnect, object: nil, queue: .main
         ) { [weak self] note in
             Task { @MainActor [weak self] in
-                self?.attachMouse(note.object as? GCMouse)
+                self?.attachMouse(note.object as? GCMouse ?? GCMouse.current)
             }
         })
 
         notificationObservers.append(nc.addObserver(
             forName: .GCMouseDidDisconnect, object: nil, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let disconnected = note.object as? GCMouse
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.isMouseConnected = false
-                self.mouseName = "None"
+                self.detachMouse(disconnected ?? self.connectedMouse)
+                if let remaining = GCMouse.current, remaining !== disconnected {
+                    self.attachMouse(remaining)
+                }
             }
         })
     }
@@ -116,6 +125,10 @@ final class BluetoothInputController: ObservableObject {
 
     private func attachKeyboard(_ keyboard: GCKeyboard?) {
         guard let keyboard else { return }
+        if let previous = connectedKeyboard, previous !== keyboard {
+            previous.keyboardInput?.keyChangedHandler = nil
+        }
+        connectedKeyboard = keyboard
         isKeyboardConnected = true
         keyboardName = keyboard.vendorName ?? "Bluetooth Keyboard"
 
@@ -129,7 +142,19 @@ final class BluetoothInputController: ObservableObject {
     private var pressedModifierKeys: Set<GCKeyCode> = []
 
     private func detachKeyboard(_ keyboard: GCKeyboard?) {
-        keyboard?.keyboardInput?.keyChangedHandler = nil
+        let target = keyboard ?? connectedKeyboard
+        target?.keyboardInput?.keyChangedHandler = nil
+        if connectedKeyboard === target || keyboard == nil {
+            connectedKeyboard = nil
+        }
+        // Release any held keys on disconnect so remote macOS never sees a stuck key.
+        if !pressedMacKeyCodes.isEmpty {
+            let heldKeys = pressedMacKeyCodes
+            pressedMacKeyCodes.removeAll()
+            for macCode in heldKeys {
+                activeSink?.sendKey(keyCode: macCode, action: .up, modifiers: [])
+            }
+        }
         isKeyboardConnected = false
         keyboardName = "None"
         pressedModifierKeys.removeAll()
@@ -148,8 +173,13 @@ final class BluetoothInputController: ObservableObject {
             return  // modifiers don't generate key events on their own
         }
 
-        guard let sink = activeSink,
-              let macCode = Self.gcToMacKeyCode[keyCode] else { return }
+        guard let macCode = Self.gcToMacKeyCode[keyCode] else { return }
+        if pressed {
+            pressedMacKeyCodes.insert(macCode)
+        } else {
+            pressedMacKeyCodes.remove(macCode)
+        }
+        guard let sink = activeSink else { return }
 
         sink.sendKey(keyCode: macCode, action: pressed ? .down : .up, modifiers: activeModifiers)
     }
@@ -158,6 +188,10 @@ final class BluetoothInputController: ObservableObject {
 
     private func attachMouse(_ mouse: GCMouse?) {
         guard let mouse else { return }
+        if let previous = connectedMouse, previous !== mouse {
+            clearMouseHandlers(previous)
+        }
+        connectedMouse = mouse
         isMouseConnected = true
         mouseName = mouse.vendorName ?? "Bluetooth Mouse"
 
@@ -166,19 +200,19 @@ final class BluetoothInputController: ObservableObject {
 
         mouse.mouseInput?.leftButton.pressedChangedHandler = { [weak self] _, _, pressed in
             Task { @MainActor [weak self] in
-                self?.activeSink?.sendPointerButton(.left, action: pressed ? .down : .up)
+                self?.handleMouseButton(.left, pressed: pressed)
             }
         }
 
         mouse.mouseInput?.rightButton?.pressedChangedHandler = { [weak self] _, _, pressed in
             Task { @MainActor [weak self] in
-                self?.activeSink?.sendPointerButton(.right, action: pressed ? .down : .up)
+                self?.handleMouseButton(.right, pressed: pressed)
             }
         }
 
         mouse.mouseInput?.middleButton?.pressedChangedHandler = { [weak self] _, _, pressed in
             Task { @MainActor [weak self] in
-                self?.activeSink?.sendPointerButton(.middle, action: pressed ? .down : .up)
+                self?.handleMouseButton(.middle, pressed: pressed)
             }
         }
 
@@ -192,12 +226,39 @@ final class BluetoothInputController: ObservableObject {
         }
     }
 
+    private func handleMouseButton(_ button: MouseButton, pressed: Bool) {
+        if pressed {
+            pressedMouseButtons.insert(button)
+        } else {
+            pressedMouseButtons.remove(button)
+        }
+        activeSink?.sendPointerButton(button, action: pressed ? .down : .up)
+    }
+
+    private func clearMouseHandlers(_ mouse: GCMouse) {
+        mouse.mouseInput?.mouseMovedHandler = nil
+        mouse.mouseInput?.leftButton.pressedChangedHandler = nil
+        mouse.mouseInput?.rightButton?.pressedChangedHandler = nil
+        mouse.mouseInput?.middleButton?.pressedChangedHandler = nil
+        mouse.mouseInput?.scroll.valueChangedHandler = nil
+    }
+
     private func detachMouse(_ mouse: GCMouse?) {
-        mouse?.mouseInput?.mouseMovedHandler = nil
-        mouse?.mouseInput?.leftButton.pressedChangedHandler = nil
-        mouse?.mouseInput?.rightButton?.pressedChangedHandler = nil
-        mouse?.mouseInput?.middleButton?.pressedChangedHandler = nil
-        mouse?.mouseInput?.scroll.valueChangedHandler = nil
+        let target = mouse ?? connectedMouse
+        if let target {
+            clearMouseHandlers(target)
+        }
+        if connectedMouse === target || mouse == nil {
+            connectedMouse = nil
+        }
+        // Release any held mouse buttons on disconnect so remote macOS never stays stuck dragging.
+        if !pressedMouseButtons.isEmpty {
+            let heldButtons = pressedMouseButtons
+            pressedMouseButtons.removeAll()
+            for button in heldButtons {
+                activeSink?.sendPointerButton(button, action: .up)
+            }
+        }
         isMouseConnected = false
         mouseName = "None"
     }

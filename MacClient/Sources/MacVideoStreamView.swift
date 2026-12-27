@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
 import Combine
 import CoreMedia
@@ -17,6 +18,154 @@ protocol MacRemoteInputHandling: AnyObject {
     func pointerButton(_ button: MouseButton, action: ButtonAction, at viewPoint: CGPoint)
     func scrolled(deltaX: Double, deltaY: Double, isPrecise: Bool)
     func keyEvent(_ event: NSEvent, action: KeyAction)
+    func keyEvent(keyCode: UInt16, action: KeyAction, modifiers: KeyboardModifierFlags)
+    func insertText(_ text: String)
+}
+
+extension MacRemoteInputHandling {
+    func keyEvent(keyCode: UInt16, action: KeyAction, modifiers: KeyboardModifierFlags) {}
+    func insertText(_ text: String) {}
+}
+
+/// Opt-in Website-edition `CGEventTap` that forwards macOS-reserved system shortcuts
+/// (`⌘Tab`, `⌘Space`, `⌃←`, `⌃→`) to the active remote stream while the stream view owns
+/// keyboard focus. Pressing `⌃⌥Esc` immediately disengages capture and releases held keys.
+@MainActor
+final class MacSystemShortcutTap {
+    static let shared = MacSystemShortcutTap()
+
+    private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private weak var targetView: RemoteStreamNSView?
+    private var isEnabledPredicate: (() -> Bool)?
+    private var onDisengaged: (() -> Void)?
+    private(set) var isRunning = false
+
+    /// Checks whether Accessibility permission is currently granted without prompting.
+    static var hasAccessibilityPermission: Bool {
+        guard MacDistributionPolicy.allowsRemoteChanges else { return false }
+        return AXIsProcessTrusted()
+    }
+
+    /// Prompts for Accessibility permission (Website edition only).
+    static func requestAccessibilityPermission() -> Bool {
+        guard MacDistributionPolicy.allowsRemoteChanges else { return false }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    @discardableResult
+    func start(
+        for view: RemoteStreamNSView,
+        isEnabled: @escaping () -> Bool,
+        onDisengaged: @escaping () -> Void = {}
+    ) -> Bool {
+        guard MacDistributionPolicy.allowsRemoteChanges else { return false }
+        stop()
+        guard Self.hasAccessibilityPermission else { return false }
+
+        targetView = view
+        isEnabledPredicate = isEnabled
+        self.onDisengaged = onDisengaged
+
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+            | CGEventMask(1 << CGEventType.keyUp.rawValue)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, refcon in
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let tapOwner = Unmanaged<MacSystemShortcutTap>.fromOpaque(refcon).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let machPort = tapOwner.eventTap {
+                        CGEvent.tapEnable(tap: machPort, enable: true)
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+                let consumed = MainActor.assumeIsolated {
+                    tapOwner.handleEvent(type: type, cgEvent: event)
+                }
+                return consumed ? nil : Unmanaged.passUnretained(event)
+            },
+            userInfo: refcon
+        ) else {
+            targetView = nil
+            isEnabledPredicate = nil
+            self.onDisengaged = nil
+            return false
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        eventTap = tap
+        runLoopSource = source
+        isRunning = true
+        return true
+    }
+
+    func stop() {
+        if let eventTap {
+            CGEvent.tapEnable(tap: eventTap, enable: false)
+            CFMachPortInvalidate(eventTap)
+            self.eventTap = nil
+        }
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+            self.runLoopSource = nil
+        }
+        targetView?.releaseAllHeldInputFromShortcutTap()
+        targetView = nil
+        isEnabledPredicate = nil
+        onDisengaged = nil
+        isRunning = false
+    }
+
+    private func handleEvent(type: CGEventType, cgEvent: CGEvent) -> Bool {
+        guard isRunning,
+              let view = targetView,
+              let window = view.window,
+              isEnabledPredicate?() == true,
+              window.isKeyWindow,
+              window.firstResponder === view,
+              window.attachedSheet == nil,
+              NSApp.isActive else {
+            return false
+        }
+
+        let keyCode = UInt16(cgEvent.getIntegerValueField(.keyboardEventKeycode))
+        let flags = cgEvent.flags
+
+        // Emergency release chord: ⌃⌥Esc disengages the event tap and releases held input.
+        if type == .keyDown, keyCode == 53,
+           flags.contains(.maskControl), flags.contains(.maskAlternate) {
+            let notify = onDisengaged
+            stop()
+            notify?()
+            return true
+        }
+
+        let isCmdTab = keyCode == 48 && flags.contains(.maskCommand)
+        let isCmdSpace = keyCode == 49 && flags.contains(.maskCommand)
+        let isCtrlLeft = keyCode == 123 && flags.contains(.maskControl)
+        let isCtrlRight = keyCode == 124 && flags.contains(.maskControl)
+
+        guard isCmdTab || isCmdSpace || isCtrlLeft || isCtrlRight else { return false }
+
+        var modifiers: KeyboardModifierFlags = []
+        if flags.contains(.maskCommand) { modifiers.insert(.command) }
+        if flags.contains(.maskShift) { modifiers.insert(.shift) }
+        if flags.contains(.maskAlternate) { modifiers.insert(.option) }
+        if flags.contains(.maskControl) { modifiers.insert(.control) }
+        if flags.contains(.maskSecondaryFn) { modifiers.insert(.function) }
+
+        let action: KeyAction = (type == .keyDown) ? .down : .up
+        view.input?.keyEvent(keyCode: keyCode, action: action, modifiers: modifiers)
+        return true
+    }
 }
 
 extension MacRemoteInputController: MacRemoteInputHandling {
@@ -51,6 +200,8 @@ struct MacVideoStreamView: NSViewRepresentable {
     var displayMode: DisplayMappingEngine.DisplayMode = .fitDisplay
     var onKeyboardFocusChange: (Bool) -> Void = { _ in }
     var keepsDisplayShortcutsLocal = true
+    var systemShortcutCaptureEnabled = false
+    var onSystemShortcutCaptureDisengaged: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -58,10 +209,12 @@ struct MacVideoStreamView: NSViewRepresentable {
         let view = RemoteStreamNSView()
         view.keepsDisplayShortcutsLocal = keepsDisplayShortcutsLocal
         view.onKeyboardFocusChange = onKeyboardFocusChange
+        view.onSystemShortcutCaptureDisengaged = onSystemShortcutCaptureDisengaged
         view.input = input
         view.isInputEnabled = isInputEnabled
         view.usesLocalCursor = usesLocalCursor
         view.displayMode = displayMode
+        view.systemShortcutCaptureEnabled = systemShortcutCaptureEnabled
         input.isEnabled = isInputEnabled
         input.updateDisplayMode(displayMode)
         syncRendererSubscription(renderer, in: view, coordinator: context.coordinator)
@@ -71,9 +224,11 @@ struct MacVideoStreamView: NSViewRepresentable {
     func updateNSView(_ nsView: RemoteStreamNSView, context: Context) {
         nsView.keepsDisplayShortcutsLocal = keepsDisplayShortcutsLocal
         nsView.onKeyboardFocusChange = onKeyboardFocusChange
+        nsView.onSystemShortcutCaptureDisengaged = onSystemShortcutCaptureDisengaged
         nsView.isInputEnabled = isInputEnabled
         nsView.usesLocalCursor = usesLocalCursor
         nsView.displayMode = displayMode
+        nsView.systemShortcutCaptureEnabled = systemShortcutCaptureEnabled
         // Keep the controller's own gate in sync so any coalesced send path is
         // also suppressed in view-only mode, not just the event handlers.
         input.isEnabled = isInputEnabled
@@ -115,33 +270,67 @@ struct MacVideoStreamView: NSViewRepresentable {
 /// (zero-copy GPU presentation of decoded frames). Also the first responder for
 /// the session: every local mouse/keyboard event over the video is translated
 /// into a remote input command.
-final class RemoteStreamNSView: NSView {
+final class RemoteStreamNSView: NSView, NSTextInputClient {
 
     var input: (any MacRemoteInputHandling)?
     var isInputEnabled = true {
         willSet {
             if !newValue { releaseAllHeldInput(); setLocalCursorHidden(false) }
         }
-        didSet { reportKeyboardFocus() }
+        didSet {
+            reportKeyboardFocus()
+            reconcileSystemShortcutTap()
+        }
     }
     var onKeyboardFocusChange: (Bool) -> Void = { _ in }
+    var onSystemShortcutCaptureDisengaged: () -> Void = {}
     var keepsDisplayShortcutsLocal = true
+    var systemShortcutCaptureEnabled = false {
+        didSet {
+            guard oldValue != systemShortcutCaptureEnabled else { return }
+            reconcileSystemShortcutTap()
+        }
+    }
     private var reportedKeyboardFocus = false
-    /// Modifier keys the host currently has down, with the event that pressed each. Their
-    /// release only reaches this view while it is first responder in the key window, so
-    /// Command-Tab away, or a ⌃⌥ shortcut that opens a sheet, left them held on the Mac
-    /// until the same key was pressed again.
-    private var heldModifierEvents: [UInt16: NSEvent] = [:]
+    /// Modifier key codes the host currently has down. On focus loss or sheet open,
+    /// we send synthetic `.up` events with the *released* flag cleared so the host never
+    /// sees a stale "flag still pressed" state.
+    private var heldModifierCodes: Set<UInt16> = []
     /// Mouse buttons sent `.down` to the host that have not yet sent `.up`. Released on
     /// focus loss, sheet open, input disable, or app termination so a missed `mouseUp`
     /// never leaves a button stuck down in the host's HID state.
     private var heldMouseButtons: [MouseButton] = []
     private var lastPointerPoint: CGPoint?
 
+    /// IME / dead-key composition buffer managed via `NSTextInputClient`.
+    private var markedTextStorage = NSMutableAttributedString()
+    private var markedRangeStorage = NSRange(location: NSNotFound, length: 0)
+    private var selectedRangeStorage = NSRange(location: 0, length: 0)
+    private var pendingIMEHandled = false
+
+    private func currentSyntheticModifiers(excluding keyCode: UInt16) -> KeyboardModifierFlags {
+        var result: KeyboardModifierFlags = []
+        for code in heldModifierCodes where code != keyCode {
+            switch code {
+            case 54, 55: result.insert(.command)
+            case 56, 60: result.insert(.shift)
+            case 58, 61: result.insert(.option)
+            case 59, 62: result.insert(.control)
+            case 63: result.insert(.function)
+            default: break
+            }
+        }
+        return result
+    }
+
     private func releaseHeldModifiers() {
-        let held = Array(heldModifierEvents.values)
-        heldModifierEvents.removeAll()
-        for event in held { input?.keyEvent(event, action: .up) }
+        let held = Array(heldModifierCodes)
+        heldModifierCodes.removeAll()
+        for code in held {
+            // Pass the remaining modifier flags WITHOUT the released key's own flag.
+            let remaining = currentSyntheticModifiers(excluding: code)
+            input?.keyEvent(keyCode: code, action: .up, modifiers: remaining)
+        }
     }
 
     func releaseHeldButtons() {
@@ -157,9 +346,41 @@ final class RemoteStreamNSView: NSView {
     }
 
     private func releaseAllHeldInput() {
+        unmarkText()
         arrowKeyMonitor.releasePressedKeys()
         releaseHeldButtons()
         releaseHeldModifiers()
+    }
+
+    func releaseAllHeldInputFromShortcutTap() {
+        releaseAllHeldInput()
+    }
+
+    private func reconcileSystemShortcutTap() {
+        guard MacDistributionPolicy.allowsRemoteChanges,
+              systemShortcutCaptureEnabled,
+              isInputEnabled,
+              window?.isKeyWindow == true,
+              window?.attachedSheet == nil else {
+            if MacSystemShortcutTap.shared.isRunning {
+                MacSystemShortcutTap.shared.stop()
+            }
+            return
+        }
+        if !MacSystemShortcutTap.shared.isRunning {
+            let started = MacSystemShortcutTap.shared.start(
+                for: self,
+                isEnabled: { [weak self] in
+                    self?.isInputEnabled == true && self?.systemShortcutCaptureEnabled == true
+                },
+                onDisengaged: { [weak self] in
+                    self?.onSystemShortcutCaptureDisengaged()
+                }
+            )
+            if !started {
+                onSystemShortcutCaptureDisengaged()
+            }
+        }
     }
     private var focusObservers: [NSObjectProtocol] = []
     private let arrowKeyMonitor = RemoteArrowKeyMonitor()
@@ -286,16 +507,22 @@ final class RemoteStreamNSView: NSView {
                             self.setLocalCursorHidden(false)
                             self.reportKeyboardFocus(focused: false)
                         } else if name == NSWindow.didEndSheetNotification {
-                            if self.isInputEnabled, self.window?.isKeyWindow == true {
+                            // Do not steal focus unconditionally when a sheet closes if the user
+                            // is already focused on another control (e.g. a toolbar text field).
+                            if self.isInputEnabled, self.window?.isKeyWindow == true,
+                               let currentResponder = self.window?.firstResponder,
+                               currentResponder === self.window {
                                 self.window?.makeFirstResponder(self)
                             }
                             self.reportKeyboardFocus()
+                            self.reconcileSystemShortcutTap()
                         } else {
                             if name == NSWindow.didResignKeyNotification {
                                 self.releaseAllHeldInput()
                                 self.setLocalCursorHidden(false)
                             }
                             self.reportKeyboardFocus()
+                            self.reconcileSystemShortcutTap()
                         }
                     }
                 })
@@ -344,6 +571,9 @@ final class RemoteStreamNSView: NSView {
 
     func stopInputCapture() {
         releaseAllHeldInput()
+        if MacSystemShortcutTap.shared.isRunning {
+            MacSystemShortcutTap.shared.stop()
+        }
         arrowKeyMonitor.stop()
         focusObservers.forEach(NotificationCenter.default.removeObserver)
         focusObservers.removeAll()
@@ -536,17 +766,108 @@ final class RemoteStreamNSView: NSView {
         )
     }
 
-    // MARK: - Keyboard
+    // MARK: - Keyboard & IME (`NSTextInputClient`)
 
     override func keyDown(with event: NSEvent) {
         guard isInputEnabled else { return }
+        // Use AppKit's text input system for IME, dead keys, and international layouts when
+        // no Command/Control shortcut modifier is active. Shortcuts and non-text navigation
+        // keys fall straight through to raw virtual key codes.
+        let shortcutMods = event.modifierFlags.intersection([.command, .control])
+        if shortcutMods.isEmpty && !Self.isNonTextKeyCode(event.keyCode) {
+            pendingIMEHandled = false
+            interpretKeyEvents([event])
+            if pendingIMEHandled || hasMarkedText() {
+                return
+            }
+        }
         // No super: avoids the system beep for "unhandled" keys.
         input?.keyEvent(event, action: .down)
     }
 
     override func keyUp(with event: NSEvent) {
         guard isInputEnabled else { return }
+        let shortcutMods = event.modifierFlags.intersection([.command, .control])
+        if shortcutMods.isEmpty && hasMarkedText() {
+            return
+        }
         input?.keyEvent(event, action: .up)
+    }
+
+    private static func isNonTextKeyCode(_ keyCode: UInt16) -> Bool {
+        switch keyCode {
+        case 36, 48, 51, 53, 71, 76, 96...101, 103, 105, 107, 109, 111, 113...126:
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: NSTextInputClient
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text: String
+        if let s = string as? String {
+            text = s
+        } else if let attr = string as? NSAttributedString {
+            text = attr.string
+        } else {
+            return
+        }
+        markedTextStorage = NSMutableAttributedString()
+        markedRangeStorage = NSRange(location: NSNotFound, length: 0)
+        selectedRangeStorage = NSRange(location: 0, length: 0)
+        guard isInputEnabled, !text.isEmpty else { return }
+        pendingIMEHandled = true
+        input?.insertText(text)
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if let attr = string as? NSAttributedString {
+            markedTextStorage = NSMutableAttributedString(attributedString: attr)
+        } else if let s = string as? String {
+            markedTextStorage = NSMutableAttributedString(string: s)
+        } else {
+            markedTextStorage = NSMutableAttributedString()
+        }
+        markedRangeStorage = markedTextStorage.length > 0
+            ? NSRange(location: 0, length: markedTextStorage.length)
+            : NSRange(location: NSNotFound, length: 0)
+        selectedRangeStorage = selectedRange
+        pendingIMEHandled = true
+    }
+
+    func unmarkText() {
+        markedTextStorage = NSMutableAttributedString()
+        markedRangeStorage = NSRange(location: NSNotFound, length: 0)
+        selectedRangeStorage = NSRange(location: 0, length: 0)
+    }
+
+    func selectedRange() -> NSRange { selectedRangeStorage }
+    func markedRange() -> NSRange { markedRangeStorage }
+    func hasMarkedText() -> Bool { markedTextStorage.length > 0 }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        nil
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        [.underlineStyle, .underlineColor, .backgroundColor]
+    }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window else { return .zero }
+        let localPoint = lastPointerPoint ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let rectInView = NSRect(x: localPoint.x, y: localPoint.y, width: 1, height: 18)
+        let rectInWindow = convert(rectInView, to: nil)
+        return window.convertToScreen(rectInWindow)
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+    override func doCommand(by selector: Selector) {
+        // Leave unhandled so `keyDown` forwards raw virtual key codes to the host.
+        pendingIMEHandled = false
     }
 
     /// Forward Cmd-shortcuts to the host (Cmd+C/V, Cmd+Tab won't get here, but
@@ -573,11 +894,18 @@ final class RemoteStreamNSView: NSView {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        guard isInputEnabled else { return }
         guard let flag = Self.modifierFlag(forKeyCode: event.keyCode) else { return }
         let isDown = event.modifierFlags.contains(flag)
-        heldModifierEvents[event.keyCode] = isDown ? event : nil
-        input?.keyEvent(event, action: isDown ? .down : .up)
+        if isDown {
+            guard isInputEnabled else { return }
+            heldModifierCodes.insert(event.keyCode)
+            input?.keyEvent(event, action: .down)
+        } else {
+            let wasHeld = heldModifierCodes.remove(event.keyCode) != nil
+            guard isInputEnabled || wasHeld else { return }
+            let mods = MacRemoteInputController.modifierFlags(from: event.modifierFlags)
+            input?.keyEvent(keyCode: event.keyCode, action: .up, modifiers: mods)
+        }
     }
 
     private static func modifierFlag(forKeyCode keyCode: UInt16) -> NSEvent.ModifierFlags? {

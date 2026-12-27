@@ -97,11 +97,19 @@ final class ClientSettingsSyncService: ClientSettingsSyncing {
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
             object: cloudStore,
             queue: .main
-        ) { [weak self] _ in
-            guard
-                let self,
-                let data = self.cloudStore?.data(forKey: Keys.featureSettings)
-            else {
+        ) { [weak self] notification in
+            guard let self else { return }
+            if let reason = notification.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int {
+                guard reason == NSUbiquitousKeyValueStoreServerChange
+                        || reason == NSUbiquitousKeyValueStoreInitialSyncChange else {
+                    return
+                }
+            }
+            if let changedKeys = notification.userInfo?[NSUbiquitousKeyValueStoreChangedKeysKey] as? [String],
+               !changedKeys.contains(Keys.featureSettings) {
+                return
+            }
+            guard let data = self.cloudStore?.data(forKey: Keys.featureSettings) else {
                 return
             }
 

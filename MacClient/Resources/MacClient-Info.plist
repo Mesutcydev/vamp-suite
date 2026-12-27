@@ -35,9 +35,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_screenharbor._tcp</string>
-		<string>_screenharbor._tcp.</string>
 		<string>_rfb._tcp</string>
-		<string>_rfb._tcp.</string>
 	</array>
 	<key>SUFeedURL</key>
 	<string>https://thevamp.app/control/appcast.xml</string>

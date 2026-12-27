@@ -61,6 +61,8 @@ final class RemoteInteractionViewModel: ObservableObject {
         didSet {
             if sessionMode.blocksRemoteInput {
                 interactionState = .disabled
+                isDragLocked = false
+                stopFlushLink()
             } else {
                 updateForConnectionState(webRTCSessionManager.connectionState)
             }
@@ -254,6 +256,8 @@ final class RemoteInteractionViewModel: ObservableObject {
     func updateForConnectionState(_ state: ConnectionState) {
         if sessionMode.blocksRemoteInput {
             interactionState = .disabled
+            isDragLocked = false
+            stopFlushLink()
             return
         }
         if state == .connected {
@@ -517,7 +521,9 @@ final class RemoteInteractionViewModel: ObservableObject {
 
     private func startSenderIfNeeded() {
         guard senderTask == nil else { return }
-        let stream = AsyncStream<InputCommandMessage>(bufferingPolicy: .unbounded) { cont in
+        // Bound the outbound input queue so a stalled transport can never grow memory
+        // unboundedly; continuous pointer/scroll events are already coalesced per frame.
+        let stream = AsyncStream<InputCommandMessage>(bufferingPolicy: .bufferingOldest(128)) { cont in
             self.sendContinuation = cont
         }
         senderTask = Task { [weak self] in

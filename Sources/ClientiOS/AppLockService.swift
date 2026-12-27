@@ -10,7 +10,7 @@ final class AppLockService: ObservableObject {
             if !isEnabled {
                 isLocked = false
                 authError = nil
-                backgroundedAt = nil
+                backgroundedUptime = nil
             }
         }
     }
@@ -20,7 +20,10 @@ final class AppLockService: ObservableObject {
     @Published private(set) var authError: String?
     @Published private(set) var biometryType: LABiometryType = .none
 
-    private var backgroundedAt: Date?
+    /// Monotonic `ProcessInfo.processInfo.systemUptime` captured when the scene first
+    /// entered background so wall-clock jumps (NTP/manual time changes) cannot bypass or
+    /// falsely trigger App Lock.
+    private var backgroundedUptime: TimeInterval?
     private let gracePeriod: TimeInterval = 15
 
     init() {
@@ -32,17 +35,20 @@ final class AppLockService: ObservableObject {
 
     func handleSceneBackground() {
         guard isEnabled, !isLocked else { return }
-        backgroundedAt = Date()
+        // Dedupe repeated background notifications (e.g. both UIScene notification and
+        // SwiftUI scenePhase) so a second callback never resets the grace clock.
+        guard backgroundedUptime == nil else { return }
+        backgroundedUptime = ProcessInfo.processInfo.systemUptime
     }
 
     func handleSceneActive() {
         guard isEnabled, !isLocked else { return }
         // If the app never entered .background (e.g. Control Center, incoming call, or the
         // Face ID sheet dismissing right after unlock), do not re-lock.
-        guard let backgroundedAt else { return }
-        let elapsed = Date().timeIntervalSince(backgroundedAt)
-        self.backgroundedAt = nil
-        if elapsed > gracePeriod { lock() }
+        guard let backgroundedUptime else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - backgroundedUptime
+        self.backgroundedUptime = nil
+        if elapsed < 0 || elapsed > gracePeriod { lock() }
     }
 
     func authenticate() async {
@@ -61,7 +67,7 @@ final class AppLockService: ObservableObject {
         do {
             let ok = try await ctx.evaluatePolicy(policy, localizedReason: "Unlock Vamp Control")
             if ok {
-                backgroundedAt = nil
+                backgroundedUptime = nil
                 isLocked = false
             }
         } catch let laErr as LAError {

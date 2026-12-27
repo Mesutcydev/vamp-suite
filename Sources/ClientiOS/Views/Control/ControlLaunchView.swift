@@ -23,7 +23,7 @@ struct ControlLaunchView: View {
 
                         VStack(spacing: 10) {
                             ControlSerifWordmark(size: wordmarkSize)
-                            Text(verbatim: "YOUR MAC, WITHIN REACH")
+                            Text("YOUR MAC, WITHIN REACH")
                                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
                                 .tracking(2.2)
                                 .foregroundStyle(ControlDesign.secondary)
@@ -46,19 +46,29 @@ struct ControlLaunchView: View {
         .task {
             // VoiceOver users go straight to the usable, labelled home screen.
             guard !voiceOverEnabled else { finish(); return }
+            let gate = LaunchResumeGate()
             do {
                 // Give the initial drawing a frame before changing its targets.
                 // Wait for SwiftUI's actual completion, not a wall-clock timer
                 // that can expire while a cold launch is still doing layout.
                 try await Task.sleep(for: .milliseconds(60))
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.62),
-                                  completionCriteria: .logicallyComplete) {
-                        connected = true
-                        typeVisible = true
-                    } completion: {
-                        continuation.resume()
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        if Task.isCancelled {
+                            continuation.resume()
+                            return
+                        }
+                        gate.set(continuation)
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.62),
+                                      completionCriteria: .logicallyComplete) {
+                            connected = true
+                            typeVisible = true
+                        } completion: {
+                            gate.resume()
+                        }
                     }
+                } onCancel: {
+                    gate.resume()
                 }
                 try Task.checkCancellation()
                 try await Task.sleep(for: .milliseconds(reduceMotion ? 80 : 280))
@@ -68,20 +78,54 @@ struct ControlLaunchView: View {
     }
 }
 
+/// Ensures the SwiftUI animation completion continuation resumes exactly once even on cancellation.
+private final class LaunchResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var resumed = false
+
+    func set(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if resumed {
+            lock.unlock()
+            continuation.resume()
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume() {
+        lock.lock()
+        guard !resumed else {
+            lock.unlock()
+            return
+        }
+        resumed = true
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume()
+    }
+}
+
 private struct ControlLaunchMark: View {
     let connected: Bool
     let reduceMotion: Bool
 
     var body: some View {
-        ZStack {
-            ControlWindowContour(isHandheld: false)
-                .trim(from: 0, to: connected || reduceMotion ? 1 : 0.28)
-                .stroke(ControlDesign.accent, style: StrokeStyle(lineWidth: 12.375, lineCap: .round, lineJoin: .round))
+        GeometryReader { proxy in
+            let strokeWidth = max(4, min(proxy.size.width, proxy.size.height) * (12.375 / 132.0))
+            ZStack {
+                ControlWindowContour(isHandheld: false)
+                    .trim(from: 0, to: connected || reduceMotion ? 1 : 0.28)
+                    .stroke(ControlDesign.accent, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
 
-            ControlWindowContour(isHandheld: true)
-                .stroke(ControlDesign.accent, style: StrokeStyle(lineWidth: 12.375, lineCap: .round, lineJoin: .round))
-                .opacity(connected ? 1 : 0)
-                .offset(x: connected || reduceMotion ? 0 : 20, y: connected || reduceMotion ? 0 : 14)
+                ControlWindowContour(isHandheld: true)
+                    .stroke(ControlDesign.accent, style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
+                    .opacity(connected ? 1 : 0)
+                    .offset(x: connected || reduceMotion ? 0 : 20, y: connected || reduceMotion ? 0 : 14)
+            }
         }
         .accessibilityHidden(true)
     }

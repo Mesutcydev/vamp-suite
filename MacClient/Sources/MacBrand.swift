@@ -3,6 +3,35 @@ import SharedModels
 import SwiftUI
 import CoreImage
 
+/// Appearance theme preference shared across Vamp Control windows.
+enum MacAppearanceTheme: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+    case paper
+
+    static let storageKey = "control.appearance.theme"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        case .paper: return "Paper"
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light, .paper: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 /// Neutral, appearance-adaptive design tokens for the Mac client.
 ///
 /// Reskinned to match the host's native macOS redesign: the app follows the
@@ -10,6 +39,8 @@ import CoreImage
 /// rather than a fixed brand color. Tokens map to system colors so everything
 /// adapts for free.
 enum MacBrand {
+    static let paperBackground = Color(red: 0.965, green: 0.949, blue: 0.914)
+    static let paperTint = Color(red: 0.935, green: 0.908, blue: 0.855)
     /// `nil` while Reduce Motion is on, so the change lands at once.
     @MainActor static func motion(_ animation: Animation) -> Animation? {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : animation
@@ -73,33 +104,44 @@ private struct MacWindowBackdrop: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(MacAppearanceTheme.storageKey) private var themeRaw = MacAppearanceTheme.system.rawValue
+
+    private var isPaper: Bool { themeRaw == MacAppearanceTheme.paper.rawValue }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                Color(nsColor: .windowBackgroundColor)
+                if isPaper {
+                    MacBrand.paperBackground
+                } else {
+                    Color(nsColor: .windowBackgroundColor)
+                }
 
                 Image("HostBackdrop")
                     .resizable()
                     .scaledToFill()
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .clipped()
-                    .saturation(colorScheme == .dark ? 0.82 : 0.96)
+                    .saturation(isPaper ? 0.35 : (colorScheme == .dark ? 0.82 : 0.96))
                     .contrast(colorScheme == .dark ? 1.04 : 1.02)
-                    .opacity(reduceTransparency || contrast == .increased ? 0.12 : (colorScheme == .dark ? 0.42 : 0.40))
+                    .opacity(reduceTransparency || contrast == .increased ? 0.12 : (isPaper ? 0.14 : (colorScheme == .dark ? 0.42 : 0.40)))
 
                 LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [Color.black.opacity(0.18), Color.black.opacity(0.36)]
-                        : [Color.white.opacity(0.08), Color(nsColor: .windowBackgroundColor).opacity(0.20)],
+                    colors: isPaper
+                        ? [MacBrand.paperBackground.opacity(0.62), MacBrand.paperTint.opacity(0.84)]
+                        : (colorScheme == .dark
+                            ? [Color.black.opacity(0.18), Color.black.opacity(0.36)]
+                            : [Color.white.opacity(0.08), Color(nsColor: .windowBackgroundColor).opacity(0.20)]),
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
                 RadialGradient(
-                    colors: colorScheme == .dark
-                        ? [Color.black.opacity(0.18), .clear]
-                        : [Color.white.opacity(0.14), .clear],
+                    colors: isPaper
+                        ? [Color.white.opacity(0.32), .clear]
+                        : (colorScheme == .dark
+                            ? [Color.black.opacity(0.18), .clear]
+                            : [Color.white.opacity(0.14), .clear]),
                     center: .center,
                     startRadius: 10,
                     endRadius: max(proxy.size.width, proxy.size.height) * 0.72
@@ -109,11 +151,11 @@ private struct MacWindowBackdrop: View {
                 // refract, fading out toward the bottom so it never sits under text.
                 if !reduceTransparency {
                     MacBackdropGrid(color: colorScheme == .dark ? .white : .black)
-                        .opacity(colorScheme == .dark ? 0.035 : 0.045)
+                        .opacity(isPaper ? 0.05 : (colorScheme == .dark ? 0.035 : 0.045))
                 }
 
                 if reduceTransparency {
-                    Color(nsColor: .windowBackgroundColor).opacity(0.32)
+                    (isPaper ? MacBrand.paperBackground : Color(nsColor: .windowBackgroundColor)).opacity(0.32)
                 }
             }
             .accessibilityHidden(true)
@@ -698,7 +740,9 @@ struct MacSyncPromoCard: View {
                 Text("Put Vamp Sync on the Mac you want to reach")
                     .font(.system(size: 14, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                Text("The free website edition adds keyboard and pointer control. The Mac App Store edition is View Only.")
+                Text(MacDistributionPolicy.isAppStoreEdition
+                     ? "Install Vamp Sync from the Mac App Store to view your Mac securely."
+                     : "The free website edition adds keyboard and pointer control. The Mac App Store edition is View Only.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -728,14 +772,17 @@ struct MacSyncPromoCard: View {
         .overlay(Capsule().strokeBorder(MacBrand.crimson.opacity(0.5), lineWidth: 0.6))
     }
 
+    @ViewBuilder
     private var cta: some View {
-        Link(destination: VampProductLinks.syncEditions) {
-            Label("Get Vamp Sync", systemImage: "arrow.up.right")
-                .labelStyle(MacTrailingIconLabelStyle())
+        if !MacDistributionPolicy.isAppStoreEdition {
+            Link(destination: VampProductLinks.syncEditions) {
+                Label("Get Vamp Sync", systemImage: "arrow.up.right")
+                    .labelStyle(MacTrailingIconLabelStyle())
+            }
+            .buttonStyle(MacCapsuleButtonStyle(kind: .inverse))
+            .help("https://thevamp.app/sync/#editions")
+            .accessibilityHint("Opens the Vamp Sync website in your browser")
         }
-        .buttonStyle(MacCapsuleButtonStyle(kind: .inverse))
-        .help("https://thevamp.app/sync/#editions")
-        .accessibilityHint("Opens the Vamp Sync website in your browser")
     }
 
     private var dismiss: some View {

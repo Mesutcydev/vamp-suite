@@ -44,6 +44,7 @@ targets:
       # Platform-independent client logic reused (unmodified) from the iOS app.
       - path: Sources/ClientiOS
         includes:
+          - "AgentControlRoomModel.swift"
           - "AppHaptics.swift"
           - "Views/Control/DailyStreamingUsage.swift"
           - "Views/Control/StreamingUnlockStore.swift"
@@ -69,6 +70,7 @@ targets:
           - "Models/Host.swift"
           - "Models/Session.swift"
           - "RemoteDisplayViewModel.swift"
+          - "RemoteSessionControlling.swift"
           - "SessionStatsViewModel.swift"
           - "VideoFrameDecoderView.swift"
           - "WakeCoordinator.swift"
@@ -133,6 +135,8 @@ targets:
       - path: MacClient/Sources/MacConnectionPreferences.swift
       - path: MacClient/Sources/RemoteInputPolicy.swift
       - path: MacClient/Sources/MacRemoteInputSendQueue.swift
+      - path: MacClient/Sources/MacRemoteInputController.swift
+      - path: MacClient/Sources/MacScreenAIView.swift
       - path: MacClient/Sources/MacDistributionPolicy.swift
     dependencies:
       - package: RemoteDesktopTool
@@ -143,6 +147,10 @@ targets:
         product: SharedProtocol
       - package: RemoteDesktopTool
         product: Discovery
+      - package: RemoteDesktopTool
+        product: TransportWebRTC
+      - package: RemoteDesktopTool
+        product: Diagnostics
 
 schemes:
   MacClient:

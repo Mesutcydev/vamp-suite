@@ -1,6 +1,7 @@
 #if os(iOS)
 import AppIntents
 import Foundation
+import SharedModels
 
 /// "Wake my Mac" from Siri or the Shortcuts app — sends a Wake-on-LAN magic packet to a saved
 /// host so it's awake by the time you open Vamp Control. Self-contained: it reads the saved hosts and
@@ -24,7 +25,10 @@ struct WakeMacIntent: AppIntent {
         let targets: [SavedHost]
         if let name = hostName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             let matches = hosts.filter { $0.displayName.localizedCaseInsensitiveContains(name) }
-            targets = matches.isEmpty ? Array(hosts.prefix(1)) : matches
+            guard !matches.isEmpty else {
+                return .result(dialog: "Couldn’t find a saved computer named \(name) with Wake-on-LAN set up.")
+            }
+            targets = matches
         } else {
             targets = hosts
         }
@@ -34,6 +38,7 @@ struct WakeMacIntent: AppIntent {
         for host in targets {
             guard let mac = host.macAddress else { continue }
             // Wake-on-LAN is L2 LAN broadcast — never send magic packets to a Tailscale address.
+            guard !VampDistributionPolicy.isTailnetDestination(host.hostname) else { continue }
             do {
                 try await wol.wake(macAddress: mac, targetHost: host.hostname)
                 woke.append(host.displayName)

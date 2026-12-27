@@ -50,6 +50,7 @@ struct RemoteSessionLiveActivityWidget: Widget {
                     .lineLimit(2)
             }
             .padding(16)
+            .widgetURL(URL(string: "vampcontrol://session"))
             .activityBackgroundTint(Color(red: 0.08, green: 0.08, blue: 0.11).opacity(0.96))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -93,10 +94,16 @@ struct RemoteSessionLiveActivityWidget: Widget {
                         .minimumScaleFactor(0.75)
                 }
                 .foregroundStyle(accentColor(for: context))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibleQualityLabel(context.state.qualitySummary, isReconnecting: context.state.isReconnecting))
             } compactTrailing: {
                 liveElapsedText(context.state.startedAt, font: .caption2.monospacedDigit())
+                    .frame(maxWidth: 46, alignment: .trailing)
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
             } minimal: {
                 Image(systemName: context.state.isReconnecting ? "wifi.slash" : "display")
+                    .accessibilityLabel(context.state.isReconnecting ? Text("Reconnecting") : Text("Remote session active"))
             }
             .widgetURL(URL(string: "vampcontrol://session"))
             .keylineTint(accentColor(for: context))
@@ -108,20 +115,40 @@ struct RemoteSessionLiveActivityWidget: Widget {
         Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
             .font(font)
             .foregroundStyle(.white.opacity(0.94))
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
     }
 
     private func compactQualityText(_ summary: String) -> String {
         switch summary.lowercased() {
         case "excellent":
-            return "EX"
+            return String(localized: "EX")
         case "good":
-            return "GD"
+            return String(localized: "GD")
         case "fair":
-            return "OK"
+            return String(localized: "OK")
         case "poor":
-            return "LOW"
+            return String(localized: "LOW")
         default:
             return summary.prefix(2).uppercased()
+        }
+    }
+
+    private func accessibleQualityLabel(_ summary: String, isReconnecting: Bool) -> Text {
+        if isReconnecting {
+            return Text("Reconnecting, signal quality \(summary)")
+        }
+        switch summary.lowercased() {
+        case "excellent":
+            return Text("Connection quality excellent")
+        case "good":
+            return Text("Connection quality good")
+        case "fair":
+            return Text("Connection quality fair")
+        case "poor":
+            return Text("Connection quality poor")
+        default:
+            return Text("Connection quality \(summary)")
         }
     }
 

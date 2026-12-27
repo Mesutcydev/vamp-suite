@@ -34,13 +34,41 @@ final class BackgroundKeepaliveService: ObservableObject {
     private let logger = Logger(subsystem: "com.mesutcy.remotedesktop.ios", category: "Keepalive")
 
     #if canImport(UIKit)
-    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    /// Thread-safe holder so both the system expiration handler and `deinit` can end the
+    /// background task synchronously without waiting for an async MainActor hop.
+    private final class BackgroundTaskTokenBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var taskID: UIBackgroundTaskIdentifier = .invalid
+
+        var isActive: Bool {
+            lock.withLock { taskID != .invalid }
+        }
+
+        func set(_ id: UIBackgroundTaskIdentifier) {
+            lock.withLock { taskID = id }
+        }
+
+        func take() -> UIBackgroundTaskIdentifier {
+            lock.withLock {
+                let current = taskID
+                taskID = .invalid
+                return current
+            }
+        }
+    }
+
+    private let backgroundTaskBox = BackgroundTaskTokenBox()
     #endif
 
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.mesutcy.remotedesktop.ios.keepalive.path")
     private var pathMonitorStarted = false
-    private var lastPathStatus: NWPath.Status = .requiresConnection
+    /// Nil until the first path callback arrives so launch-time initialization never emits
+    /// a spurious "network path satisfied" wake.
+    private var lastPathStatus: NWPath.Status?
+    /// Tracks active interface ordering/types so `.satisfied -> .satisfied` handoffs
+    /// (e.g. Wi-Fi <-> Cellular or Tailscale tunnel up/down) trigger reconnect recovery.
+    private var lastInterfaceSignature: String?
     private var notificationObservers: [NSObjectProtocol] = []
 
     deinit {
@@ -48,6 +76,20 @@ final class BackgroundKeepaliveService: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
         }
         pathMonitor.cancel()
+        #if canImport(UIKit)
+        let pendingTaskID = backgroundTaskBox.take()
+        if pendingTaskID != .invalid {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    UIApplication.shared.endBackgroundTask(pendingTaskID)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    UIApplication.shared.endBackgroundTask(pendingTaskID)
+                }
+            }
+        }
+        #endif
     }
 
     // MARK: - Lifecycle
@@ -63,7 +105,7 @@ final class BackgroundKeepaliveService: ObservableObject {
     func begin() {
         #if canImport(UIKit)
         beginBackgroundTaskIfNeeded()
-        state = backgroundTaskID == .invalid ? .unsupported : .active
+        state = backgroundTaskBox.isActive ? .active : .unsupported
         logger.info("Keepalive begin state=\(self.state.rawValue, privacy: .public)")
         #else
         state = .unsupported
@@ -88,19 +130,26 @@ final class BackgroundKeepaliveService: ObservableObject {
 
     #if canImport(UIKit)
     private func beginBackgroundTaskIfNeeded() {
-        guard backgroundTaskID == .invalid else { return }
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "RemoteDesktopKeepalive") { [weak self] in
+        guard !backgroundTaskBox.isActive else { return }
+        let box = backgroundTaskBox
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "RemoteDesktopKeepalive") { [weak self] in
+            // End the background task promptly and synchronously inside UIKit's expiration
+            // callback so iOS never terminates the app for an unended assertion.
+            let expiredID = box.take()
+            if expiredID != .invalid {
+                UIApplication.shared.endBackgroundTask(expiredID)
+            }
             Task { @MainActor [weak self] in
                 self?.state = .expired
-                self?.endBackgroundTaskIfNeeded()
             }
         }
+        box.set(taskID)
     }
 
     private func endBackgroundTaskIfNeeded() {
-        if backgroundTaskID != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskID)
-            backgroundTaskID = .invalid
+        let taskID = backgroundTaskBox.take()
+        if taskID != .invalid {
+            UIApplication.shared.endBackgroundTask(taskID)
         }
     }
     #else
@@ -155,10 +204,25 @@ final class BackgroundKeepaliveService: ObservableObject {
 
     private func handlePathUpdate(_ path: NWPath) {
         let newStatus = path.status
-        let recovered = (lastPathStatus != .satisfied) && (newStatus == .satisfied)
+        let interfaceSignature = path.availableInterfaces
+            .map { "\($0.name):\($0.type)" }
+            .joined(separator: ",")
+
+        guard let previousStatus = lastPathStatus else {
+            // Seed baseline on the initial NWPath callback without firing a spurious wake.
+            lastPathStatus = newStatus
+            lastInterfaceSignature = interfaceSignature
+            return
+        }
+
+        let previousSignature = lastInterfaceSignature
         lastPathStatus = newStatus
-        if recovered {
+        lastInterfaceSignature = interfaceSignature
+
+        if previousStatus != .satisfied && newStatus == .satisfied {
             requestWake(reason: "network path satisfied")
+        } else if previousStatus == .satisfied && newStatus == .satisfied && previousSignature != interfaceSignature {
+            requestWake(reason: "network interface handoff")
         }
     }
 }

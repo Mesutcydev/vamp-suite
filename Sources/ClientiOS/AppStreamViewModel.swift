@@ -156,8 +156,29 @@ final class AppStreamViewModel: ObservableObject {
     /// before `requestApplicationList()` runs — otherwise the request could be sent before the
     /// receive loop is registered and the host's snapshot would be missed (the "stuck on
     /// Loading applications" race).
+    /// Optional hook notified when interaction eligibility changes (e.g. after resume/unlock
+    /// or view-only mode changes) so input controllers stay synchronized with `canInteract`.
+    var onInteractionEligibilityChanged: ((Bool) -> Void)?
+
+    /// True when the streamed window is active, unlocked, not suspended, and the session permits input.
+    var canInteract: Bool {
+        guard !isSuspended,
+              case .streaming = status,
+              streamedWindow != nil,
+              environment.sessionCoordinator.sessionMode != .viewOnly,
+              environment.sessionCoordinator.hostLockState == .unlockedActiveSession else {
+            return false
+        }
+        return true
+    }
+
+    private func notifyInteractionEligibility() {
+        onInteractionEligibilityChanged?(canInteract)
+    }
+
     func start() {
         isSuspended = false
+        notifyInteractionEligibility()
         guard receiveTask == nil else { return }
         let stream = environment.webRTCSessionManager.receiveDataMessages()
         receiveTask = Task { [weak self] in
@@ -172,7 +193,11 @@ final class AppStreamViewModel: ObservableObject {
     }
 
     func stop() {
-        if let app = streamedApplication, let window = streamedWindow, let fingerprint = selectionFingerprint {
+        // Explicit user disconnect clears `lastEndpoint`; drop any resume selection so a
+        // later fresh connection starts cleanly in the app browser.
+        if environment.sessionCoordinator.lastEndpoint == nil {
+            forgetSelection()
+        } else if let app = streamedApplication, let window = streamedWindow, let fingerprint = selectionFingerprint {
             resumeSelection = (app, window.windowID, fingerprint)
         }
         resizeTask?.cancel()
@@ -200,6 +225,14 @@ final class AppStreamViewModel: ObservableObject {
         pendingCloseName = nil
         supportsAdaptiveSizing = false
         status = .idle
+        notifyInteractionEligibility()
+    }
+
+    /// Tears down App Stream state on an explicit user disconnect, ensuring no stale
+    /// window selection survives into a future session.
+    func handleExplicitDisconnect() {
+        forgetSelection()
+        stop()
     }
 
     // MARK: - Intents
@@ -436,7 +469,10 @@ final class AppStreamViewModel: ObservableObject {
             let delay = Self.controlRequestDelay(last: self.lastControlRequestAt, now: ProcessInfo.processInfo.systemUptime)
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             guard !Task.isCancelled, !self.isSuspended,
-                  sessionID == self.environment.sessionCoordinator.activeSessionID else { return }
+                  sessionID == self.environment.sessionCoordinator.activeSessionID else {
+                self.isResizing = false
+                return
+            }
             self.performTargetRequest(application, windowID: windowID)
         }
     }
@@ -506,7 +542,9 @@ final class AppStreamViewModel: ObservableObject {
 
     private func performTargetRequest(_ application: RemoteApplication, windowID: String?) {
         guard let sessionID = environment.sessionCoordinator.activeSessionID else {
+            isResizing = false
             status = .failed(reason: "Not connected to a Mac.")
+            notifyInteractionEligibility()
             return
         }
         lastControlRequestAt = ProcessInfo.processInfo.systemUptime
@@ -573,8 +611,11 @@ final class AppStreamViewModel: ObservableObject {
     func backToApps() {
         sizingIntent.cancel()
         targetSendTask?.cancel()
+        targetSendTask = nil
+        cancelVideoRecovery()
         forgetSelection()
         resizeTask?.cancel()
+        resizeTask = nil
         isResizing = false
         launchTimeoutTask?.cancel()
         launchTimeoutTask = nil
@@ -584,6 +625,7 @@ final class AppStreamViewModel: ObservableObject {
         streamedApplication = nil
         viewportAspectAssertedWindowID = nil
         status = .browsing
+        notifyInteractionEligibility()
         requestApplicationList()
     }
 
@@ -601,14 +643,19 @@ final class AppStreamViewModel: ObservableObject {
         listRetryTask = nil
         launchTimeoutTask?.cancel()
         launchTimeoutTask = nil
-        if case .streaming = status { return }
+        if case .streaming = status {
+            notifyInteractionEligibility()
+            return
+        }
         pendingTargetName = nil
         pendingRequestID = nil
         status = .browsing
+        notifyInteractionEligibility()
     }
 
     func resumeAfterHostUnlock() {
         isSuspended = false
+        notifyInteractionEligibility()
         if case .streaming = status {
             lastRequestedViewport = .zero
             scheduleResize()
@@ -619,8 +666,24 @@ final class AppStreamViewModel: ObservableObject {
 
     // MARK: - Inbound
 
+    private func isEnvelopeAuthenticated(_ envelope: DataChannelEnvelope) -> Bool {
+        guard envelope.kind.requiresControlChannelAuthentication else { return true }
+        if environment.webRTCSessionManager.isControlChannelAuthActive {
+            return true
+        }
+        if let token = environment.sessionCoordinator.currentSessionTokenHex {
+            return envelope.hasAcceptableTimestamp
+                && envelope.hasValidAuthentication(sessionTokenHex: token, expectedDirection: .hostToClient)
+        }
+        return false
+    }
+
     func handle(_ envelope: DataChannelEnvelope) {
         appStreamLog.debug("rx kind=\(envelope.kind.rawValue, privacy: .public) payload=\(envelope.payload.count, privacy: .public)B")
+        guard isEnvelopeAuthenticated(envelope) else {
+            appStreamLog.warning("Dropped unauthenticated AppStream envelope kind=\(envelope.kind.rawValue, privacy: .public)")
+            return
+        }
         switch envelope.kind {
         case .applicationList:
             guard let snapshot = try? envelope.decodeApplicationListSnapshot() else {
@@ -651,10 +714,14 @@ final class AppStreamViewModel: ObservableObject {
                 status = .browsing
                 if let (app, windowID, fingerprint) = resumeSelection {
                     resumeSelection = nil
-                    if Self.canResume(applicationID: app.id, windowID: windowID, expectedFingerprint: fingerprint,
-                                      connectedFingerprint: environment.sessionCoordinator.connectedHostFingerprint,
-                                      applications: applications) {
-                        select(app, windowID: windowID)
+                    if let resolved = Self.resolveResumeTarget(
+                        applicationID: app.id,
+                        windowID: windowID,
+                        expectedFingerprint: fingerprint,
+                        connectedFingerprint: environment.sessionCoordinator.connectedHostFingerprint,
+                        applications: applications
+                    ) {
+                        select(resolved.application, windowID: resolved.windowID)
                     }
                 }
             }
@@ -701,11 +768,19 @@ final class AppStreamViewModel: ObservableObject {
             guard let width = result.width, let height = result.height, width > 0, height > 0,
                   let scale = result.scaleFactor,
                   scale.isFinite, scale > 0 else {
+                isResizing = false
+                pendingRequestID = nil
+                launchTimeoutTask?.cancel()
+                launchTimeoutTask = nil
                 streamedWindow = nil
                 status = .failed(reason: "The Mac returned an invalid window size.")
+                notifyInteractionEligibility()
                 return
             }
-            guard result.resolvedTarget.kind == .window else { return }
+            guard result.resolvedTarget.kind == .window else {
+                isResizing = false
+                return
+            }
             isResizing = false
             supportsAdaptiveSizing = result.appliedSizingMode != nil && environment.sessionCoordinator.sessionMode != .viewOnly
             sizingNotice = result.reason
@@ -733,9 +808,11 @@ final class AppStreamViewModel: ObservableObject {
                 lastRequestedViewport = .zero
             }
         } else if result.status == .failed || result.status == .rejected {
+            isResizing = false
             streamedWindow = nil
         }
         status = Self.reduce(status: status, result: result, pendingName: pendingTargetName ?? "Application")
+        notifyInteractionEligibility()
         if result.status != .accepted { pendingRequestID = nil }
         if result.status == .completed { scheduleResize() }
         // `.accepted` only means the host took the request; it still has to launch the app and
@@ -752,6 +829,27 @@ final class AppStreamViewModel: ObservableObject {
                           connectedFingerprint: String?, applications: [RemoteApplication]) -> Bool {
         !expectedFingerprint.isEmpty && expectedFingerprint == connectedFingerprint
             && applications.contains { $0.id == applicationID && $0.windowIDs.contains(windowID) }
+    }
+
+    /// Resolves the best resume target on the same host: prefers the exact prior window ID,
+    /// and falls back to targeting the application by bundle identifier (`windowID: nil`)
+    /// when the host restarted and assigned new CGWindowIDs.
+    static func resolveResumeTarget(
+        applicationID: String,
+        windowID: String,
+        expectedFingerprint: String,
+        connectedFingerprint: String?,
+        applications: [RemoteApplication]
+    ) -> (application: RemoteApplication, windowID: String?)? {
+        guard !expectedFingerprint.isEmpty,
+              expectedFingerprint == connectedFingerprint,
+              let matched = applications.first(where: { $0.id == applicationID }) else {
+            return nil
+        }
+        if matched.windowIDs.contains(windowID) {
+            return (matched, windowID)
+        }
+        return (matched, nil)
     }
 
     static func accepts(_ result: StreamTargetSwitchResultMessage, status: Status,

@@ -1,14 +1,14 @@
 import SwiftUI
 
-// MARK: - Vamp Host promo + explainer
+// MARK: - Vamp Sync promo + explainer
 //
 // Shared card used by the historical Vamp Terminal guide/home views.
 
 enum VampHostLinks {
-    static let direct = URL(string: "https://thevamp.app/#download")!
+    static let direct = URL(string: "https://thevamp.app/sync/#editions")!
 }
 
-/// A cross-promo–style card for installing Vamp Host.
+/// A cross-promo–style card for installing Vamp Sync.
 struct VampHostPromoCard: View {
     struct Badge: Identifiable {
         let id = UUID()
@@ -100,9 +100,9 @@ struct VampHostPromoCard: View {
     static var direct: VampHostPromoCard {
         VampHostPromoCard(
             eyebrow: "DIRECT DOWNLOAD",
-            title: "Vamp Host",
-            subtitle: "The open-source Mac host distributed directly by the project.",
-            badges: [Badge(icon: "bolt.fill", label: "full build"), Badge(icon: "chevron.left.forwardslash.chevron.right", label: "open source")],
+            title: "Vamp Sync",
+            subtitle: "The open-source Mac desktop and app-window host distributed directly by the project.",
+            badges: [Badge(icon: "bolt.fill", label: "website edition"), Badge(icon: "chevron.left.forwardslash.chevron.right", label: "open source")],
             ctaLabel: "Download",
             ctaIcon: "arrow.down.circle.fill",
             url: VampHostLinks.direct

@@ -407,12 +407,12 @@ struct ControlPage<Content: View, Trailing: View>: View {
                     column { content; trailing }.frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
                 }
             }
-            .background { ControlHingeReader(fold: $fold) }
             .padding(.horizontal, ControlDesign.gutter)
             .padding(.top, ControlDesign.gap)
             .padding(.bottom, ControlDesign.section)
             .frame(maxWidth: .infinity)
         }
+        .background { ControlHingeReader(fold: $fold) }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { layoutWidth = $0 }
         .controlAnimation(.smooth, value: fold)
         .controlAnimation(.smooth, value: showsTwoColumns)
@@ -473,37 +473,6 @@ struct ControlValueRow: View {
         .font(.body)
         .frame(minHeight: ControlDesign.lineHeight)
         .contentShape(Rectangle())
-    }
-}
-
-/// A switch as a terminal flag: `● on` / `○ off`. Fixed width, so nothing shifts.
-struct ControlToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        let tint = configuration.isOn ? ControlDesign.available : ControlDesign.secondary
-        Button {
-            AppHaptics.selection()
-            configuration.isOn.toggle()
-        } label: {
-            HStack(spacing: ControlDesign.stack) {
-                configuration.label.foregroundStyle(ControlDesign.ink)
-                Spacer(minLength: ControlDesign.gap)
-                HStack(spacing: 6) {
-                    Circle().fill(configuration.isOn ? tint : .clear)
-                        .overlay { Circle().strokeBorder(tint, lineWidth: 1.2) }
-                        .frame(width: 8, height: 8)
-                    Text(configuration.isOn ? "on" : "off")
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 72, height: ControlDesign.smallButtonHeight)
-                .background(tint.opacity(configuration.isOn ? 0.14 : 0.08), in: Capsule())
-                .controlAnimation(.snappy(duration: 0.18), value: configuration.isOn)
-            }
-            .frame(minHeight: ControlDesign.lineHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
     }
 }
 
@@ -578,7 +547,8 @@ struct ControlChoiceRow<Value: Hashable>: View {
                         .foregroundStyle(isOn ? ControlDesign.buttonInk : ControlDesign.ink)
                         .padding(.horizontal, 10)
                         .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                        .background(isOn ? ControlDesign.accent : ControlDesign.ink.opacity(0.06), in: Capsule())
+                        .background(isOn ? ControlDesign.accent : (isPaper ? .white : ControlDesign.ink.opacity(0.06)), in: Capsule())
+                        .overlay { if isPaper { Capsule().strokeBorder(ControlPaper.ink, lineWidth: 1).allowsHitTesting(false) } }
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -612,9 +582,16 @@ struct ControlChoiceRow<Value: Hashable>: View {
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget, alignment: .leading)
                     .background(
-                        isOn ? ControlDesign.accent : ControlDesign.ink.opacity(0.06),
+                        isOn ? ControlDesign.accent : (isPaper ? .white : ControlDesign.ink.opacity(0.06)),
                         in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
                     )
+                    .overlay {
+                        if isPaper {
+                            RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
+                                .strokeBorder(ControlPaper.ink, lineWidth: 1)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -708,6 +685,10 @@ struct ControlTrustedMacsView: View {
             ControlGuideView(initialTopic: .setup)
                 .controlPresentationSizing(.page)
         }
+        .confirmationDialog(forgetDialogTitle, isPresented: $showsForget, titleVisibility: .visible) {
+            Button(forgetConfirmLabel, role: .destructive) { forgetAction?(); forgetAction = nil }
+            Button("Cancel", role: .cancel) { forgetAction = nil }
+        } message: { Text(forgetDialogMessage) }
         .sheet(item: $editingScreenSharingHost) { host in
             ScreenSharingCredentialsSheet(
                 host: host,
@@ -771,14 +752,30 @@ struct ControlTrustedMacsView: View {
                 confirm("Reset SSH host key for \(pin.hostPort)?",
                         message: "Vamp Control will trust the Mac’s new SSH host key the next time you connect. Only reset if you reinstalled macOS or reassigned this IP.",
                         label: "Reset Host Key") {
-                    if let colon = pin.hostPort.lastIndex(of: ":"),
-                       let port = UInt16(pin.hostPort[pin.hostPort.index(after: colon)...]) {
-                        SSHTunnelKeyStore.clearPinnedFingerprint(host: String(pin.hostPort[..<colon]), port: port)
+                    if let parsed = Self.parseHostPort(pin.hostPort) {
+                        SSHTunnelKeyStore.clearPinnedFingerprint(host: parsed.host, port: parsed.port)
                     }
                     pinnedSSHHosts = SSHTunnelKeyStore.allPinnedFingerprints()
                 }
             }
         }
+    }
+
+    private static func parseHostPort(_ value: String) -> (host: String, port: UInt16)? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), let close = trimmed.firstIndex(of: "]") {
+            let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
+            let remainder = trimmed[trimmed.index(after: close)...]
+            guard !host.isEmpty, remainder.hasPrefix(":"),
+                  let port = UInt16(remainder.dropFirst()), port > 0 else { return nil }
+            return (host, port)
+        }
+        guard let colon = trimmed.lastIndex(of: ":") else { return nil }
+        let host = String(trimmed[..<colon])
+        // Reject bare IPv6 literals without brackets so we never split inside an IPv6 address.
+        guard !host.isEmpty, !host.contains(":"),
+              let port = UInt16(trimmed[trimmed.index(after: colon)...]), port > 0 else { return nil }
+        return (host, port)
     }
 
     private static func meta(_ source: String, lastUsed: Date?) -> String {
@@ -917,12 +914,7 @@ struct ControlTrustedMacsView: View {
                 }
                 Spacer(minLength: 0)
                 if entry.id != Self.deviceEntry {
-                    // Only one entry is open at a time, so the question always points at its own button.
                     Button(action: entry.remove) { ControlCapsule(title: entry.removeLabel, style: .end) }
-                        .confirmationDialog(forgetDialogTitle, isPresented: $showsForget, titleVisibility: .visible) {
-                            Button(forgetConfirmLabel, role: .destructive) { forgetAction?(); forgetAction = nil }
-                            Button("Cancel", role: .cancel) { forgetAction = nil }
-                        } message: { Text(forgetDialogMessage) }
                 }
             }
             .buttonStyle(ControlPressStyle())

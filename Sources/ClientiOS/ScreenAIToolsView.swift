@@ -25,12 +25,16 @@ struct ScreenAIToolsView: View {
     let onSendText: (String) -> Void
     /// Sends a single key press (full down+up) to the host, e.g. Return (36).
     let onSendKey: (UInt16) -> Void
+    /// When false (View Only), local read/ask/translate remain available while dictation and
+    /// automation actions that send input to the Mac are disabled.
+    var allowsRemoteInput: Bool = true
 
     @StateObject private var voice = VoiceDictationService()
     @Environment(\.dismiss) private var dismiss
 
     /// The screen image the tools analyze — captured when the sheet opens, refreshable.
     @State private var snapshot: UIImage?
+    @State private var isCapturing = false
 
     @State private var ocrText = ""
     @State private var isRecognizing = false
@@ -49,6 +53,86 @@ struct ScreenAIToolsView: View {
     @State private var planError = ""
 
     private static let ciContext = CIContext()
+
+    /// Maps normalized key names from `RemoteActionPlanner` to macOS virtual key codes.
+    /// Returns `nil` for unknown keys instead of silently falling back to Escape.
+    static func virtualKeyCode(for keyName: String) -> UInt16? {
+        switch keyName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "return", "enter": return 36
+        case "tab": return 48
+        case "space", "spacebar": return 49
+        case "delete", "backspace": return 51
+        case "forwarddelete", "forward_delete", "del": return 117
+        case "escape", "esc": return 53
+        case "left", "arrowleft", "arrow_left": return 123
+        case "right", "arrowright", "arrow_right": return 124
+        case "down", "arrowdown", "arrow_down": return 125
+        case "up", "arrowup", "arrow_up": return 126
+        case "home": return 115
+        case "end": return 119
+        case "pageup", "page_up", "pgup": return 116
+        case "pagedown", "page_down", "pgdn": return 121
+        case "f1": return 122
+        case "f2": return 120
+        case "f3": return 99
+        case "f4": return 118
+        case "f5": return 96
+        case "f6": return 97
+        case "f7": return 98
+        case "f8": return 100
+        case "f9": return 101
+        case "f10": return 109
+        case "f11": return 103
+        case "f12": return 111
+        case "a": return 0
+        case "s": return 1
+        case "d": return 2
+        case "f": return 3
+        case "h": return 4
+        case "g": return 5
+        case "z": return 6
+        case "x": return 7
+        case "c": return 8
+        case "v": return 9
+        case "b": return 11
+        case "q": return 12
+        case "w": return 13
+        case "e": return 14
+        case "r": return 15
+        case "y": return 16
+        case "t": return 17
+        case "1": return 18
+        case "2": return 19
+        case "3": return 20
+        case "4": return 21
+        case "6": return 22
+        case "5": return 23
+        case "=": return 24
+        case "9": return 25
+        case "7": return 26
+        case "-": return 27
+        case "8": return 28
+        case "0": return 29
+        case "]": return 30
+        case "o": return 31
+        case "u": return 32
+        case "[": return 33
+        case "i": return 34
+        case "p": return 35
+        case "l": return 37
+        case "j": return 38
+        case "'": return 39
+        case "k": return 40
+        case ";": return 41
+        case "\\": return 42
+        case ",": return 43
+        case "/": return 44
+        case "n": return 45
+        case "m": return 46
+        case ".": return 47
+        default: return nil
+        }
+    }
 
     /// Reason the on-device model can't run (device/Settings), or nil when it's ready. Ask &
     /// Automate need it; OCR, Translate and Dictate don't.
@@ -108,15 +192,17 @@ struct ScreenAIToolsView: View {
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 Button { captureScreen() } label: {
-                    Label("Recapture screen", systemImage: "arrow.clockwise")
+                    row("Recapture screen", system: "arrow.clockwise", busy: isCapturing, busyLabel: "Capturing…")
                 }
+                .disabled(isCapturing)
             } else {
                 Label("Waiting for the screen — keep this open and tap Recapture.", systemImage: "hourglass")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button { captureScreen() } label: {
-                    Label("Recapture screen", systemImage: "arrow.clockwise")
+                    row("Recapture screen", system: "arrow.clockwise", busy: isCapturing, busyLabel: "Capturing…")
                 }
+                .disabled(isCapturing)
             }
         } header: {
             Text("Screen snapshot")
@@ -173,40 +259,52 @@ struct ScreenAIToolsView: View {
 
     private var dictateSection: some View {
         Section("Dictate to the remote Mac") {
-            Button { voice.toggle() } label: {
-                Label(voice.isRecording ? "Stop & send" : "Start dictation",
-                      systemImage: voice.isRecording ? "stop.circle.fill" : "mic.fill")
-                    .foregroundStyle(voice.isRecording ? Color.red : Color.accentColor)
-            }
-            if voice.isRecording || !voice.transcript.isEmpty {
-                Text(voice.transcript.isEmpty ? "Listening…" : voice.transcript)
+            if !allowsRemoteInput {
+                Label("Turn off View Only to dictate to the remote Mac.", systemImage: "eye")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-            }
-            if let err = voice.errorMessage {
-                Text(err).font(.caption).foregroundStyle(.red)
+            } else {
+                Button { voice.toggle() } label: {
+                    Label(voice.isRecording ? "Stop & send" : "Start dictation",
+                          systemImage: voice.isRecording ? "stop.circle.fill" : "mic.fill")
+                        .foregroundStyle(voice.isRecording ? Color.red : Color.accentColor)
+                }
+                if voice.isRecording || !voice.transcript.isEmpty {
+                    Text(voice.transcript.isEmpty ? "Listening…" : voice.transcript)
+                        .foregroundStyle(.secondary)
+                }
+                if let err = voice.errorMessage {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
             }
         }
     }
 
     private var automateSection: some View {
         Section("Automate — review before it runs") {
-            TextField("e.g. type my email then press enter", text: $instruction, axis: .vertical)
-            Button { makePlan() } label: {
-                row("Plan steps", system: "wand.and.stars", busy: isPlanning, busyLabel: "Planning…")
-            }
-            .disabled(isPlanning || aiUnavailableReason != nil
-                      || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            ForEach(plan) { step in
-                Label(step.display, systemImage: step.kind == .type ? "text.cursor" : "return")
+            if !allowsRemoteInput {
+                Label("Turn off View Only to run automated steps on the Mac.", systemImage: "eye")
                     .font(.footnote)
-            }
-            if !plan.isEmpty {
-                Button(role: .destructive) { runPlan() } label: {
-                    Label("Run on Mac", systemImage: "play.fill")
+                    .foregroundStyle(.secondary)
+            } else {
+                TextField("e.g. type my email then press enter", text: $instruction, axis: .vertical)
+                Button { makePlan() } label: {
+                    row("Plan steps", system: "wand.and.stars", busy: isPlanning, busyLabel: "Planning…")
                 }
-            }
-            if !planError.isEmpty {
-                Text(planError).font(.caption).foregroundStyle(.red)
+                .disabled(isPlanning || aiUnavailableReason != nil
+                          || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                ForEach(plan) { step in
+                    Label(step.display, systemImage: step.kind == .type ? "text.cursor" : "return")
+                        .font(.footnote)
+                }
+                if !plan.isEmpty {
+                    Button(role: .destructive) { runPlan() } label: {
+                        Label("Run on Mac", systemImage: "play.fill")
+                    }
+                }
+                if !planError.isEmpty {
+                    Text(planError).font(.caption).foregroundStyle(.red)
+                }
             }
         }
     }
@@ -221,12 +319,20 @@ struct ScreenAIToolsView: View {
 
     // MARK: - Frame capture
 
-    /// Grab the current decoded frame into `snapshot`. Called on appear and via "Recapture".
+    /// Grab the current decoded frame into `snapshot` off the main thread.
     private func captureScreen() {
         guard let pixelBuffer = frameProvider() else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cg = Self.ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
-        snapshot = UIImage(cgImage: cg)
+        isCapturing = true
+        let context = Self.ciContext
+        Task.detached(priority: .userInitiated) {
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            let cg = context.createCGImage(ciImage, from: ciImage.extent)
+            let image = cg.map { UIImage(cgImage: $0) }
+            await MainActor.run {
+                snapshot = image
+                isCapturing = false
+            }
+        }
     }
 
     // MARK: - Actions
@@ -296,16 +402,26 @@ struct ScreenAIToolsView: View {
     }
 
     private func runPlan() {
+        guard allowsRemoteInput else {
+            planError = "Turn off View Only to run automated steps."
+            return
+        }
         let steps = plan
         plan = []
         instruction = ""
+        planError = ""
         Task {
             for step in steps {
                 switch step.kind {
                 case .type:
                     onSendText(step.value)
                 case .key:
-                    let code: UInt16 = step.value == "return" ? 36 : (step.value == "tab" ? 48 : 53)
+                    guard let code = Self.virtualKeyCode(for: step.value) else {
+                        await MainActor.run {
+                            planError = "Stopped: unrecognized key “\(step.value)”."
+                        }
+                        return
+                    }
                     onSendKey(code)
                 }
                 // Small gap so the host's input pipeline preserves step order under load.
@@ -349,7 +465,12 @@ private struct ScreenAITranslationTask18: ViewModifier {
         content
             .onChange(of: triggerID) { _, _ in
                 guard !pendingText.isEmpty else { return }
-                config = TranslationSession.Configuration(source: nil, target: Locale.current.language)
+                if var existing = config {
+                    existing.invalidate()
+                    config = existing
+                } else {
+                    config = TranslationSession.Configuration(source: nil, target: Locale.current.language)
+                }
             }
             .translationTask(config) { session in
                 do {

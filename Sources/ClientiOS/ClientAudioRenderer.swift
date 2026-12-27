@@ -6,7 +6,10 @@ import SharedUtilities
 
 /// Serializes Opus and AAC decoding off the main actor so audio frames never stall UI rendering.
 private final class AudioDecodeWorker: @unchecked Sendable {
+    private static let maxPendingDecodes = 8
     private let queue = DispatchQueue(label: "com.mesutcy.remotedesktop.audio-decode", qos: .userInitiated)
+    private let pendingLock = NSLock()
+    private var pendingCount = 0
     private var aacDecoder: AVAudioConverter?
     private var aacDecoderKey: String = ""
     private var opusDecoder: OpusAudioDecoder?
@@ -21,20 +24,38 @@ private final class AudioDecodeWorker: @unchecked Sendable {
         }
     }
 
+    @discardableResult
     func decode(
         _ message: AudioFrameMessage,
         format: AVAudioFormat,
         completion: @escaping @Sendable (AVAudioPCMBuffer?) -> Void
-    ) {
+    ) -> Bool {
+        let accepted: Bool = pendingLock.withLock {
+            guard pendingCount < Self.maxPendingDecodes else { return false }
+            pendingCount += 1
+            return true
+        }
+        guard accepted else { return false }
+
         queue.async {
+            defer {
+                self.pendingLock.withLock {
+                    self.pendingCount = max(0, self.pendingCount - 1)
+                }
+            }
             let buffer: AVAudioPCMBuffer?
             if message.codec == "opus" {
                 buffer = self.decodeOpus(message, format: format)
             } else {
                 buffer = self.decodeAAC(message, format: format)
             }
-            completion(buffer)
+            // Dispatch onto main queue directly from this serial worker so frames arrive
+            // on the main actor in strict FIFO order (unlike per-frame unstructured Tasks).
+            DispatchQueue.main.async {
+                completion(buffer)
+            }
         }
+        return true
     }
 
     private func decodeOpus(_ message: AudioFrameMessage, format: AVAudioFormat) -> AVAudioPCMBuffer? {
@@ -222,6 +243,8 @@ final class ClientAudioRenderer: ObservableObject {
 
     private static let maxQueuedBuffers = 6
     private static let maxEngineRetries = 8
+    /// Hard upper bound on a single compressed audio packet (64 KiB) to prevent memory spikes.
+    private static let maxAudioPacketBytes = 65_536
 
     @Published private(set) var isActive = false
     @Published var isMuted = false
@@ -303,14 +326,16 @@ final class ClientAudioRenderer: ObservableObject {
             rebuildEngine(format: neededFormat)
         }
 
-        guard playerNode != nil, !message.audioData.isEmpty else { return }
+        guard playerNode != nil,
+              !message.audioData.isEmpty,
+              message.audioData.count <= Self.maxAudioPacketBytes else { return }
         // Bound queued buffers so jitter bursts never accumulate multi-second audio lag.
         guard queuedBufferCount < Self.maxQueuedBuffers else { return }
 
         let generation = sessionGeneration
-        decodeWorker.decode(message, format: neededFormat) { [weak self] buffer in
+        _ = decodeWorker.decode(message, format: neededFormat) { [weak self] buffer in
             guard let buffer else { return }
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self,
                       self.isActive,
                       !self.isMuted,
@@ -320,10 +345,15 @@ final class ClientAudioRenderer: ObservableObject {
                       self.engine?.isRunning == true,
                       self.queuedBufferCount < Self.maxQueuedBuffers else { return }
                 self.queuedBufferCount += 1
-                Task { @MainActor [weak self] in
-                    await player.scheduleBuffer(buffer)
-                    guard let self, self.sessionGeneration == generation else { return }
-                    self.queuedBufferCount = max(0, self.queuedBufferCount - 1)
+                // Schedule synchronously in strict FIFO order on the main thread; the playback
+                // completion callback decrements the queue depth on the main actor.
+                player.scheduleBuffer(buffer) { [weak self] in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self, self.sessionGeneration == generation else { return }
+                            self.queuedBufferCount = max(0, self.queuedBufferCount - 1)
+                        }
+                    }
                 }
             }
         }
@@ -360,6 +390,9 @@ final class ClientAudioRenderer: ObservableObject {
     }
 
     private func rebuildEngine(format: AVAudioFormat?) {
+        // Bump generation before tearing down so any in-flight decoded buffers or
+        // playback completion callbacks from the previous engine are ignored.
+        sessionGeneration &+= 1
         tearDownEngine()
 
         guard let format else { return }

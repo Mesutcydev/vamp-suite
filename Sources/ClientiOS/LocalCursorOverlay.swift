@@ -1,3 +1,4 @@
+import SharedProtocol
 import SwiftUI
 
 /// Local cursor overlay for cursorless-capture streams.
@@ -6,8 +7,6 @@ import SwiftUI
 /// cursor from the encoded video. The client then draws the pointer itself, so cursor
 /// and hover feedback are zero-round-trip: the pointer leads and the video follows,
 /// instead of every movement waiting ~60–100 ms for a captured frame round trip.
-/// (This is the same contract the Mac client already uses; iOS surfaces previously
-/// kept the cursor inside the video, which is why hover felt late.)
 ///
 /// Position is in the *video surface's* coordinate space — the same space the input
 /// controllers already map touches in — so `AppStreamInputController`,
@@ -18,9 +17,14 @@ final class LocalCursorModel: ObservableObject {
     /// Cursor position in view coordinates, or nil when hidden (no stream, cursor
     /// never placed yet, or the surface lost pointer ownership).
     @Published private(set) var position: CGPoint?
+    /// Current semantic cursor shape synced from the host's `CursorStateMessage.cursorShape`.
+    @Published private(set) var shape: CursorShape = .arrow
 
     private var clampRect: CGRect = .zero
     private var viewSize: CGSize = .zero
+    /// Double-precision position backing `position` so repeated sub-point relative/accelerated
+    /// deltas accumulate accurately without rounding drift.
+    private var precisePosition: (x: Double, y: Double)?
 
     func setSurface(size: CGSize, contentRect: CGRect) {
         guard contentRect.width > 0, contentRect.height > 0 else { return }
@@ -32,26 +36,77 @@ final class LocalCursorModel: ObservableObject {
         // `@Published` setter has no equality check of its own, so compare before assigning —
         // the same value must be a no-op.
         let next = position.map(clampToContent) ?? CGPoint(x: contentRect.midX, y: contentRect.midY)
-        if position != next { position = next }
+        if position != next {
+            position = next
+            precisePosition = (Double(next.x), Double(next.y))
+        }
     }
+
     /// Absolute placement: the exact view point a touch was mapped to. The cursor
     /// jumps there instantly; the video catches up on the next frame.
     func place(at viewPoint: CGPoint) {
-        position = clampToContent(viewPoint)
+        guard viewPoint.x.isFinite, viewPoint.y.isFinite else { return }
+        let clamped = clampToContent(viewPoint)
+        precisePosition = (Double(clamped.x), Double(clamped.y))
+        if position != clamped {
+            position = clamped
+        }
     }
 
     /// Relative placement: a Bluetooth-mouse or trackpad delta that was already
     /// accelerated by `PointerDynamics`. `viewPointsPerDesktopPoint` converts the
-    /// desktop-space delta into this surface's coordinate space.
+    /// desktop-space delta into this surface's coordinate space using full Double
+    /// precision so small accelerated deltas never drift.
     func moveRelative(dx: Double, dy: Double, viewPointsPerDesktopPoint: Double) {
-        guard let current = position else { return }
-        position = clampToContent(CGPoint(
-            x: current.x + dx * viewPointsPerDesktopPoint,
-            y: current.y + dy * viewPointsPerDesktopPoint))
+        guard dx.isFinite, dy.isFinite,
+              viewPointsPerDesktopPoint.isFinite, viewPointsPerDesktopPoint > 0 else { return }
+        guard let current = precisePosition ?? position.map({ (Double($0.x), Double($0.y)) }) else { return }
+        let rawX = current.x + dx * viewPointsPerDesktopPoint
+        let rawY = current.y + dy * viewPointsPerDesktopPoint
+        let clampedX: Double
+        let clampedY: Double
+        if clampRect.width > 0, clampRect.height > 0 {
+            clampedX = min(max(rawX, Double(clampRect.minX)), Double(clampRect.maxX))
+            clampedY = min(max(rawY, Double(clampRect.minY)), Double(clampRect.maxY))
+        } else {
+            clampedX = rawX
+            clampedY = rawY
+        }
+        precisePosition = (clampedX, clampedY)
+        let next = CGPoint(x: clampedX, y: clampedY)
+        if position != next {
+            position = next
+        }
+    }
+
+    /// Updates the rendered cursor glyph to match a host-reported `CursorShape`.
+    func updateShape(_ newShape: CursorShape) {
+        if shape != newShape {
+            shape = newShape
+        }
+    }
+
+    /// Updates the rendered cursor glyph from a wire `CursorStateMessage.cursorShape` string.
+    func updateShape(rawValue: String?) {
+        let resolved = rawValue.flatMap(CursorShape.init(rawValue:)) ?? .arrow
+        updateShape(resolved)
+    }
+
+    /// Applies host cursor state metadata (shape + visibility) without introducing
+    /// round-trip position snap-back during active local pointer motion.
+    func applyCursorState(_ message: CursorStateMessage) {
+        if !message.isVisible {
+            hide()
+            return
+        }
+        updateShape(rawValue: message.cursorShape)
     }
 
     /// Hide (e.g. the stream target changed or the surface went interactive-nil).
-    func hide() { position = nil }
+    func hide() {
+        position = nil
+        precisePosition = nil
+    }
 
     private func clampToContent(_ point: CGPoint) -> CGPoint {
         guard clampRect.width > 0, clampRect.height > 0 else { return point }
@@ -61,10 +116,9 @@ final class LocalCursorModel: ObservableObject {
     }
 }
 
-/// The arrow itself. Solid black body with a hairline white outline and a soft
-/// shadow: black reads as the pointer over bright stream content (documents, light
-/// app chrome) where the old white body washed out, while the outline keeps it
-/// findable over dark terminals and dark-mode apps.
+/// Renders the local zero-latency pointer glyph matching the host's reported cursor shape.
+/// Solid dark fill with a crisp white outline and soft shadow keeps every shape readable over
+/// both bright documents and dark terminals, with zero artificial animation lag.
 struct LocalCursorOverlay: View {
     @ObservedObject var cursor: LocalCursorModel
     /// The video may be magnified, but the pointer glyph stays a stable screen-space size.
@@ -83,29 +137,114 @@ struct LocalCursorOverlay: View {
 
     var body: some View {
         let height = Self.glyphHeight(pointsPerDesktopPoint: pointsPerDesktopPoint, zoom: contentZoom)
-        let width = height * 2 / 3
+        let scale = 1 / max(contentZoom, 1)
         ZStack(alignment: .topLeading) {
-            // Filler: the stack must fill the whole surface, and the arrow must anchor
-            // top-leading — a bare ZStack sizes to the arrow and centers it, which made
-            // `offset` measure from the surface's middle and drew the pointer half a
-            // screen away from where the input pipeline mapped it.
+            // Filler: the stack must fill the whole surface, and the glyph must anchor
+            // top-leading so `offset` matches the video surface's coordinate space.
             Color.clear
             if let position = cursor.position {
-                CursorArrowShape()
-                    .fill(Color.black)
-                    .overlay(CursorArrowShape().stroke(Color.white, lineWidth: max(0.75, height / 22)))
-                    .shadow(color: .black.opacity(0.3), radius: height / 14, x: 0, y: height / 30)
-                    .frame(width: width, height: height, alignment: .topLeading)
-                    .scaleEffect(1 / max(contentZoom, 1), anchor: .topLeading)
-                    // The hotspot of a macOS arrow is its tip (top-left of the glyph).
-                    .offset(x: position.x - height * 0.06, y: position.y - height * 0.05)
+                cursorGlyph(shape: cursor.shape, height: height)
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .offset(
+                        x: position.x - hotspotOffset(for: cursor.shape, height: height).x * scale,
+                        y: position.y - hotspotOffset(for: cursor.shape, height: height).y * scale
+                    )
                     .accessibilityHidden(true)
-                    .transition(.opacity)
             }
         }
         // Purely visual: every touch must keep falling through to the gesture surface.
+        // Deliberately no position animation: an 80 ms easeOut made the cursor lag behind motion.
         .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.08), value: cursor.position)
+    }
+
+    private func hotspotOffset(for shape: CursorShape, height: CGFloat) -> CGPoint {
+        switch shape {
+        case .arrow:
+            return CGPoint(x: height * 0.06, y: height * 0.05)
+        case .ibeam:
+            return CGPoint(x: height * 0.25, y: height * 0.50)
+        case .pointingHand:
+            return CGPoint(x: height * 0.32, y: height * 0.06)
+        case .resizeLeftRight, .resizeUpDown, .closedHand, .openHand, .crosshair:
+            return CGPoint(x: height * 0.50, y: height * 0.50)
+        }
+    }
+
+    @ViewBuilder
+    private func cursorGlyph(shape: CursorShape, height: CGFloat) -> some View {
+        let stroke = max(0.75, height / 22)
+        let shadowRadius = height / 14
+        switch shape {
+        case .arrow:
+            let width = height * 2 / 3
+            CursorArrowShape()
+                .fill(Color.black)
+                .overlay(CursorArrowShape().stroke(Color.white, lineWidth: stroke))
+                .shadow(color: .black.opacity(0.3), radius: shadowRadius, x: 0, y: height / 30)
+                .frame(width: width, height: height, alignment: .topLeading)
+
+        case .ibeam:
+            let width = height * 0.5
+            CursorIBeamShape()
+                .stroke(Color.white, style: StrokeStyle(lineWidth: stroke * 2.4, lineCap: .round, lineJoin: .round))
+                .overlay(
+                    CursorIBeamShape()
+                        .stroke(Color.black, style: StrokeStyle(lineWidth: max(1.1, stroke * 1.25), lineCap: .round, lineJoin: .round))
+                )
+                .shadow(color: .black.opacity(0.28), radius: shadowRadius, x: 0, y: height / 30)
+                .frame(width: width, height: height, alignment: .topLeading)
+
+        case .pointingHand:
+            symbolCursor(systemName: "hand.point.up.left.fill", size: height * 0.92, stroke: stroke)
+                .frame(width: height, height: height, alignment: .topLeading)
+
+        case .closedHand:
+            symbolCursor(systemName: "hand.raised.fingers.spread.fill", size: height * 0.84, stroke: stroke)
+                .scaleEffect(0.86)
+                .frame(width: height, height: height, alignment: .center)
+
+        case .openHand:
+            symbolCursor(systemName: "hand.raised.fill", size: height * 0.9, stroke: stroke)
+                .frame(width: height, height: height, alignment: .center)
+
+        case .resizeLeftRight:
+            CursorResizeHorizontalShape()
+                .fill(Color.black)
+                .overlay(CursorResizeHorizontalShape().stroke(Color.white, lineWidth: stroke))
+                .shadow(color: .black.opacity(0.3), radius: shadowRadius, x: 0, y: height / 30)
+                .frame(width: height, height: height, alignment: .center)
+
+        case .resizeUpDown:
+            CursorResizeHorizontalShape()
+                .fill(Color.black)
+                .overlay(CursorResizeHorizontalShape().stroke(Color.white, lineWidth: stroke))
+                .rotationEffect(.degrees(90))
+                .shadow(color: .black.opacity(0.3), radius: shadowRadius, x: 0, y: height / 30)
+                .frame(width: height, height: height, alignment: .center)
+
+        case .crosshair:
+            CursorCrosshairShape()
+                .stroke(Color.white, style: StrokeStyle(lineWidth: stroke * 2.4, lineCap: .round))
+                .overlay(
+                    CursorCrosshairShape()
+                        .stroke(Color.black, style: StrokeStyle(lineWidth: max(1.1, stroke * 1.25), lineCap: .round))
+                )
+                .shadow(color: .black.opacity(0.25), radius: shadowRadius, x: 0, y: height / 30)
+                .frame(width: height, height: height, alignment: .center)
+        }
+    }
+
+    private func symbolCursor(systemName: String, size: CGFloat, stroke: CGFloat) -> some View {
+        ZStack {
+            Image(systemName: systemName)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .scaleEffect(1.0 + stroke / max(size, 1) * 1.4)
+            Image(systemName: systemName)
+                .font(.system(size: size, weight: .regular))
+                .foregroundStyle(.black)
+        }
+        .shadow(color: .black.opacity(0.3), radius: size / 14, x: 0, y: size / 30)
     }
 }
 
@@ -121,6 +260,63 @@ private struct CursorArrowShape: Shape {
         path.addLine(to: CGPoint(x: w * 0.37, y: h * 0.51))
         path.addLine(to: CGPoint(x: w * 0.60, y: h * 0.49))
         path.closeSubpath()
+        return path
+    }
+}
+
+private struct CursorIBeamShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let midX = rect.midX
+        let top = rect.minY + rect.height * 0.08
+        let bottom = rect.maxY - rect.height * 0.08
+        let serif = rect.width * 0.34
+        path.move(to: CGPoint(x: midX, y: top))
+        path.addLine(to: CGPoint(x: midX, y: bottom))
+        path.move(to: CGPoint(x: midX - serif, y: top))
+        path.addLine(to: CGPoint(x: midX + serif, y: top))
+        path.move(to: CGPoint(x: midX - serif, y: bottom))
+        path.addLine(to: CGPoint(x: midX + serif, y: bottom))
+        return path
+    }
+}
+
+private struct CursorResizeHorizontalShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width, h = rect.height
+        let midY = h * 0.5
+        let shaftHalf = h * 0.07
+        let headHalf = h * 0.24
+        let headX = w * 0.30
+        let left = w * 0.05
+        let right = w * 0.95
+
+        path.move(to: CGPoint(x: left, y: midY))
+        path.addLine(to: CGPoint(x: headX, y: midY - headHalf))
+        path.addLine(to: CGPoint(x: headX, y: midY - shaftHalf))
+        path.addLine(to: CGPoint(x: w - headX, y: midY - shaftHalf))
+        path.addLine(to: CGPoint(x: w - headX, y: midY - headHalf))
+        path.addLine(to: CGPoint(x: right, y: midY))
+        path.addLine(to: CGPoint(x: w - headX, y: midY + headHalf))
+        path.addLine(to: CGPoint(x: w - headX, y: midY + shaftHalf))
+        path.addLine(to: CGPoint(x: headX, y: midY + shaftHalf))
+        path.addLine(to: CGPoint(x: headX, y: midY + headHalf))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct CursorCrosshairShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let midX = rect.midX
+        let midY = rect.midY
+        let pad = rect.width * 0.12
+        path.move(to: CGPoint(x: midX, y: pad))
+        path.addLine(to: CGPoint(x: midX, y: rect.maxY - pad))
+        path.move(to: CGPoint(x: pad, y: midY))
+        path.addLine(to: CGPoint(x: rect.maxX - pad, y: midY))
         return path
     }
 }

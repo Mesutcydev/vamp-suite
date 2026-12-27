@@ -9,6 +9,7 @@ enum ControlGuidanceKeys {
     static let sessionTipSeen = "control.guidance.sessionTipSeen"
     static let screenSharingTipSeen = "control.guidance.screenSharingTipSeen"
     static let terminalTipSeen = "control.guidance.terminalTipSeen"
+    static let screenSharingEnabled = "control.guidance.screenSharingEnabled"
     static let syncInstalled = "control.promo.syncInstalled"
 
     static func resetTips() {
@@ -17,6 +18,8 @@ enum ControlGuidanceKeys {
         defaults.set(false, forKey: sessionTipSeen)
         defaults.set(false, forKey: screenSharingTipSeen)
         defaults.set(false, forKey: terminalTipSeen)
+        defaults.set(false, forKey: screenSharingEnabled)
+        defaults.set(false, forKey: syncInstalled)
     }
 }
 
@@ -1186,7 +1189,7 @@ struct ScreenSharingControlsSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ControlMono(text: isViewOnly ? "Screen Sharing · View only" : (isTrackpadMode ? "Screen Sharing · Trackpad" : "Screen Sharing · Direct Touch"), size: 10)
                         Text("Screen Sharing Controls")
-                            .font(.system(size: 28, weight: .regular, design: .serif))
+                            .font(.system(.title, design: .serif))
                             .foregroundStyle(ControlDesign.ink)
                             .accessibilityAddTraits(.isHeader)
                         Text(isViewOnly

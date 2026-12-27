@@ -201,6 +201,7 @@ let package = Package(
                 "VoiceDictationService.swift"
             ] + clientLocalExcludes,
             sources: [
+                "AgentControlRoomModel.swift",
                 "AppHaptics.swift",
                 "BeetCodeRemoteClient.swift",
                 "AppStreamViewModel.swift",
@@ -224,6 +225,7 @@ let package = Package(
                 "Models/Host.swift",
                 "Models/Session.swift",
                 "RemoteDisplayViewModel.swift",
+                "RemoteSessionControlling.swift",
                 "SessionScreenshotService.swift",
                 "SessionStatsViewModel.swift",
                 "VideoFrameDecoderView.swift",

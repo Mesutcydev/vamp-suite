@@ -26,6 +26,8 @@ struct TrackpadSurfaceView: View {
     /// mirroring the Bluetooth-mouse hover path. Setting `pointerSensitivity` here would be a no-op.
     var sensitivity: Double = 2.0
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("client.trackpad.speed") private var storedSpeedMultiplier: Double = 1.0
     @State private var priorMode: ViewportCoordinateMapper.InteractionMode = .absolute
     @State private var isTouching = false
     @State private var pulse = false
@@ -34,6 +36,11 @@ struct TrackpadSurfaceView: View {
     /// chrome is meant to read as a dark "control deck", like the marketing design).
     private static let dotGreen = Color(red: 0.20, green: 0.84, blue: 0.45)
     private static let surface = Color(red: 0.07, green: 0.075, blue: 0.085)
+
+    private var effectiveSensitivity: Double {
+        let clampedSpeed = min(max(storedSpeedMultiplier, 0.4), 3.0)
+        return sensitivity * clampedSpeed
+    }
 
     var body: some View {
         ZStack {
@@ -48,13 +55,13 @@ struct TrackpadSurfaceView: View {
             // Soft radial glow + pulsing dot in the center.
             Circle()
                 .fill(Self.dotGreen.opacity(0.18))
-                .frame(width: pulse ? 84 : 60, height: pulse ? 84 : 60)
+                .frame(width: (pulse && !reduceMotion) ? 84 : 60, height: (pulse && !reduceMotion) ? 84 : 60)
                 .blur(radius: 18)
             Circle()
                 .fill(Self.dotGreen)
                 .frame(width: 18, height: 18)
-                .shadow(color: Self.dotGreen.opacity(0.9), radius: pulse ? 22 : 9)
-                .scaleEffect(pulse ? 1.3 : 0.9)
+                .shadow(color: Self.dotGreen.opacity(0.9), radius: (pulse && !reduceMotion) ? 22 : 9)
+                .scaleEffect((pulse && !reduceMotion) ? 1.3 : 0.9)
                 .opacity(isTouching ? 1.0 : 0.9)
 
             VStack {
@@ -68,8 +75,12 @@ struct TrackpadSurfaceView: View {
             #if canImport(UIKit) && !os(macOS)
             TrackpadGestureSurface(
                 onMove: { dx, dy in
-                    let scaledX = dx * sensitivity
-                    let scaledY = dy * sensitivity
+                    // Smooth speed-based acceleration tuned for phone/tablet trackpads.
+                    let speed = hypot(dx, dy)
+                    let accel = 1.0 + min(speed / 28.0, 1.45)
+                    let gain = effectiveSensitivity * accel
+                    let scaledX = dx * gain
+                    let scaledY = dy * gain
                     interactionVM.sendRelativePointerMove(deltaX: scaledX, deltaY: scaledY)
                     onRelativeMove?(scaledX, scaledY)
                 },
@@ -108,7 +119,16 @@ struct TrackpadSurfaceView: View {
             // only non-trackpad mode is `.absolute`, so fall back to that.
             priorMode = interactionVM.interactionMode == .relative ? .absolute : interactionVM.interactionMode
             interactionVM.interactionMode = .relative
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
+            if !reduceMotion {
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
+            }
+        }
+        .onChange(of: reduceMotion) { _, reduce in
+            if reduce {
+                pulse = false
+            } else {
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
+            }
         }
         .onDisappear {
             interactionVM.interactionMode = priorMode
@@ -235,6 +255,11 @@ private struct TrackpadGestureSurface: UIViewRepresentable {
             longPress.minimumPressDuration = 0.5
             longPress.numberOfTouchesRequired = 1
             longPress.delegate = self
+            singleTap.require(toFail: longPress)
+            doubleTap.require(toFail: threeFingerPan)
+            singleTap.require(toFail: threeFingerPan)
+            twoFingerTap.require(toFail: twoFingerPan)
+            twoFingerTap.require(toFail: threeFingerPan)
 
             for recognizer in [singleTap, doubleTap, twoFingerTap, threeFingerTap, pan, twoFingerPan, threeFingerPan, longPress] {
                 view.addGestureRecognizer(recognizer)

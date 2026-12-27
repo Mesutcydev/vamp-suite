@@ -47,7 +47,8 @@ final class ClientTerminalSessionManager: ObservableObject {
     /// Drops chunks older than this once `outputBacklogCap` is reached so a
     /// long-lived session doesn't grow memory unboundedly.
     private let outputBacklogCap = 256
-    private var lastObservedSequence: UInt64 = 0
+    /// Nil until the first output chunk arrives so sequence `0` is accepted rather than dropped.
+    private var lastObservedSequence: UInt64? = nil
 
     // MARK: - Session lifecycle
 
@@ -58,7 +59,7 @@ final class ClientTerminalSessionManager: ObservableObject {
         self.sendEnvelope = send
         self.state = .idle
         self.output.removeAll()
-        self.lastObservedSequence = 0
+        self.lastObservedSequence = nil
         self.terminalID = nil
         self.startupCommand = nil
         self.workspaceID = nil
@@ -85,7 +86,7 @@ final class ClientTerminalSessionManager: ObservableObject {
         sendEnvelope = nil
         state = .idle
         output.removeAll()
-        lastObservedSequence = 0
+        lastObservedSequence = nil
         startupCommand = nil
         workspaceID = nil
         workingDirectory = nil
@@ -160,7 +161,7 @@ final class ClientTerminalSessionManager: ObservableObject {
         self.launchArguments = launchArguments
         state = .opening
         output.removeAll()
-        lastObservedSequence = 0
+        lastObservedSequence = nil
         lastRequestedResize = nil
         currentTerminalSize = nil
         // Keep anything typed in the first frame of the workspace. SwiftUI
@@ -289,6 +290,15 @@ final class ClientTerminalSessionManager: ObservableObject {
             pendingInput.append(data)
             return
         }
+        // Preserve strict FIFO ordering: if earlier bytes are waiting for retry, queue
+        // behind them and attempt to flush the combined buffer rather than jumping ahead
+        // (which reordered e.g. `"ls"` + `"\r"` into `"\rls"`).
+        if !pendingInput.isEmpty {
+            guard pendingInput.count + data.count <= pendingInputLimit else { return }
+            pendingInput.append(data)
+            flushPendingInput()
+            return
+        }
         if !sendRawInput(data, sessionID: sessionID, terminalID: terminalID, sendEnvelope: sendEnvelope) {
             // A data channel can report open before its SCTP transport is
             // writable on a Tailscale wake/reconnect. Keep the bytes local and
@@ -340,7 +350,7 @@ final class ClientTerminalSessionManager: ObservableObject {
     func receiveOutput(_ message: TerminalOutputMessage) -> Bool {
         guard message.sessionID == sessionID,
               message.terminalID == terminalID else { return false }
-        if message.sequence <= lastObservedSequence { return false }
+        if let last = lastObservedSequence, message.sequence <= last { return false }
         lastObservedSequence = message.sequence
         if state == .opening {
             state = .open
@@ -360,8 +370,8 @@ final class ClientTerminalSessionManager: ObservableObject {
               state == .opening else { return false }
         if !message.isReopen {
             // A fresh PTY restarts its output sequence at 0; drop the old
-            // baseline so the new shell's output is not mistaken for stale.
-            lastObservedSequence = 0
+            // baseline so the new shell's output (including seq 0) is accepted.
+            lastObservedSequence = nil
         }
         state = .open
         flushPendingInput()

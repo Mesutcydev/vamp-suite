@@ -19,8 +19,13 @@ final class ClientClipboardSyncManager: ObservableObject {
     /// accepted only inside this window after the user asked, so a peer cannot overwrite the
     /// clipboard (and Universal Clipboard with it) at will.
     private static let replyWindow: TimeInterval = 10
-    private static let maxHostClipboardBytes = 256 * 1024
+    private static let maxClipboardBytes = 256 * 1024
     private var awaitingReplyUntil: Date?
+    private var syncResetTask: Task<Void, Never>?
+
+    deinit {
+        syncResetTask?.cancel()
+    }
 
     // Set by the view when a session is active.
     var sessionID: UUID?
@@ -38,9 +43,11 @@ final class ClientClipboardSyncManager: ObservableObject {
               message.sessionID == sessionID,
               message.source == "host",
               !message.text.isEmpty,
-              message.text.utf8.count <= Self.maxHostClipboardBytes,
+              message.text.utf8.count <= Self.maxClipboardBytes,
               let deadline = awaitingReplyUntil, Date() < deadline else { return }
         awaitingReplyUntil = nil
+        syncResetTask?.cancel()
+        syncResetTask = nil
         ClipboardBridge.setString(message.text)
         lastSyncedText = message.text
         isSyncing = false
@@ -72,7 +79,7 @@ final class ClientClipboardSyncManager: ObservableObject {
         sessionID: UUID,
         sendEnvelope: (DataChannelEnvelope) throws -> Void
     ) -> Bool {
-        guard !text.isEmpty else { return false }
+        guard !text.isEmpty, text.utf8.count <= Self.maxClipboardBytes else { return false }
         let message = ClipboardSyncMessage(sessionID: sessionID, text: text, source: "client")
         guard let envelope = try? DataChannelEnvelope.clipboardSync(message) else { return false }
         do {
@@ -87,23 +94,29 @@ final class ClientClipboardSyncManager: ObservableObject {
     @discardableResult
     func requestFromHost() -> Bool {
         guard isEnabled, let sessionID, let sendEnvelope else { return false }
+        syncResetTask?.cancel()
+        syncResetTask = nil
         isSyncing = true
         awaitingReplyUntil = Date().addingTimeInterval(Self.replyWindow)
         let message = ClipboardRequestMessage(sessionID: sessionID)
         guard let envelope = try? DataChannelEnvelope.clipboardRequest(message) else {
             isSyncing = false
+            awaitingReplyUntil = nil
             return false
         }
         do {
             try sendEnvelope(envelope)
         } catch {
             isSyncing = false
+            awaitingReplyUntil = nil
             return false
         }
-        // Reset syncing flag after a short window — host reply clears it via receive(_:).
-        Task { @MainActor in
+        // Reset syncing flag after a short window — host reply cancels this task via receive(_:).
+        syncResetTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(3))
-            isSyncing = false
+            guard !Task.isCancelled, let self else { return }
+            self.isSyncing = false
+            self.syncResetTask = nil
         }
         return true
     }
@@ -116,12 +129,16 @@ final class ClientClipboardSyncManager: ObservableObject {
         #if VAMP_APP_STORE && !VAMP_CONTROL_APP
         return
         #endif
+        syncResetTask?.cancel()
+        syncResetTask = nil
         self.sessionID = sessionID
         self.sendEnvelope = send
         lastSyncedText = nil
     }
 
     func deactivate() {
+        syncResetTask?.cancel()
+        syncResetTask = nil
         awaitingReplyUntil = nil
         sessionID = nil
         sendEnvelope = nil
@@ -147,7 +164,6 @@ private enum ClipboardBridge {
         #elseif canImport(AppKit)
         NSPasteboard.general.clearContents()
         if let newValue {
-            NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(newValue, forType: .string)
         }
         #endif

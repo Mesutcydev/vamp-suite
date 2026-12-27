@@ -41,7 +41,8 @@ final class ClientFileTransferManager: ObservableObject {
         var status: Status
 
         var progress: Double {
-            guard totalBytes > 0 else { return status == .completed("") ? 1 : 0 }
+            if case .completed = status { return 1 }
+            guard totalBytes > 0 else { return 0 }
             return min(1, Double(transferredBytes) / Double(totalBytes))
         }
     }
@@ -60,10 +61,14 @@ final class ClientFileTransferManager: ObservableObject {
     private struct IncomingTransferState {
         let offer: FileTransferOfferMessage
         let tempURL: URL
-        let fileHandle: FileHandle
+        let writer: IncomingFileWriter
         var bytesReceived: Int64
         var expectedChunkIndex: Int
-        var hasher: SHA256
+    }
+
+    private struct PendingOfferEntry {
+        let offer: FileTransferOfferMessage
+        let receivedAt: Date
     }
 
     @Published var isImporterPresented = false
@@ -86,14 +91,19 @@ final class ClientFileTransferManager: ObservableObject {
     private var progressContinuation: CheckedContinuation<FileTransferProgressMessage?, Never>?
     private var completionContinuation: CheckedContinuation<CompletionOutcome, Never>?
     private var currentOutgoingTransferID: UUID?
-    private var currentChunkIndexWaitingForAck: Int?
-    private var pendingIncomingOffers: [UUID: FileTransferOfferMessage] = [:]
+    private var currentOutgoingPeerDeviceID: UUID?
+    private var inFlightChunkIndices: [Int] = []
+    private var latestAckedProgress: FileTransferProgressMessage?
+    private var pendingIncomingOffers: [UUID: PendingOfferEntry] = [:]
     private var incomingTransferState: IncomingTransferState?
     private let acceptTimeoutSeconds: TimeInterval = 30
     private let progressTimeoutSeconds: TimeInterval = 20
     private let completionTimeoutSeconds: TimeInterval = 30
     private let maxIncomingFileSizeBytes: Int64 = 100 * 1_048_576
     private let incomingChunkSize: Int = 24 * 1024
+    private let maxInFlightOutgoingChunks: Int = 4
+    private let pendingOfferTTL: TimeInterval = 300
+    private let maxPendingIncomingOffers: Int = 8
 
     init(
         webRTCSessionManager: any WebRTCSessionManaging,
@@ -112,6 +122,7 @@ final class ClientFileTransferManager: ObservableObject {
 
     func startObserving() {
         guard messageTask == nil else { return }
+        pruneStaleTempFiles()
         messageTask = Task { [weak self] in
             guard let self else { return }
             for await envelope in webRTCSessionManager.receiveDataMessages() {
@@ -129,8 +140,15 @@ final class ClientFileTransferManager: ObservableObject {
         sendingTask = nil
         finishPendingContinuationsForCancellation()
         cleanupIncomingTransfer(deleteFile: true)
+        if let pendingReceivedFile {
+            try? FileManager.default.removeItem(at: pendingReceivedFile.url)
+            self.pendingReceivedFile = nil
+        }
+        isReceivedFileSavePresented = false
+        activeTransfer = nil
         incomingPrompt = nil
         pendingIncomingOffers.removeAll()
+        pruneStaleTempFiles()
     }
 
     private var localDeviceLabel: String {
@@ -250,15 +268,15 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     func acceptIncomingTransfer() {
+        pruneExpiredPendingOffers()
         guard let prompt = incomingPrompt,
-              let offer = pendingIncomingOffers[prompt.id] else { return }
+              let offer = pendingIncomingOffers[prompt.id]?.offer else { return }
         guard activeTransfer == nil, incomingTransferState == nil else {
             rejectIncomingTransfer()
             return
         }
 
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Vamp Terminal Incoming Transfers", isDirectory: true)
+        let directory = Self.incomingTempDirectory
         let tempURL = directory.appendingPathComponent("\(UUID().uuidString)-\(offer.sanitizedFileName)", isDirectory: false)
 
         do {
@@ -267,15 +285,14 @@ final class ClientFileTransferManager: ObservableObject {
                 try FileManager.default.removeItem(at: tempURL)
             }
             FileManager.default.createFile(atPath: tempURL.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: tempURL)
+            let writer = try IncomingFileWriter(url: tempURL)
 
             incomingTransferState = IncomingTransferState(
                 offer: offer,
                 tempURL: tempURL,
-                fileHandle: handle,
+                writer: writer,
                 bytesReceived: 0,
-                expectedChunkIndex: 0,
-                hasher: SHA256()
+                expectedChunkIndex: 0
             )
             activeTransfer = TransferState(
                 id: offer.transferID,
@@ -322,7 +339,7 @@ final class ClientFileTransferManager: ObservableObject {
 
     func rejectIncomingTransfer() {
         guard let prompt = incomingPrompt,
-              let offer = pendingIncomingOffers.removeValue(forKey: prompt.id) else { return }
+              let offer = pendingIncomingOffers.removeValue(forKey: prompt.id)?.offer else { return }
         incomingPrompt = nil
         let reject = FileTransferRejectMessage(
             transferID: offer.transferID,
@@ -465,15 +482,19 @@ final class ClientFileTransferManager: ObservableObject {
         sessionID: UUID
     ) async throws {
         let chunkSize = min(configurationChunkSize, max(1, accept.maxChunkSize))
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        let reader = try OutgoingFileChunkReader(url: url, chunkSize: chunkSize)
+        defer { Task.detached { await reader.close() } }
+
+        let safeName = sanitizedFileName(metadata.fileName)
+        inFlightChunkIndices.removeAll()
+        latestAckedProgress = nil
 
         var chunkIndex = 0
         var offset: Int64 = 0
 
         while !Task.isCancelled {
-            let data = try handle.read(upToCount: chunkSize) ?? Data()
-            if data.isEmpty {
+            // Read and hash the next chunk off @MainActor so disk I/O + SHA-256 never hitch UI.
+            guard let (data, chunkChecksum) = try await reader.readNextChunk() else {
                 break
             }
 
@@ -482,27 +503,39 @@ final class ClientFileTransferManager: ObservableObject {
                 sessionID: sessionID,
                 senderDeviceID: clientIdentity.id,
                 fileName: metadata.fileName,
-                sanitizedFileName: sanitizedFileName(metadata.fileName),
+                sanitizedFileName: safeName,
                 fileSize: metadata.fileSize,
                 checksum: metadata.checksum,
                 createdAt: Date(),
                 chunkIndex: chunkIndex,
                 totalChunks: metadata.totalChunks,
                 byteOffset: offset,
-                chunkChecksum: SHA256.hash(data: data).hexString,
+                chunkChecksum: chunkChecksum,
                 data: data
             )
-            currentChunkIndexWaitingForAck = chunkIndex
+            inFlightChunkIndices.append(chunkIndex)
             try webRTCSessionManager.sendDataMessage(try DataChannelEnvelope.fileTransfer(.chunk(chunk), sessionID: sessionID))
 
-            let progress = await awaitChunkProgress()
-            guard let progress, progress.chunkIndex == chunkIndex else {
+            offset += Int64(data.count)
+            chunkIndex += 1
+
+            // Pipelined sliding window: keep up to `maxInFlightOutgoingChunks` in flight
+            // so LAN/Tailscale throughput isn't limited to 1 chunk per RTT.
+            while inFlightChunkIndices.count >= maxInFlightOutgoingChunks {
+                guard let progress = await awaitChunkProgress() else {
+                    throw NSError(domain: "ClientFileTransfer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection lost during transfer"])
+                }
+                activeTransfer?.transferredBytes = max(activeTransfer?.transferredBytes ?? 0, progress.bytesReceived)
+            }
+        }
+
+        // Drain all remaining in-flight chunk acknowledgements before sending `.complete`.
+        while !inFlightChunkIndices.isEmpty {
+            try Task.checkCancellation()
+            guard let progress = await awaitChunkProgress() else {
                 throw NSError(domain: "ClientFileTransfer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Connection lost during transfer"])
             }
-
-            offset = progress.bytesReceived
-            activeTransfer?.transferredBytes = progress.bytesReceived
-            chunkIndex += 1
+            activeTransfer?.transferredBytes = max(activeTransfer?.transferredBytes ?? 0, progress.bytesReceived)
         }
     }
 
@@ -513,7 +546,11 @@ final class ClientFileTransferManager: ObservableObject {
         case .chunk(let chunk):
             await handleIncomingChunk(chunk)
         case .complete(let complete):
-            await handleIncomingComplete(complete)
+            if complete.transferID == currentOutgoingTransferID {
+                handleOutgoingComplete(complete)
+            } else {
+                await handleIncomingComplete(complete)
+            }
         case .cancel(let cancel):
             handleOutgoingCancel(cancel)
             handleIncomingCancel(cancel)
@@ -530,7 +567,9 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     private func handleIncomingOffer(_ offer: FileTransferOfferMessage) {
-        guard offer.sessionID == sessionCoordinator.activeSessionID else { return }
+        pruneExpiredPendingOffers()
+        guard offer.sessionID == sessionCoordinator.activeSessionID,
+              offer.senderDeviceID != clientIdentity.id else { return }
         guard isEnabled else {
             let reject = FileTransferRejectMessage(
                 transferID: offer.transferID,
@@ -541,7 +580,7 @@ final class ClientFileTransferManager: ObservableObject {
                 fileSize: offer.fileSize,
                 checksum: offer.checksum,
                 createdAt: Date(),
-                reason: "File transfer is disabled on this Mac."
+                reason: "File transfer is disabled on \(localDeviceLabel)."
             )
             sendFileTransferMessage(.reject(reject))
             return
@@ -556,7 +595,7 @@ final class ClientFileTransferManager: ObservableObject {
                 fileSize: offer.fileSize,
                 checksum: offer.checksum,
                 createdAt: Date(),
-                reason: "File is too large for this Mac."
+                reason: "File is too large for \(localDeviceLabel)."
             )
             sendFileTransferMessage(.reject(reject))
             return
@@ -571,7 +610,7 @@ final class ClientFileTransferManager: ObservableObject {
                 fileSize: offer.fileSize,
                 checksum: offer.checksum,
                 createdAt: Date(),
-                reason: "Another transfer is already active on this Mac."
+                reason: "Another transfer is already active on \(localDeviceLabel)."
             )
             sendFileTransferMessage(.reject(reject))
             return
@@ -581,7 +620,11 @@ final class ClientFileTransferManager: ObservableObject {
         // path (temp file and the save panel), and an honest host's output passes unchanged.
         var offer = offer
         offer.sanitizedFileName = FileTransferSanitizer.sanitizeFileName(offer.sanitizedFileName)
-        pendingIncomingOffers[offer.transferID] = offer
+        if pendingIncomingOffers.count >= maxPendingIncomingOffers,
+           let oldestKey = pendingIncomingOffers.min(by: { $0.value.receivedAt < $1.value.receivedAt })?.key {
+            pendingIncomingOffers.removeValue(forKey: oldestKey)
+        }
+        pendingIncomingOffers[offer.transferID] = PendingOfferEntry(offer: offer, receivedAt: Date())
         incomingPrompt = IncomingTransferPrompt(
             id: offer.transferID,
             fileName: offer.sanitizedFileName,
@@ -591,8 +634,10 @@ final class ClientFileTransferManager: ObservableObject {
 
     private func handleIncomingChunk(_ chunk: FileTransferChunkMessage) async {
         guard var state = incomingTransferState, chunk.transferID == state.offer.transferID else { return }
-        guard chunk.sessionID == state.offer.sessionID,
+        guard chunk.sessionID == sessionCoordinator.activeSessionID,
+              chunk.sessionID == state.offer.sessionID,
               chunk.senderDeviceID == state.offer.senderDeviceID,
+              chunk.senderDeviceID != clientIdentity.id,
               chunk.fileSize == state.offer.fileSize,
               chunk.totalChunks == state.offer.totalChunks,
               chunk.checksum == state.offer.checksum else {
@@ -616,43 +661,48 @@ final class ClientFileTransferManager: ObservableObject {
             return
         }
 
-        let chunkChecksum = SHA256.hash(data: chunk.data).hexString
-        guard chunkChecksum == chunk.chunkChecksum else {
+        let transferID = state.offer.transferID
+        let writer = state.writer
+        let writeOutcome = await writer.verifyAndWrite(chunkData: chunk.data, expectedChecksum: chunk.chunkChecksum)
+        // Re-check that this transfer is still active after the off-actor write completes.
+        guard var current = incomingTransferState, current.offer.transferID == transferID else { return }
+
+        switch writeOutcome {
+        case .checksumMismatch:
             await failIncomingTransfer(code: "bad_chunk_checksum", message: "Transfer checksum validation failed.")
             return
-        }
-
-        do {
-            try state.fileHandle.write(contentsOf: chunk.data)
-            state.hasher.update(data: chunk.data)
-            state.bytesReceived += Int64(chunk.data.count)
-            state.expectedChunkIndex += 1
-            incomingTransferState = state
-            activeTransfer?.transferredBytes = state.bytesReceived
+        case .writeFailed:
+            await failIncomingTransfer(code: "write_failed", message: "Could not write transfer data on \(localDeviceLabel).")
+            return
+        case .written:
+            current.bytesReceived += Int64(chunk.data.count)
+            current.expectedChunkIndex += 1
+            incomingTransferState = current
+            activeTransfer?.transferredBytes = current.bytesReceived
 
             let progress = FileTransferProgressMessage(
-                transferID: state.offer.transferID,
-                sessionID: state.offer.sessionID,
+                transferID: current.offer.transferID,
+                sessionID: current.offer.sessionID,
                 senderDeviceID: clientIdentity.id,
-                fileName: state.offer.fileName,
-                sanitizedFileName: state.offer.sanitizedFileName,
-                fileSize: state.offer.fileSize,
-                checksum: state.offer.checksum,
+                fileName: current.offer.fileName,
+                sanitizedFileName: current.offer.sanitizedFileName,
+                fileSize: current.offer.fileSize,
+                checksum: current.offer.checksum,
                 createdAt: Date(),
                 chunkIndex: chunk.chunkIndex,
-                totalChunks: state.offer.totalChunks,
-                bytesReceived: state.bytesReceived
+                totalChunks: current.offer.totalChunks,
+                bytesReceived: current.bytesReceived
             )
             sendFileTransferMessage(.progress(progress))
-        } catch {
-            await failIncomingTransfer(code: "write_failed", message: "Could not write transfer data on this Mac.")
         }
     }
 
     private func handleIncomingComplete(_ complete: FileTransferCompleteMessage) async {
         guard let state = incomingTransferState, complete.transferID == state.offer.transferID else { return }
-        guard complete.sessionID == state.offer.sessionID,
+        guard complete.sessionID == sessionCoordinator.activeSessionID,
+              complete.sessionID == state.offer.sessionID,
               complete.senderDeviceID == state.offer.senderDeviceID,
+              complete.senderDeviceID != clientIdentity.id,
               complete.fileSize == state.offer.fileSize,
               complete.totalChunks == state.offer.totalChunks,
               complete.checksum == state.offer.checksum,
@@ -662,42 +712,56 @@ final class ClientFileTransferManager: ObservableObject {
             return
         }
 
-        let digest = state.hasher.finalize().hexString
-        guard digest == state.offer.checksum else {
-            await failIncomingTransfer(code: "bad_checksum", message: "Transfer checksum validation failed.")
-            return
-        }
+        let transferID = state.offer.transferID
+        let finalizeResult = await state.writer.finalizeAndClose()
+        guard let current = incomingTransferState, current.offer.transferID == transferID else { return }
 
-        do {
-            try state.fileHandle.close()
+        switch finalizeResult {
+        case .failure:
+            await failIncomingTransfer(code: "finalize_failed", message: "Could not finalize the received file on \(localDeviceLabel).")
+            return
+        case .success(let digest):
+            guard digest == current.offer.checksum else {
+                await failIncomingTransfer(code: "bad_checksum", message: "Transfer checksum validation failed.")
+                return
+            }
             incomingTransferState = nil
             pendingIncomingOffers.removeValue(forKey: complete.transferID)
-            pendingReceivedFile = PendingReceivedFile(url: state.tempURL, fileName: state.offer.sanitizedFileName)
-            activeTransfer?.transferredBytes = state.bytesReceived
+            if let oldPending = pendingReceivedFile {
+                try? FileManager.default.removeItem(at: oldPending.url)
+            }
+            pendingReceivedFile = PendingReceivedFile(url: current.tempURL, fileName: current.offer.sanitizedFileName)
+            activeTransfer?.transferredBytes = current.bytesReceived
             activeTransfer?.status = .completed("Ready to save")
-            lastMessage = "Choose where to save the file on your Mac."
+            lastMessage = "Choose where to save the file on \(localDeviceLabel)."
             let response = FileTransferCompleteMessage(
                 transferID: complete.transferID,
                 sessionID: complete.sessionID,
                 senderDeviceID: clientIdentity.id,
                 fileName: complete.fileName,
-                sanitizedFileName: state.offer.sanitizedFileName,
+                sanitizedFileName: current.offer.sanitizedFileName,
                 fileSize: complete.fileSize,
                 checksum: complete.checksum,
                 createdAt: Date(),
                 totalChunks: complete.totalChunks,
                 totalBytes: complete.totalBytes,
-                destinationDescription: "Files on this Mac"
+                destinationDescription: "Files on \(localDeviceLabel)"
             )
             sendFileTransferMessage(.complete(response))
             isReceivedFileSavePresented = true
-        } catch {
-            await failIncomingTransfer(code: "finalize_failed", message: "Could not finalize the received file on this Mac.")
         }
     }
 
     private func handleIncomingCancel(_ cancel: FileTransferCancelMessage) {
-        guard cancel.transferID == incomingTransferState?.offer.transferID || cancel.transferID == incomingPrompt?.id else { return }
+        guard cancel.sessionID == sessionCoordinator.activeSessionID,
+              cancel.senderDeviceID != clientIdentity.id else { return }
+        if let active = incomingTransferState, cancel.transferID == active.offer.transferID {
+            guard cancel.senderDeviceID == active.offer.senderDeviceID else { return }
+        } else if let pending = pendingIncomingOffers[cancel.transferID], cancel.transferID == incomingPrompt?.id {
+            guard cancel.senderDeviceID == pending.offer.senderDeviceID else { return }
+        } else {
+            return
+        }
         cleanupIncomingTransfer(deleteFile: true)
         incomingPrompt = nil
         pendingIncomingOffers.removeValue(forKey: cancel.transferID)
@@ -706,7 +770,15 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     private func handleIncomingError(_ error: FileTransferErrorMessage) {
-        guard error.transferID == incomingTransferState?.offer.transferID || error.transferID == incomingPrompt?.id else { return }
+        guard error.sessionID == sessionCoordinator.activeSessionID,
+              error.senderDeviceID != clientIdentity.id else { return }
+        if let active = incomingTransferState, error.transferID == active.offer.transferID {
+            guard error.senderDeviceID == active.offer.senderDeviceID else { return }
+        } else if let pending = pendingIncomingOffers[error.transferID], error.transferID == incomingPrompt?.id {
+            guard error.senderDeviceID == pending.offer.senderDeviceID else { return }
+        } else {
+            return
+        }
         cleanupIncomingTransfer(deleteFile: true)
         incomingPrompt = nil
         pendingIncomingOffers.removeValue(forKey: error.transferID)
@@ -736,16 +808,23 @@ final class ClientFileTransferManager: ObservableObject {
 
     private func cleanupIncomingTransfer(deleteFile: Bool) {
         if let state = incomingTransferState {
-            try? state.fileHandle.close()
-            if deleteFile {
-                try? FileManager.default.removeItem(at: state.tempURL)
+            let writer = state.writer
+            let tempURL = state.tempURL
+            Task.detached(priority: .utility) {
+                await writer.closeOnly()
+                if deleteFile {
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
             }
         }
         incomingTransferState = nil
     }
 
     private func handleOutgoingAccept(_ accept: FileTransferAcceptMessage) {
-        guard accept.transferID == currentOutgoingTransferID else { return }
+        guard accept.sessionID == sessionCoordinator.activeSessionID,
+              accept.senderDeviceID != clientIdentity.id,
+              accept.transferID == currentOutgoingTransferID else { return }
+        currentOutgoingPeerDeviceID = accept.senderDeviceID
         acceptTimeoutTask?.cancel()
         acceptTimeoutTask = nil
         acceptContinuation?.resume(returning: .accepted(accept))
@@ -753,7 +832,9 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     private func handleOutgoingReject(_ reject: FileTransferRejectMessage) {
-        guard reject.transferID == currentOutgoingTransferID else { return }
+        guard reject.sessionID == sessionCoordinator.activeSessionID,
+              reject.senderDeviceID != clientIdentity.id,
+              reject.transferID == currentOutgoingTransferID else { return }
         acceptTimeoutTask?.cancel()
         acceptTimeoutTask = nil
         acceptContinuation?.resume(returning: .failed(reject.reason))
@@ -762,18 +843,45 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     private func handleOutgoingProgress(_ progress: FileTransferProgressMessage) {
-        guard progress.transferID == currentOutgoingTransferID else { return }
-        if currentChunkIndexWaitingForAck == progress.chunkIndex {
+        guard progress.sessionID == sessionCoordinator.activeSessionID,
+              progress.senderDeviceID != clientIdentity.id,
+              progress.transferID == currentOutgoingTransferID else { return }
+        if let expectedPeer = currentOutgoingPeerDeviceID, progress.senderDeviceID != expectedPeer {
+            return
+        }
+        inFlightChunkIndices.removeAll { $0 <= progress.chunkIndex }
+        latestAckedProgress = progress
+        activeTransfer?.transferredBytes = max(activeTransfer?.transferredBytes ?? 0, progress.bytesReceived)
+        if let continuation = progressContinuation {
             progressTimeoutTask?.cancel()
             progressTimeoutTask = nil
-            progressContinuation?.resume(returning: progress)
             progressContinuation = nil
-            currentChunkIndexWaitingForAck = nil
+            continuation.resume(returning: progress)
+        }
+    }
+
+    private func handleOutgoingComplete(_ complete: FileTransferCompleteMessage) {
+        guard complete.sessionID == sessionCoordinator.activeSessionID,
+              complete.senderDeviceID != clientIdentity.id,
+              complete.transferID == currentOutgoingTransferID else { return }
+        if let expectedPeer = currentOutgoingPeerDeviceID, complete.senderDeviceID != expectedPeer {
+            return
+        }
+        completionTimeoutTask?.cancel()
+        completionTimeoutTask = nil
+        if let continuation = completionContinuation {
+            completionContinuation = nil
+            continuation.resume(returning: .completed(complete))
         }
     }
 
     private func handleOutgoingCancel(_ cancel: FileTransferCancelMessage) {
-        guard cancel.transferID == currentOutgoingTransferID else { return }
+        guard cancel.sessionID == sessionCoordinator.activeSessionID,
+              cancel.senderDeviceID != clientIdentity.id,
+              cancel.transferID == currentOutgoingTransferID else { return }
+        if let expectedPeer = currentOutgoingPeerDeviceID, cancel.senderDeviceID != expectedPeer {
+            return
+        }
         acceptTimeoutTask?.cancel()
         progressTimeoutTask?.cancel()
         completionTimeoutTask?.cancel()
@@ -795,7 +903,12 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     private func handleOutgoingError(_ error: FileTransferErrorMessage) {
-        guard error.transferID == currentOutgoingTransferID else { return }
+        guard error.sessionID == sessionCoordinator.activeSessionID,
+              error.senderDeviceID != clientIdentity.id,
+              error.transferID == currentOutgoingTransferID else { return }
+        if let expectedPeer = currentOutgoingPeerDeviceID, error.senderDeviceID != expectedPeer {
+            return
+        }
         acceptTimeoutTask?.cancel()
         progressTimeoutTask?.cancel()
         completionTimeoutTask?.cancel()
@@ -912,10 +1025,51 @@ final class ClientFileTransferManager: ObservableObject {
         progressTimeoutTask = nil
         completionTimeoutTask = nil
         currentOutgoingTransferID = nil
-        currentChunkIndexWaitingForAck = nil
+        currentOutgoingPeerDeviceID = nil
+        inFlightChunkIndices.removeAll()
+        latestAckedProgress = nil
         acceptContinuation = nil
         progressContinuation = nil
         completionContinuation = nil
+    }
+
+    private static var incomingTempDirectory: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("Vamp Terminal Incoming Transfers", isDirectory: true)
+    }
+
+    private func pruneExpiredPendingOffers() {
+        let cutoff = Date().addingTimeInterval(-pendingOfferTTL)
+        pendingIncomingOffers = pendingIncomingOffers.filter { $0.value.receivedAt >= cutoff }
+        if let prompt = incomingPrompt, pendingIncomingOffers[prompt.id] == nil {
+            incomingPrompt = nil
+        }
+    }
+
+    private func pruneStaleTempFiles() {
+        let activeIncomingURL = incomingTransferState?.tempURL
+        let pendingURL = pendingReceivedFile?.url
+        let incomingDir = Self.incomingTempDirectory
+        let outgoingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VampOutgoingMedia", isDirectory: true)
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            let cutoff = Date().addingTimeInterval(-3600)
+            for dir in [incomingDir, outgoingDir] {
+                guard let items = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.contentModificationDateKey],
+                    options: .skipsHiddenFiles
+                ) else { continue }
+                for url in items {
+                    if url == activeIncomingURL || url == pendingURL { continue }
+                    let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    if modified < cutoff {
+                        try? fm.removeItem(at: url)
+                    }
+                }
+            }
+        }
     }
 
     private var configurationChunkSize: Int { 24 * 1024 }
@@ -985,6 +1139,75 @@ private struct PreparedFileMetadata {
     let uniformTypeIdentifier: String?
     let checksum: String
     let totalChunks: Int
+}
+
+private actor OutgoingFileChunkReader {
+    private let handle: FileHandle
+    private let chunkSize: Int
+
+    init(url: URL, chunkSize: Int) throws {
+        self.handle = try FileHandle(forReadingFrom: url)
+        self.chunkSize = max(1, chunkSize)
+    }
+
+    func readNextChunk() throws -> (Data, String)? {
+        let data = try handle.read(upToCount: chunkSize) ?? Data()
+        if data.isEmpty { return nil }
+        let checksum = SHA256.hash(data: data).hexString
+        return (data, checksum)
+    }
+
+    func close() {
+        try? handle.close()
+    }
+}
+
+private actor IncomingFileWriter {
+    enum WriteOutcome: Sendable {
+        case written
+        case checksumMismatch
+        case writeFailed
+    }
+
+    private let handle: FileHandle
+    private var hasher = SHA256()
+    private var isClosed = false
+
+    init(url: URL) throws {
+        self.handle = try FileHandle(forWritingTo: url)
+    }
+
+    func verifyAndWrite(chunkData: Data, expectedChecksum: String) -> WriteOutcome {
+        guard !isClosed else { return .writeFailed }
+        let actual = SHA256.hash(data: chunkData).hexString
+        guard actual == expectedChecksum else { return .checksumMismatch }
+        do {
+            try handle.write(contentsOf: chunkData)
+            hasher.update(data: chunkData)
+            return .written
+        } catch {
+            return .writeFailed
+        }
+    }
+
+    func finalizeAndClose() -> Result<String, Error> {
+        do {
+            if !isClosed {
+                try handle.close()
+                isClosed = true
+            }
+            return .success(hasher.finalize().hexString)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func closeOnly() {
+        if !isClosed {
+            try? handle.close()
+            isClosed = true
+        }
+    }
 }
 
 private extension Digest {

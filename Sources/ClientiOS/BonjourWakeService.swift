@@ -17,49 +17,60 @@ import Discovery
 /// the SYN to an offloaded service port is the second wake trigger (sleep proxies and
 /// NIC offload wake the host on inbound TCP to any port it had registered).
 struct BonjourWakeService {
-    private static let logger = Logger(subsystem: "com.mesutcy.remotedesktop.terminal", category: "BonjourWake")
-    private static let queue = DispatchQueue(label: "com.mesutcy.remotedesktop.terminal.bonjour-wake")
+    private static let logger = Logger(subsystem: "com.mesutcy.remotedesktop.client", category: "BonjourWake")
+    private static let queue = DispatchQueue(label: "com.mesutcy.remotedesktop.client.bonjour-wake")
 
+    private enum ResolveOutcome {
+        case resolved(host: String, port: UInt16)
+        case timedOutAfterStart
+        case failedToStart
+    }
+
+    @discardableResult
     func wake(
         serviceName: String,
         serviceType: String = LANDiscoveryConstants.serviceType,
         domain: String = LANDiscoveryConstants.defaultDomain,
         timeout: TimeInterval = 6
-    ) async {
+    ) async -> Bool {
         // Service name (the Mac's display name) and resolved host are device identifiers — keep them
         // private so they don't leak into the unified log in release builds; flow/error text stays public.
         Self.logger.info("Bonjour wake starting for \(serviceName, privacy: .private)")
 
-        guard let resolved = await resolveWithWakeFlag(
+        switch await resolveWithWakeFlag(
             name: serviceName,
             type: serviceType,
             domain: domain,
             timeout: timeout
-        ) else {
+        ) {
+        case .failedToStart:
+            return false
+        case .timedOutAfterStart:
             // The wake-on-resolve query was still multicast onto the LAN; a sleep proxy
             // may act on it even though nothing answered us within the timeout.
             Self.logger.info("Bonjour wake: no resolve answer for \(serviceName, privacy: .private) (wake query was still sent)")
-            return
+            return true
+        case .resolved(let host, let port):
+            Self.logger.info("Bonjour wake resolved \(host, privacy: .private):\(port) — sending TCP SYN")
+            await attemptTCPConnection(host: host, port: port, timeout: timeout)
+            Self.logger.info("Bonjour wake finished for \(serviceName, privacy: .private)")
+            return true
         }
-
-        Self.logger.info("Bonjour wake resolved \(resolved.host, privacy: .private):\(resolved.port) — sending TCP SYN")
-        await attemptTCPConnection(host: resolved.host, port: resolved.port, timeout: timeout)
-        Self.logger.info("Bonjour wake finished for \(serviceName, privacy: .private)")
     }
 
     // MARK: - DNSServiceResolve with kDNSServiceFlagsWakeOnResolve
 
     private final class ResolveState: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<(host: String, port: UInt16)?, Never>?
+        private var continuation: CheckedContinuation<ResolveOutcome, Never>?
         var serviceRef: DNSServiceRef?
 
-        init(continuation: CheckedContinuation<(host: String, port: UInt16)?, Never>) {
+        init(continuation: CheckedContinuation<ResolveOutcome, Never>) {
             self.continuation = continuation
         }
 
         /// Resumes the continuation exactly once; returns false on repeat calls.
-        func finish(_ result: (host: String, port: UInt16)?) -> Bool {
+        func finish(_ result: ResolveOutcome) -> Bool {
             lock.lock()
             defer { lock.unlock() }
             guard let continuation else { return false }
@@ -83,8 +94,8 @@ struct BonjourWakeService {
         type: String,
         domain: String,
         timeout: TimeInterval
-    ) async -> (host: String, port: UInt16)? {
-        await withCheckedContinuation { (continuation: CheckedContinuation<(host: String, port: UInt16)?, Never>) in
+    ) async -> ResolveOutcome {
+        await withCheckedContinuation { (continuation: CheckedContinuation<ResolveOutcome, Never>) in
             let state = ResolveState(continuation: continuation)
             let context = Unmanaged.passRetained(state).toOpaque()
 
@@ -100,9 +111,11 @@ struct BonjourWakeService {
                     guard let context else { return }
                     let state = Unmanaged<ResolveState>.fromOpaque(context).takeUnretainedValue()
 
-                    var result: (host: String, port: UInt16)?
+                    let result: ResolveOutcome
                     if errorCode == DNSServiceErrorType(kDNSServiceErr_NoError), let hostTarget {
-                        result = (host: String(cString: hostTarget), port: UInt16(bigEndian: port))
+                        result = .resolved(host: String(cString: hostTarget), port: UInt16(bigEndian: port))
+                    } else {
+                        result = .timedOutAfterStart
                     }
                     guard state.finish(result) else { return }
                     // Defer teardown until after this callback returns; both run on `queue`.
@@ -116,7 +129,7 @@ struct BonjourWakeService {
 
             guard error == DNSServiceErrorType(kDNSServiceErr_NoError), let serviceRef else {
                 Self.logger.error("Bonjour wake: DNSServiceResolve failed to start (\(error))")
-                _ = state.finish(nil)
+                _ = state.finish(.failedToStart)
                 Unmanaged<ResolveState>.fromOpaque(context).release()
                 return
             }
@@ -125,7 +138,7 @@ struct BonjourWakeService {
             DNSServiceSetDispatchQueue(serviceRef, Self.queue)
 
             Self.queue.asyncAfter(deadline: .now() + timeout) {
-                guard state.finish(nil) else { return }
+                guard state.finish(.timedOutAfterStart) else { return }
                 state.cleanup()
                 // Balance the `passRetained` above without capturing the non-Sendable raw pointer.
                 Unmanaged.passUnretained(state).release()

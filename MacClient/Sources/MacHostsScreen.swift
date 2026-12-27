@@ -382,8 +382,10 @@ struct MacHostsScreen: View {
                     }
                 }
 
-                MacSyncPromoCard(wide: true)
-                    .padding(.top, 4)
+                if !MacDistributionPolicy.isAppStoreEdition {
+                    MacSyncPromoCard(wide: true)
+                        .padding(.top, 4)
+                }
             }
             .frame(maxWidth: 1100, alignment: .leading)
             .padding(.horizontal, 32)
@@ -426,9 +428,11 @@ struct MacHostsScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 440)
                     discoveryChecklist(blocked: issue != nil)
-                    MacSyncPromoCard(wide: true)
-                        .frame(maxWidth: 640)
-                        .padding(.top, 6)
+                    if !MacDistributionPolicy.isAppStoreEdition {
+                        MacSyncPromoCard(wide: true)
+                            .frame(maxWidth: 640)
+                            .padding(.top, 6)
+                    }
                     Link("Why can’t I see my Mac?", destination: VampProductLinks.support)
                         .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
                 }
@@ -827,10 +831,21 @@ struct MacHostsScreen: View {
             return
         }
         // Remind to enable the VPN before attempting a Tailscale/relay address —
-        // a ts.net / 100.x host won't resolve without Tailscale connected, so we
-        // route through a warning alert instead of a doomed long-timeout connect.
-        if isRelay(row) && coordinator.tailscaleVPNStatus == .inactive {
-            pendingTailscaleHost = row
+        // a ts.net / 100.x host (or a hostname resolving to one via DNS) won't
+        // resolve/reach without Tailscale connected.
+        if coordinator.tailscaleVPNStatus == .inactive {
+            if isRelay(row) {
+                pendingTailscaleHost = row
+                return
+            }
+            Task { @MainActor in
+                if await MacDistributionPolicy.resolveIsTailnetDestination(row.endpoint.hostname),
+                   coordinator.tailscaleVPNStatus == .inactive {
+                    pendingTailscaleHost = row
+                } else {
+                    startConnect(to: row)
+                }
+            }
             return
         }
         startConnect(to: row)
@@ -839,7 +854,11 @@ struct MacHostsScreen: View {
     /// Starts the session for `row`, after any pre-connect guards have passed.
     private func startConnect(to row: DiscoveredHostRow) {
         hostsVM.connect(to: row)
-        let preset = environment.effectivePreferredQualityPreset
+        let hostPrefs = MacConnectionPreferenceStore().load(for: MacHostNicknameStore.key(for: row.endpoint))
+        let preset = hostPrefs.resolvedQualityPreset(
+            fallback: environment.effectivePreferredQualityPreset,
+            supportsUltra: environment.isUltraQualityEntitled
+        )
         Task {
             await coordinator.connect(to: row.endpoint, qualityPreset: preset)
             if coordinator.phase == .receiving || coordinator.phase == .waitingForMedia {

@@ -22,7 +22,15 @@ final class VoiceDictationService: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var isStarting = false
+    private var cancelledDuringStart = false
     private var activeSessionToken = UUID()
+    private var audioObservers: [NSObjectProtocol] = []
+
+    deinit {
+        for observer in audioObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     func toggle() {
         if isRecording {
@@ -35,10 +43,17 @@ final class VoiceDictationService: ObservableObject {
     func start() async {
         guard !isRecording && !isStarting else { return }
         isStarting = true
+        cancelledDuringStart = false
         defer { isStarting = false }
 
         guard await Self.authorize() else {
-            errorMessage = String(localized: "Allow Microphone and Speech Recognition in Settings to dictate.")
+            if !cancelledDuringStart {
+                errorMessage = String(localized: "Allow Microphone and Speech Recognition in Settings to dictate.")
+            }
+            return
+        }
+        guard !cancelledDuringStart, !Task.isCancelled else {
+            cancelledDuringStart = false
             return
         }
         guard let recognizer, recognizer.isAvailable else {
@@ -51,6 +66,7 @@ final class VoiceDictationService: ObservableObject {
         }
         do {
             _ = SessionAudioPolicy.shared.acquire(.dictation)
+            installAudioObservers()
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -70,6 +86,11 @@ final class VoiceDictationService: ObservableObject {
             }
             audioEngine.prepare()
             try audioEngine.start()
+
+            guard !cancelledDuringStart, !Task.isCancelled else {
+                teardown()
+                return
+            }
 
             let token = UUID()
             activeSessionToken = token
@@ -103,6 +124,9 @@ final class VoiceDictationService: ObservableObject {
     /// Stop and emit whatever has been recognized so far (don't wait for a final result —
     /// the user tapped stop because they're done speaking).
     func stop() {
+        if isStarting {
+            cancelledDuringStart = true
+        }
         guard isRecording else { return }
         let final = transcript
         teardown()
@@ -110,13 +134,54 @@ final class VoiceDictationService: ObservableObject {
     }
 
     /// Cancel recording and discard the partial transcript without typing it into the Mac.
+    /// Also cancels an in-flight start waiting on the Microphone/Speech permission dialog.
     func cancel() {
-        guard isRecording else { return }
+        if isStarting {
+            cancelledDuringStart = true
+        }
+        guard isRecording || isStarting else { return }
         teardown()
+    }
+
+    private func installAudioObservers() {
+        removeAudioObservers()
+        let center = NotificationCenter.default
+        audioObservers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecording,
+                      let typeRaw,
+                      let type = AVAudioSession.InterruptionType(rawValue: typeRaw),
+                      type == .began else { return }
+                self.stop()
+            }
+        })
+        audioObservers.append(center.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: audioEngine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRecording else { return }
+                self.stop()
+            }
+        })
+    }
+
+    private func removeAudioObservers() {
+        for observer in audioObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        audioObservers.removeAll()
     }
 
     private func teardown() {
         activeSessionToken = UUID()
+        removeAudioObservers()
         audioEngine.inputNode.removeTap(onBus: 0)
         if audioEngine.isRunning { audioEngine.stop() }
         request?.endAudio()

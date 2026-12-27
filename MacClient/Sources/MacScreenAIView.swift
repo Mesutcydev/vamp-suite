@@ -3,17 +3,98 @@ import CoreImage
 import CoreVideo
 import Diagnostics
 import SwiftUI
+#if canImport(Translation)
+import Translation
+#endif
 
-/// "Screen AI" for the Mac client — on-device OCR (read/copy text off the live remote screen),
-/// ask-about-screen, and a confirm-first automation agent. Reuses the shared `Diagnostics`
-/// Foundation-Models / Vision services. (Voice dictation and translate are iOS-only for now —
-/// the Translation framework needs macOS 15 and this client deploys to macOS 13.)
-///
-/// The frame is snapshotted when the panel opens (and on demand) so every tool has a stable
-/// image, and on-device-AI availability is shown up front so the LLM tools never silently
-/// do nothing.
+/// Full macOS virtual key-code lookup for Screen AI automation steps.
+/// Intentionally returns `nil` for unknown key names so automation never
+/// falls back to pressing Escape by mistake.
+enum MacScreenAIKeyMapping {
+    static func keyCode(for name: String) -> UInt16? {
+        let normalized = name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+
+        switch normalized {
+        case "return", "enter", "kp_enter": return 36
+        case "tab": return 48
+        case "space", "spacebar": return 49
+        case "backspace", "delete", "del": return 51
+        case "escape", "esc": return 53
+        case "forward_delete", "fwd_delete": return 117
+        case "left", "left_arrow", "arrow_left": return 123
+        case "right", "right_arrow", "arrow_right": return 124
+        case "down", "down_arrow", "arrow_down": return 125
+        case "up", "up_arrow", "arrow_up": return 126
+        case "home": return 115
+        case "end": return 119
+        case "page_up", "pageup", "pgup": return 116
+        case "page_down", "pagedown", "pgdn": return 121
+        case "f1": return 122
+        case "f2": return 120
+        case "f3": return 99
+        case "f4": return 118
+        case "f5": return 96
+        case "f6": return 97
+        case "f7": return 98
+        case "f8": return 100
+        case "f9": return 101
+        case "f10": return 109
+        case "f11": return 103
+        case "f12": return 111
+        case "a": return 0
+        case "s": return 1
+        case "d": return 2
+        case "f": return 3
+        case "h": return 4
+        case "g": return 5
+        case "z": return 6
+        case "x": return 7
+        case "c": return 8
+        case "v": return 9
+        case "b": return 11
+        case "q": return 12
+        case "w": return 13
+        case "e": return 14
+        case "r": return 15
+        case "y": return 16
+        case "t": return 17
+        case "1": return 18
+        case "2": return 19
+        case "3": return 20
+        case "4": return 21
+        case "6": return 22
+        case "5": return 23
+        case "equal", "=": return 24
+        case "9": return 25
+        case "7": return 26
+        case "minus", "-": return 27
+        case "8": return 28
+        case "0": return 29
+        case "o": return 31
+        case "u": return 32
+        case "i": return 34
+        case "p": return 35
+        case "l": return 37
+        case "j": return 38
+        case "k": return 40
+        case "n": return 45
+        case "m": return 46
+        default: return nil
+        }
+    }
+}
+
+/// "Screen AI" for the Mac client — on-device OCR (read/copy/translate text off the live
+/// remote screen), ask-about-screen, and a confirm-first automation agent. Reuses the shared
+/// `Diagnostics` Foundation-Models / Vision services.
 struct MacScreenAIView: View {
     let frameProvider: () -> CVPixelBuffer?
+    let canRunPlan: () -> Bool
+    let readinessMessage: () -> String?
     let onSendText: (String) -> Void
     let onSendKey: (UInt16) -> Void
 
@@ -29,14 +110,35 @@ struct MacScreenAIView: View {
     @State private var instruction = ""
     @State private var plan: [RemoteActionPlanner.Step] = []
     @State private var isPlanning = false
+    @State private var isRunningPlan = false
     @State private var planError = ""
+    @State private var showsTranslation = false
+    @State private var textToTranslate = ""
+    @State private var activeTask: Task<Void, Never>?
 
-    private static let ciContext = CIContext()
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    /// Reason the on-device model can't run, or nil when ready. Ask & Automate need it; OCR doesn't.
+    init(
+        frameProvider: @escaping () -> CVPixelBuffer?,
+        canRunPlan: @escaping () -> Bool = { true },
+        readinessMessage: @escaping () -> String? = { nil },
+        onSendText: @escaping (String) -> Void,
+        onSendKey: @escaping (UInt16) -> Void
+    ) {
+        self.frameProvider = frameProvider
+        self.canRunPlan = canRunPlan
+        self.readinessMessage = readinessMessage
+        self.onSendText = onSendText
+        self.onSendKey = onSendKey
+    }
+
     private var aiUnavailableReason: String? {
         if case .unavailable(let why) = LogExplainer.availability { return why }
         return nil
+    }
+
+    private var isBusy: Bool {
+        isRecognizing || isAsking || isPlanning || isRunningPlan
     }
 
     var body: some View {
@@ -44,7 +146,13 @@ struct MacScreenAIView: View {
             HStack {
                 Label("Screen AI", systemImage: "sparkles").font(.headline)
                 Spacer()
-                Button("Done") { dismiss() }
+                if isBusy {
+                    Button("Cancel", role: .cancel) { cancelActiveTask() }
+                }
+                Button("Done") {
+                    cancelActiveTask()
+                    dismiss()
+                }
             }
             .padding()
             Divider()
@@ -75,7 +183,7 @@ struct MacScreenAIView: View {
                     Button { recognize() } label: {
                         row("Read screen text", system: "text.viewfinder", busy: isRecognizing, busyLabel: "Reading…")
                     }
-                    .disabled(isRecognizing || snapshotCG == nil)
+                    .disabled(isBusy || snapshotCG == nil)
                     if !ocrText.isEmpty {
                         ScrollView {
                             Text(ocrText)
@@ -84,7 +192,17 @@ struct MacScreenAIView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(maxHeight: 130)
-                        Button { copyToPasteboard(ocrText) } label: { Label("Copy all", systemImage: "doc.on.doc") }
+                        HStack {
+                            Button { copyToPasteboard(ocrText) } label: { Label("Copy all", systemImage: "doc.on.doc") }
+                            if #available(macOS 15.0, *) {
+                                Button {
+                                    textToTranslate = ocrText
+                                    showsTranslation = true
+                                } label: {
+                                    Label("Translate…", systemImage: "translate")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -93,11 +211,21 @@ struct MacScreenAIView: View {
                     Button { ask() } label: {
                         row("Ask", system: "sparkles", busy: isAsking, busyLabel: "Thinking…")
                     }
-                    .disabled(isAsking || snapshotCG == nil || aiUnavailableReason != nil
+                    .disabled(isBusy || snapshotCG == nil || aiUnavailableReason != nil
                               || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if !answer.isEmpty {
                         Text(answer).textSelection(.enabled)
-                        Text("On-device · Apple Intelligence").font(.caption2).foregroundStyle(.secondary)
+                        HStack {
+                            Text("On-device · Apple Intelligence").font(.caption2).foregroundStyle(.secondary)
+                            Spacer()
+                            if #available(macOS 15.0, *) {
+                                Button("Translate…") {
+                                    textToTranslate = answer
+                                    showsTranslation = true
+                                }
+                                .font(.caption)
+                            }
+                        }
                     }
                 }
 
@@ -106,13 +234,25 @@ struct MacScreenAIView: View {
                     Button { makePlan() } label: {
                         row("Plan steps", system: "wand.and.stars", busy: isPlanning, busyLabel: "Planning…")
                     }
-                    .disabled(isPlanning || aiUnavailableReason != nil
+                    .disabled(isBusy || aiUnavailableReason != nil
                               || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     ForEach(plan) { step in
-                        Label(step.display, systemImage: step.kind == .type ? "text.cursor" : "return").font(.footnote)
+                        Label(step.display, systemImage: step.kind == .type ? "text.cursor" : "command").font(.footnote)
+                    }
+                    if !canRunPlan(), let message = readinessMessage() {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
                     }
                     if !plan.isEmpty {
-                        Button(role: .destructive) { runPlan() } label: { Label("Run on Mac", systemImage: "play.fill") }
+                        HStack {
+                            Button(role: .destructive) { runPlan() } label: {
+                                row("Run on Mac", system: "play.fill", busy: isRunningPlan, busyLabel: "Running…")
+                            }
+                            .disabled(isBusy || !canRunPlan())
+                            Button("Clear") { plan = [] }
+                                .disabled(isRunningPlan)
+                        }
                     }
                     if !planError.isEmpty {
                         Text(planError).font(.caption).foregroundStyle(.red)
@@ -123,6 +263,17 @@ struct MacScreenAIView: View {
         }
         .frame(width: 480, height: 640)
         .onAppear { captureScreen() }
+        .onDisappear { cancelActiveTask() }
+        .modifier(MacScreenAITranslationModifier(isPresented: $showsTranslation, text: textToTranslate))
+    }
+
+    private func cancelActiveTask() {
+        activeTask?.cancel()
+        activeTask = nil
+        isRecognizing = false
+        isAsking = false
+        isPlanning = false
+        isRunningPlan = false
     }
 
     private func copyToPasteboard(_ string: String) {
@@ -130,7 +281,6 @@ struct MacScreenAIView: View {
         NSPasteboard.general.setString(string, forType: .string)
     }
 
-    /// A button label with an inline spinner while the action runs.
     private func row(_ title: String, system: String, busy: Bool, busyLabel: String) -> some View {
         HStack {
             Label(busy ? busyLabel : title, systemImage: system)
@@ -138,7 +288,6 @@ struct MacScreenAIView: View {
         }
     }
 
-    /// Grab the current decoded frame into `snapshot`. Called on appear and via "Recapture".
     private func captureScreen() {
         guard let pixelBuffer = frameProvider() else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
@@ -149,40 +298,49 @@ struct MacScreenAIView: View {
 
     private func recognize() {
         guard let image = snapshotCG else { return }
+        cancelActiveTask()
         isRecognizing = true
         ocrText = ""
-        Task {
+        activeTask = Task {
             let text = await ScreenTextRecognizer.recognizeText(in: image)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 ocrText = text.isEmpty ? "No text found on this screen." : text
                 isRecognizing = false
+                activeTask = nil
             }
         }
     }
 
     private func ask() {
         guard let image = snapshotCG else { return }
+        cancelActiveTask()
         let q = question
         isAsking = true
         answer = ""
-        Task {
+        activeTask = Task {
             let result = await ScreenExplainer.answer(question: q, about: image)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 answer = result?.text ?? "Couldn’t answer that — the on-device model didn’t respond. Try again."
                 isAsking = false
+                activeTask = nil
             }
         }
     }
 
     private func makePlan() {
+        cancelActiveTask()
         let text = instruction
         isPlanning = true
         plan = []
         planError = ""
-        Task {
+        activeTask = Task {
             let steps = await RemoteActionPlanner.plan(instruction: text)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 isPlanning = false
+                activeTask = nil
                 if steps.isEmpty { planError = "Couldn’t build a plan from that. Try rephrasing it as simple steps." }
                 else { plan = steps }
             }
@@ -190,20 +348,57 @@ struct MacScreenAIView: View {
     }
 
     private func runPlan() {
+        guard canRunPlan() else {
+            planError = readinessMessage() ?? "Remote control is not ready right now."
+            return
+        }
+        cancelActiveTask()
         let steps = plan
         plan = []
         instruction = ""
-        Task {
+        planError = ""
+        isRunningPlan = true
+        activeTask = Task {
+            defer {
+                Task { @MainActor in
+                    isRunningPlan = false
+                    activeTask = nil
+                }
+            }
             for step in steps {
+                guard !Task.isCancelled, canRunPlan() else { break }
                 switch step.kind {
                 case .type:
                     onSendText(step.value)
                 case .key:
-                    let code: UInt16 = step.value == "return" ? 36 : (step.value == "tab" ? 48 : 53)
+                    guard let code = MacScreenAIKeyMapping.keyCode(for: step.value) else {
+                        await MainActor.run {
+                            planError = "Skipped unsupported key “\(step.value)”."
+                        }
+                        continue
+                    }
                     onSendKey(code)
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
+    }
+}
+
+private struct MacScreenAITranslationModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let text: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if canImport(Translation)
+        if #available(macOS 15.0, *) {
+            content.translationPresentation(isPresented: $isPresented, text: text)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }

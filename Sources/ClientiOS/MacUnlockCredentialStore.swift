@@ -136,8 +136,16 @@ enum MacUnlockCredentialStore {
         let status = saveGuarded(data, account: normalized)
         #if os(macOS)
         guard status == errSecMissingEntitlement else { return status == errSecSuccess }
-        SecItemDelete(baseQuery(service: service, account: normalized) as CFDictionary)
-        var plain = baseQuery(service: service, account: normalized)
+        let query = baseQuery(service: service, account: normalized)
+        let updateStatus = SecItemUpdate(
+            query as CFDictionary,
+            [kSecValueData as String: data] as CFDictionary
+        )
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        guard updateStatus == errSecItemNotFound else { return false }
+        var plain = query
         plain[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         plain[kSecValueData as String] = data
         return SecItemAdd(plain as CFDictionary, nil) == errSecSuccess
@@ -146,17 +154,27 @@ enum MacUnlockCredentialStore {
         #endif
     }
 
-    /// Stores the password behind the Keychain's own user check, then drops the older item.
-    /// On failure the older item is left as it was.
+    /// Stores the password behind the Keychain's own user check using atomic
+    /// `SecItemUpdate`-then-`SecItemAdd` so an existing password is never deleted
+    /// before the replacement succeeds. Drops the legacy unguarded item only after success.
     private static func saveGuarded(_ data: Data, account: String) -> OSStatus {
         guard let access = SecAccessControlCreateWithFlags(
             nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .userPresence, nil
         ) else { return errSecParam }
-        SecItemDelete(baseQuery(service: guardedService, account: account) as CFDictionary)
-        var guarded = baseQuery(service: guardedService, account: account)
-        guarded[kSecAttrAccessControl as String] = access
-        guarded[kSecValueData as String] = data
-        let status = SecItemAdd(guarded as CFDictionary, nil)
+        let query = baseQuery(service: guardedService, account: account)
+        let updateStatus = SecItemUpdate(
+            query as CFDictionary,
+            [kSecValueData as String: data] as CFDictionary
+        )
+        let status: OSStatus
+        if updateStatus == errSecItemNotFound {
+            var guarded = query
+            guarded[kSecAttrAccessControl as String] = access
+            guarded[kSecValueData as String] = data
+            status = SecItemAdd(guarded as CFDictionary, nil)
+        } else {
+            status = updateStatus
+        }
         if status == errSecSuccess {
             SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
         }
@@ -182,6 +200,11 @@ enum MacUnlockCredentialStore {
         // Off the main thread: the Keychain may have to ask again, and that call blocks.
         let (status, password) = await Task.detached { loadPassword(for: normalized, context: context) }.value
         if status == errSecUserCanceled { throw AuthError.cancelled }
+        if status == errSecItemNotFound { throw AuthError.noSavedPassword }
+        if status != errSecSuccess {
+            let detail = (SecCopyErrorMessageString(status, nil) as String?) ?? "Keychain error (\(status))"
+            throw AuthError.failed(detail)
+        }
         guard let password, !password.isEmpty else {
             throw AuthError.noSavedPassword
         }

@@ -90,12 +90,19 @@ final class StreamingUnlockStore: ObservableObject {
     func refresh() async {
         isLoading = true
         defer { isLoading = false }
+        purchaseError = nil
+        purchaseNotice = nil
         do {
             product = try await Product.products(for: [Self.productID]).first
         } catch {
             purchaseError = "Couldn’t load the Pro price. Check your connection and try again."
         }
         await refreshEntitlements()
+    }
+
+    func clearMessages() {
+        purchaseError = nil
+        purchaseNotice = nil
     }
 
     func purchase() async {

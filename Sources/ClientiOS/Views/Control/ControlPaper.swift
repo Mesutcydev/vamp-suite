@@ -240,6 +240,9 @@ struct ControlDesk: View {
     let selectedID: String?
     let renderer: VideoRendererViewModel
     let onSelect: (Mac) -> Void
+    /// In Duo book pose the right page already hosts the live `VideoFrameRendererView`;
+    /// setting this false avoids mounting a duplicate live Metal renderer on the desk.
+    var showsLivePicture: Bool = true
     @State private var width: CGFloat = 362
 
     private static let margin: CGFloat = 14
@@ -337,13 +340,15 @@ struct ControlDesk: View {
     }
 
     private func screen(of mac: Mac) -> ControlMacOutline<AnyView>.Screen {
-        if mac.isLive { return .picture }
+        if mac.isLive { return (showsLivePicture || mac.thumbnail != nil) ? .picture : .blank }
         if mac.status == .offline { return .hatched }
         return mac.thumbnail == nil ? .blank : .picture
     }
 
     private func picture(of mac: Mac) -> AnyView {
-        if mac.isLive { return AnyView(VideoFrameRendererView(pixelBuffer: nil, renderer: renderer)) }
+        if mac.isLive && showsLivePicture {
+            return AnyView(VideoFrameRendererView(pixelBuffer: nil, renderer: renderer))
+        }
         guard let thumbnail = mac.thumbnail else { return AnyView(EmptyView()) }
         return AnyView(Image(uiImage: thumbnail).resizable().aspectRatio(contentMode: .fill))
     }

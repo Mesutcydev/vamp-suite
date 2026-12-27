@@ -49,6 +49,16 @@ struct ControlOnboardingView: View {
         }
         .tint(ControlDesign.accent)
         .interactiveDismissDisabled(false)
+        .onChange(of: step) { _, newStep in
+            let title: String
+            switch newStep {
+            case 0: title = String(localized: "Welcome. Step 1 of 4.")
+            case 1: title = String(localized: "On your Mac. Step 2 of 4.")
+            case 2: title = String(localized: "Connect. Step 3 of 4.")
+            default: title = String(localized: "Once connected. Step 4 of 4.")
+            }
+            UIAccessibility.post(notification: .announcement, argument: title)
+        }
     }
 
     // MARK: - Pages
@@ -467,13 +477,16 @@ struct ControlSetupChecklist: View {
                 Button("Guide") { onOpenGuide(.setup) }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(ControlDesign.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(ControlDesign.secondary)
                         .frame(width: 28, height: 28)
                         .controlGlass(radius: 14, emphasis: .control)
-                        .contentShape(Rectangle().inset(by: -8))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(ControlPressStyle())
                 .accessibilityLabel("Dismiss setup checklist")
@@ -522,14 +535,14 @@ struct ControlSetupChecklist: View {
                                 expandedStep = 2
                             }
                         } label: {
-                            ControlCapsule(title: "It’s turned on", symbol: "checkmark")
+                            ControlCapsule(title: "It’s turned on", symbol: "checkmark", height: ControlDesign.minTouchTarget)
                         }
                         .buttonStyle(ControlPressStyle())
                     }
                     Button {
                         onOpenGuide(.setup)
                     } label: {
-                        ControlCapsule(title: "Full guide", symbol: "book")
+                        ControlCapsule(title: "Full guide", symbol: "book", height: ControlDesign.minTouchTarget)
                     }
                     .buttonStyle(ControlPressStyle())
                 }

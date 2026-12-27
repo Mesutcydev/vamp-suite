@@ -92,6 +92,79 @@ private final class AppLockShield {
         windows[id] = window
     }
 }
+
+private struct AgeGateShieldRootView: View {
+    @ObservedObject var ageGate: DeclaredAgeRangeGateModel
+    let appName: String
+    let minimumAge: Int
+
+    var body: some View {
+        VampAgeGateBlockedView(
+            appName: appName,
+            minimumAge: minimumAge,
+            isChecking: ageGate.isChecking,
+            onRetry: { ageGate.requestRetry() }
+        )
+        .modifier(ControlPaperTheme())
+    }
+}
+
+/// Hosts `VampAgeGateBlockedView` in a dedicated `UIWindow` above ALL `fullScreenCover`s,
+/// sheets, and `AppLockShield` so a blocked age-range check can never be bypassed by an
+/// already-presented session cover or modal sheet.
+@MainActor
+private final class AgeGateShield {
+    private var windows: [ObjectIdentifier: UIWindow] = [:]
+    private var observers: Set<AnyCancellable> = []
+
+    func install(_ ageGate: DeclaredAgeRangeGateModel, appName: String) {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        center.publisher(for: UIScene.didActivateNotification)
+            .sink { [weak self] note in
+                self?.update(note.object, ageGate: ageGate, appName: appName)
+            }
+            .store(in: &observers)
+        ageGate.$evaluation
+            .sink { [weak self] _ in
+                for scene in UIApplication.shared.connectedScenes {
+                    self?.update(scene, ageGate: ageGate, appName: appName)
+                }
+            }
+            .store(in: &observers)
+        for scene in UIApplication.shared.connectedScenes {
+            update(scene, ageGate: ageGate, appName: appName)
+        }
+    }
+
+    private func update(_ object: Any?, ageGate: DeclaredAgeRangeGateModel, appName: String) {
+        guard let scene = object as? UIWindowScene else { return }
+        let id = ObjectIdentifier(scene)
+        guard case .blocked(let minimumAge) = ageGate.presentationState else {
+            guard let window = windows.removeValue(forKey: id) else { return }
+            window.isHidden = true
+            return
+        }
+        if windows[id]?.rootViewController is UIHostingController<AgeGateShieldRootView> {
+            windows[id]?.isHidden = false
+            return
+        }
+        let window = windows[id] ?? UIWindow(windowScene: scene)
+        window.windowLevel = .alert + 2
+        let appearance = UserDefaults.standard.string(forKey: ControlAppearance.storageKey).flatMap(ControlAppearance.init)
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyle(appearance?.colorScheme)
+        window.rootViewController = UIHostingController(
+            rootView: AgeGateShieldRootView(
+                ageGate: ageGate,
+                appName: appName,
+                minimumAge: minimumAge
+            )
+        )
+        window.isHidden = false
+        scene.windows.forEach { if $0 !== window { $0.endEditing(true) } }
+        windows[id] = window
+    }
+}
 #endif
 
 @main
@@ -106,6 +179,7 @@ struct ClientiOSApp: App {
     @StateObject private var ageGate = DeclaredAgeRangeGateModel()
     #if canImport(UIKit)
     @State private var lockShield = AppLockShield()
+    @State private var ageGateShield = AgeGateShield()
     #endif
     @State private var observersInstalled = false
     @State private var launchIsVisible = true
@@ -151,13 +225,18 @@ struct ClientiOSApp: App {
                 model: ageGate,
                 appName: "Vamp Control",
                 isReady: !launchIsVisible && !appLock.isLocked && scenePhase == .active,
+                showsInlineOverlay: false,
                 onBlocked: {
                     keepaliveService.end()
-                    await environment.sessionCoordinator.disconnect()
+                    await ActiveTransportRegistry.shared.disconnectAll(reason: "age-gate-blocked")
+                    await environment.sessionCoordinator.endSession()
                 }
             )
             #if canImport(UIKit)
-            .onAppear { lockShield.install(appLock) }
+            .onAppear {
+                lockShield.install(appLock)
+                ageGateShield.install(ageGate, appName: "Vamp Control")
+            }
             #endif
             // SF Pro for reading; monospace only where it carries meaning (labels, codes, the shell screen).
             .task {
@@ -174,7 +253,7 @@ struct ClientiOSApp: App {
                     observersInstalled = true
                     keepaliveService.installObservers()
                     keepaliveService.onWakeRequested = { [weak environment = environment, weak appLock = appLock, weak ageGate = ageGate] in
-                        guard let environment, appLock?.isLocked != true, ageGate?.isBlocked != true else { return }
+                        guard let environment, appLock?.isLocked != true, ageGate?.isGateActive != true else { return }
                         Task { @MainActor in
                             await environment.sessionCoordinator.reconnectLast()
                         }
@@ -182,7 +261,7 @@ struct ClientiOSApp: App {
                 }
             }
             .onChange(of: appLock.isLocked) { _, locked in
-                if !locked && !ageGate.isBlocked && scenePhase == .active {
+                if !locked && !ageGate.isGateActive && scenePhase == .active {
                     Task { @MainActor in
                         await environment.sessionCoordinator.reconnectLast()
                     }
@@ -209,7 +288,7 @@ struct ClientiOSApp: App {
                 case .active:
                     appLock.handleSceneActive()
                     keepaliveService.end()
-                    guard !appLock.isLocked, !ageGate.isBlocked else { return }
+                    guard !appLock.isLocked, !ageGate.isGateActive else { return }
                     Task { @MainActor in
                         await environment.sessionCoordinator.reconnectLast()
                     }

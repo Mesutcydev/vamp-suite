@@ -35,9 +35,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_screenharbor._tcp</string>
-		<string>_screenharbor._tcp.</string>
 		<string>_rfb._tcp</string>
-		<string>_rfb._tcp.</string>
 	</array>
 </dict>
 </plist>

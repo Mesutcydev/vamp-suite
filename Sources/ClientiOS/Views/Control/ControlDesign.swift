@@ -167,6 +167,7 @@ struct ControlBackground: View {
 private struct ControlBloomBackground: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var drift = false
     var body: some View {
         let topOpacity = scheme == .dark ? 0.14 : 0.08
@@ -231,8 +232,22 @@ private struct ControlBloomBackground: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear {
-            guard !reduceMotion else { return }
+            guard !reduceMotion && scenePhase == .active else { return }
             withAnimation(.easeInOut(duration: 14).repeatForever(autoreverses: true)) { drift = true }
+        }
+        .onChange(of: reduceMotion) { _, reduce in
+            if reduce {
+                withAnimation(nil) { drift = false }
+            } else if scenePhase == .active {
+                withAnimation(.easeInOut(duration: 14).repeatForever(autoreverses: true)) { drift = true }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                withAnimation(nil) { drift = false }
+            } else if !reduceMotion {
+                withAnimation(.easeInOut(duration: 14).repeatForever(autoreverses: true)) { drift = true }
+            }
         }
     }
 }

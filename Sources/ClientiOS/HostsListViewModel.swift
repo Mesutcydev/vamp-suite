@@ -81,10 +81,12 @@ final class HostsListViewModel: ObservableObject {
     private var delayedRefreshTask: Task<Void, Never>?
     private var startupRetryTask: Task<Void, Never>?
     private var permissionRecoveryTask: Task<Void, Never>?
+    private var activeRefreshTask: Task<Void, Never>?
     private var permissionRecoveryAttempts = 0
     private var bonjourConfirmedIDs: Set<UUID> = []
 
     private static let savedHostsKey = "com.remotedesktop.savedHosts"
+    private static let savedHostsCorruptBackupKey = "com.remotedesktop.savedHosts.corruptBackup"
 
     /// Posted with `hostID` when a saved Mac is forgotten from Settings, so every list drops it.
     static let savedHostForgottenNotification = Notification.Name("com.remotedesktop.savedHostForgotten")
@@ -127,6 +129,11 @@ final class HostsListViewModel: ObservableObject {
     }
 
     deinit {
+        eventsTask?.cancel()
+        delayedRefreshTask?.cancel()
+        startupRetryTask?.cancel()
+        permissionRecoveryTask?.cancel()
+        activeRefreshTask?.cancel()
         if let forgottenHostObserver {
             NotificationCenter.default.removeObserver(forgottenHostObserver)
         }
@@ -145,6 +152,24 @@ final class HostsListViewModel: ObservableObject {
     }
 
     func refresh() async {
+        // Coalesce overlapping refreshes so concurrent callers (scene active, startup retry,
+        // manual pull-to-refresh) share one Bonjour cycle instead of tearing each other down.
+        if let existing = activeRefreshTask, !existing.isCancelled {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefresh()
+        }
+        activeRefreshTask = task
+        await task.value
+        if activeRefreshTask == task {
+            activeRefreshTask = nil
+        }
+    }
+
+    private func performRefresh() async {
         CrashSafeStartupDiagnostics.mark("hosts.refresh.begin")
         state = .loading
         bonjourConfirmedIDs = []
@@ -158,6 +183,7 @@ final class HostsListViewModel: ObservableObject {
             // checking resolved hosts. The async event stream will also
             // deliver updates, but reading immediately always returns empty.
             try? await Task.sleep(nanoseconds: 1_500_000_000) // 1.5 s
+            guard !Task.isCancelled else { return }
             let endpoints = await browser.resolvedHosts()
             merge(endpoints: endpoints)
             updateState()
@@ -273,6 +299,8 @@ final class HostsListViewModel: ObservableObject {
         // What the replaced saved record already proved. An advertisement never adds to it.
         var inheritedPinnedFingerprint: String?
         var inheritedSignedKeyExchange = false
+        var inheritedDisplayName: String?
+        var inheritedRecord: SavedHost?
         if !skipTailscaleSibling {
             let fingerprint = normalizedFingerprint(endpoint.metadata.publicKeyFingerprint)
             let macAddress = normalizedMACAddress(endpoint.metadata.macAddress)
@@ -291,6 +319,15 @@ final class HostsListViewModel: ObservableObject {
                     }
                     inheritedSignedKeyExchange = inheritedSignedKeyExchange
                         || replaced.contains { $0.signedKeyExchange == true }
+                    if inheritedRecord == nil, let first = replaced.first {
+                        inheritedRecord = first
+                    }
+                    if inheritedDisplayName == nil,
+                       let savedName = replaced.first?.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !savedName.isEmpty,
+                       savedName.caseInsensitiveCompare(stale.endpoint.hostname) != .orderedSame {
+                        inheritedDisplayName = savedName
+                    }
                     records.removeAll { savedRecordMatchesStaleHost($0, stale: stale) }
                     persistSavedHosts(records)
                 }
@@ -301,10 +338,27 @@ final class HostsListViewModel: ObservableObject {
             }
         }
 
-        let existingSaved = hosts.first(where: { $0.id == endpoint.id })?.isSaved ?? false
+        var mergedEndpoint = endpoint
+        if let inheritedDisplayName {
+            mergedEndpoint.metadata.displayName = inheritedDisplayName
+        } else if let existingSavedRecord = loadSavedHostRecords().first(where: { $0.id == endpoint.id }),
+                  !existingSavedRecord.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  existingSavedRecord.displayName.caseInsensitiveCompare(existingSavedRecord.hostname) != .orderedSame {
+            mergedEndpoint.metadata.displayName = existingSavedRecord.displayName
+        }
+        if mergedEndpoint.metadata.macAddress == nil { mergedEndpoint.metadata.macAddress = inheritedRecord?.macAddress }
+        if mergedEndpoint.bonjourServiceName == nil { mergedEndpoint.bonjourServiceName = inheritedRecord?.bonjourServiceName }
+        if mergedEndpoint.metadata.wakeSupported == nil { mergedEndpoint.metadata.wakeSupported = inheritedRecord?.wakeSupported }
+        if mergedEndpoint.metadata.magicWakeCapable == nil { mergedEndpoint.metadata.magicWakeCapable = inheritedRecord?.magicWakeCapable }
+        if mergedEndpoint.metadata.tailscaleHostname == nil { mergedEndpoint.metadata.tailscaleHostname = inheritedRecord?.tailscaleHostname }
+        if mergedEndpoint.metadata.tailscaleIP == nil { mergedEndpoint.metadata.tailscaleIP = inheritedRecord?.tailscaleIP }
+        if mergedEndpoint.metadata.secureTLSPort == nil { mergedEndpoint.metadata.secureTLSPort = inheritedRecord?.secureTLSPort }
+        if mergedEndpoint.metadata.keyAgreementPublicKey == nil { mergedEndpoint.metadata.keyAgreementPublicKey = inheritedRecord?.keyAgreementPublicKey }
+
+        let existingSaved = hosts.first(where: { $0.id == mergedEndpoint.id })?.isSaved ?? false
         let isSaved = existingSaved || inheritedSaved
-        let row = DiscoveredHostRow(endpoint: endpoint, lastSeen: Date(), isAvailable: isAvailable, isSaved: isSaved)
-        if let index = hosts.firstIndex(where: { $0.id == endpoint.id }) {
+        let row = DiscoveredHostRow(endpoint: mergedEndpoint, lastSeen: Date(), isAvailable: isAvailable, isSaved: isSaved)
+        if let index = hosts.firstIndex(where: { $0.id == mergedEndpoint.id }) {
             hosts[index] = row
         } else {
             hosts.append(row)
@@ -313,38 +367,38 @@ final class HostsListViewModel: ObservableObject {
         // goes offline. The Bonjour name is what triggers Sleep Proxy wake on M-series Macs.
         if existingSaved {
             refreshSavedWakeFieldsIfNeeded(
-                hostID: endpoint.id,
-                mac: endpoint.metadata.macAddress,
-                bonjourServiceName: endpoint.bonjourServiceName,
-                wakeSupported: endpoint.metadata.wakeSupported,
-                magicWakeCapable: endpoint.metadata.magicWakeCapable,
-                publicKeyFingerprint: endpoint.metadata.publicKeyFingerprint,
-                tailscaleHostname: endpoint.metadata.tailscaleHostname,
-                tailscaleIP: endpoint.metadata.tailscaleIP,
-                secureTLSPort: endpoint.metadata.secureTLSPort,
-                keyAgreementPublicKey: endpoint.metadata.keyAgreementPublicKey
+                hostID: mergedEndpoint.id,
+                mac: mergedEndpoint.metadata.macAddress,
+                bonjourServiceName: mergedEndpoint.bonjourServiceName,
+                wakeSupported: mergedEndpoint.metadata.wakeSupported,
+                magicWakeCapable: mergedEndpoint.metadata.magicWakeCapable,
+                publicKeyFingerprint: mergedEndpoint.metadata.publicKeyFingerprint,
+                tailscaleHostname: mergedEndpoint.metadata.tailscaleHostname,
+                tailscaleIP: mergedEndpoint.metadata.tailscaleIP,
+                secureTLSPort: mergedEndpoint.metadata.secureTLSPort,
+                keyAgreementPublicKey: mergedEndpoint.metadata.keyAgreementPublicKey
             )
         }
         // If we adopted a stale saved entry, re-persist under the new hostID so future launches
         // recognise this row without going through the merge path again.
         if inheritedSaved {
             let saved = SavedHost(
-                id: endpoint.id,
-                hostname: endpoint.hostname,
-                port: endpoint.port,
-                displayName: endpoint.metadata.displayName,
-                lastConnected: Date(),
-                macAddress: endpoint.metadata.macAddress,
-                bonjourServiceName: endpoint.bonjourServiceName,
-                wakeSupported: endpoint.metadata.wakeSupported,
-                magicWakeCapable: endpoint.metadata.magicWakeCapable,
+                id: mergedEndpoint.id,
+                hostname: mergedEndpoint.hostname,
+                port: mergedEndpoint.port,
+                displayName: mergedEndpoint.metadata.displayName,
+                lastConnected: inheritedRecord?.lastConnected ?? Date(),
+                macAddress: mergedEndpoint.metadata.macAddress,
+                bonjourServiceName: mergedEndpoint.bonjourServiceName,
+                wakeSupported: mergedEndpoint.metadata.wakeSupported,
+                magicWakeCapable: mergedEndpoint.metadata.magicWakeCapable,
                 // Keep the pin the replaced record already had (the advertised key matched it, or
                 // there was none). Bonjour is unauthenticated, so it never sets or moves a pin.
                 publicKeyFingerprint: inheritedPinnedFingerprint,
-                tailscaleHostname: endpoint.metadata.tailscaleHostname,
-                tailscaleIP: endpoint.metadata.tailscaleIP,
-                secureTLSPort: endpoint.metadata.secureTLSPort,
-                keyAgreementPublicKey: endpoint.metadata.keyAgreementPublicKey,
+                tailscaleHostname: mergedEndpoint.metadata.tailscaleHostname,
+                tailscaleIP: mergedEndpoint.metadata.tailscaleIP,
+                secureTLSPort: mergedEndpoint.metadata.secureTLSPort,
+                keyAgreementPublicKey: mergedEndpoint.metadata.keyAgreementPublicKey,
                 signedKeyExchange: inheritedSignedKeyExchange ? true : nil
             )
             upsertSavedHostRecord(saved)
@@ -354,7 +408,7 @@ final class HostsListViewModel: ObservableObject {
         // tailnet address into the list so the user doesn't have to type it manually. Recursing
         // with `skipTailscaleSibling: true` re-uses the existing merge-by-hostname:port logic to
         // collapse any prior manual entry into the auto-discovered sibling.
-        if !skipTailscaleSibling, let sibling = makeTailscaleSiblingEndpoint(parent: endpoint) {
+        if !skipTailscaleSibling, let sibling = makeTailscaleSiblingEndpoint(parent: mergedEndpoint) {
             upsert(endpoint: sibling, isAvailable: true, skipTailscaleSibling: true)
         }
 
@@ -804,16 +858,25 @@ final class HostsListViewModel: ObservableObject {
                 || $0.id == hostID
                 || normalizedFingerprint($0.publicKeyFingerprint) == fingerprint
         }
+        let resolvedDisplayName: String = {
+            if let priorName = priorTailscaleHost?.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+               !priorName.isEmpty,
+               priorName.caseInsensitiveCompare(priorTailscaleHost?.hostname ?? "") != .orderedSame {
+                return priorName
+            }
+            return verifiedEndpoint.metadata.displayName
+        }()
+        verifiedEndpoint.metadata.displayName = resolvedDisplayName
         let saved = SavedHost(
             id: hostID,
             hostname: verifiedEndpoint.hostname,
             port: verifiedEndpoint.port,
-            displayName: verifiedEndpoint.metadata.displayName,
+            displayName: resolvedDisplayName,
             lastConnected: Date(),
-            macAddress: verifiedEndpoint.metadata.macAddress,
-            bonjourServiceName: verifiedEndpoint.bonjourServiceName,
-            wakeSupported: verifiedEndpoint.metadata.wakeSupported,
-            magicWakeCapable: verifiedEndpoint.metadata.magicWakeCapable,
+            macAddress: verifiedEndpoint.metadata.macAddress ?? priorTailscaleHost?.macAddress,
+            bonjourServiceName: verifiedEndpoint.bonjourServiceName ?? priorTailscaleHost?.bonjourServiceName,
+            wakeSupported: verifiedEndpoint.metadata.wakeSupported ?? priorTailscaleHost?.wakeSupported,
+            magicWakeCapable: verifiedEndpoint.metadata.magicWakeCapable ?? priorTailscaleHost?.magicWakeCapable,
             publicKeyFingerprint: fingerprint,
             tailscaleHostname: verifiedEndpoint.metadata.tailscaleHostname ?? priorTailscaleHost?.tailscaleHostname,
             tailscaleIP: verifiedEndpoint.metadata.tailscaleIP ?? priorTailscaleHost?.tailscaleIP,
@@ -1083,7 +1146,9 @@ final class HostsListViewModel: ObservableObject {
             return try JSONDecoder().decode([SavedHost].self, from: data)
         } catch {
             CrashSafeStartupDiagnostics.error("hosts.saved-hosts.decode", error: error)
-            UserDefaults.standard.removeObject(forKey: Self.savedHostsKey)
+            // Back up undecodable bytes instead of wiping them so a schema regression
+            // never destroys a user's saved Macs and pinned fingerprints silently.
+            UserDefaults.standard.set(data, forKey: Self.savedHostsCorruptBackupKey)
             return []
         }
     }

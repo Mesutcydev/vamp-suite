@@ -221,11 +221,11 @@ struct ControlAddMacView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if field == nil {
                     connectBar
+                        .disabled(companion.isPairing)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: field == nil)
-            .disabled(companion.isPairing)
             .navigationBarTitleDisplayMode(.inline)
             #if SCREENSHOTS
             .modifier(DisableDuoVerticalBarModifier())
@@ -265,6 +265,8 @@ struct ControlAddMacView: View {
                         Spacer(minLength: 0)
                         Button("Cancel") { pairingTask?.cancel(); companion.cancelConnectionAttempt() }
                             .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .foregroundStyle(ControlDesign.ink)
                     .padding(ControlDesign.inset).controlGlass(emphasis: .elevated).padding(ControlDesign.inset)
@@ -1241,11 +1243,13 @@ struct ControlAddMacView: View {
                 bonjourServiceName: vncBonjourServiceName,
                 sshTunnel: tunnelConfig
             )
-            let saved = screenSharing.saveHost(host, password: vncAuthMode == .none ? "" : vncPassword)
+            let sessionPassword = vncAuthMode == .none ? "" : vncPassword
+            let storedPassword = (vncAuthMode == .none || !vncRememberPassword) ? "" : vncPassword
+            let saved = screenSharing.saveHost(host, password: storedPassword)
             if useSSHTunnel && !sshUseKeyAuth && !sshPassword.isEmpty {
                 SSHTunnelKeyStore.saveSSHPassword(sshPassword, for: saved.id)
             }
-            onConnectScreenSharing(saved, vncAuthMode == .none ? "" : vncPassword)
+            onConnectScreenSharing(saved, sessionPassword)
 
         case .companion:
             do {

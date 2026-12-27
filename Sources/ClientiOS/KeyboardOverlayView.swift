@@ -10,84 +10,136 @@ struct KeyboardOverlayView: View {
     let onDismiss: () -> Void
     var onVoiceInput: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var textInput: String = ""
     @State private var activeModifiers: KeyboardModifierFlags = []
+    @State private var draftFeedback: String?
     @FocusState private var isTextFieldFocused: Bool
+
+    private var isPaper: Bool { colorScheme == .light }
+    private var paperSheet: Color { Color(red: 0.96, green: 0.95, blue: 0.92) }
+    private var paperInk: Color { Color(red: 0.08, green: 0.08, blue: 0.08) }
+    private var paperPrimary: Color { Color(red: 0.14, green: 0.14, blue: 0.16) }
+    private var paperCaution: Color { Color(red: 0.72, green: 0.42, blue: 0.04) }
+
+    private var surfaceFill: Color { isPaper ? paperSheet.opacity(0.98) : PR.card.opacity(0.96) }
+    private var fieldFill: Color { isPaper ? Color.white : PR.cardHi }
+    private var keyFill: Color { isPaper ? Color.white : PR.bg2 }
+    private var borderColor: Color { isPaper ? paperInk.opacity(0.24) : PR.border }
+    private var borderStrong: Color { isPaper ? paperInk.opacity(0.45) : PR.borderHi }
+    private var inkPrimary: Color { isPaper ? paperInk : PR.fg }
+    private var inkSecondary: Color { isPaper ? paperInk.opacity(0.75) : PR.fg2 }
+    private var inkMuted: Color { isPaper ? paperInk.opacity(0.55) : PR.dim }
+    private var accentColor: Color { isPaper ? paperPrimary : PR.accent }
+    private var accentInk: Color { isPaper ? .white : PR.bg }
+    private var inputBlocked: Bool { interactionVM.sessionMode.blocksRemoteInput }
 
     var body: some View {
         VStack(spacing: 8) {
             header
-            composer
+            if inputBlocked {
+                Label("View Only is on. Remote keyboard input is paused.", systemImage: "eye")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+            } else {
+                composer
+                if let draftFeedback {
+                    Text(draftFeedback)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundColor(paperCaution)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
-            ViewThatFits(in: .vertical) {
-                VStack(spacing: 8) {
-                    quickActions
-                    shortcutRow
-                    modifierRow
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 8) {
+                        quickActions
+                        shortcutRow
+                        modifierRow
+                        keyRow
+                        helper
+                    }
+                    VStack(spacing: 8) {
+                        quickActions
+                        modifierRow
+                        keyRow
+                    }
+                    VStack(spacing: 8) {
+                        modifierRow
+                        keyRow
+                    }
                     keyRow
-                    helper
+                    EmptyView()
                 }
-                VStack(spacing: 8) {
-                    quickActions
-                    modifierRow
-                    keyRow
-                }
-                VStack(spacing: 8) {
-                    modifierRow
-                    keyRow
-                }
-                keyRow
-                EmptyView()
             }
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 10)
-        .background(PR.card.opacity(0.96), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(PR.borderHi, lineWidth: 1)
+                .strokeBorder(borderStrong, lineWidth: isPaper ? 1.2 : 1)
         )
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
         .onAppear {
-            refocusTextField()
+            if !inputBlocked {
+                refocusTextField()
+            }
         }
         .onDisappear {
             isTextFieldFocused = false
+            activeModifiers = []
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                activeModifiers = []
+            }
+        }
+        .onChange(of: inputBlocked) { _, blocked in
+            if blocked {
+                activeModifiers = []
+                dismissSystemKeyboard()
+            }
         }
     }
 
     private var header: some View {
         HStack(spacing: 10) {
             Capsule()
-                .fill(PR.borderHi)
+                .fill(borderStrong)
                 .frame(width: 28, height: 4)
                 .accessibilityHidden(true)
 
             Text("keyboard")
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.fg)
+                .foregroundColor(inkPrimary)
 
             Spacer()
 
-            headerChip("focus") {
-                refocusTextField()
-            }
-            headerChip("hide kb") {
-                dismissSystemKeyboard()
+            if !inputBlocked {
+                headerChip("focus") {
+                    refocusTextField()
+                }
+                headerChip("hide kb") {
+                    dismissSystemKeyboard()
+                }
             }
 
             Button {
+                activeModifiers = []
                 dismissSystemKeyboard()
                 onDismiss()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(PR.fg)
+                    .foregroundColor(inkPrimary)
                     .frame(width: 28, height: 28)
-                    .background(PR.bg2, in: Circle())
-                    .overlay(Circle().strokeBorder(PR.border))
+                    .background(keyFill, in: Circle())
+                    .overlay(Circle().strokeBorder(borderColor))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -100,6 +152,8 @@ struct KeyboardOverlayView: View {
         HStack(spacing: 8) {
             TextField("type and send", text: $textInput)
                 .font(.system(size: 15, weight: .regular, design: .monospaced))
+                .foregroundColor(inkPrimary)
+                .tint(accentColor)
                 .focused($isTextFieldFocused)
                 .submitLabel(.send)
 #if os(iOS)
@@ -109,12 +163,15 @@ struct KeyboardOverlayView: View {
                 .onSubmit {
                     sendText()
                 }
+                .onChange(of: textInput) { _, _ in
+                    if draftFeedback != nil { draftFeedback = nil }
+                }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(PR.cardHi, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(fieldFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(PR.border, lineWidth: 0.8)
+                        .strokeBorder(borderColor, lineWidth: isPaper ? 1.0 : 0.8)
                 )
 
             Button {
@@ -122,10 +179,10 @@ struct KeyboardOverlayView: View {
             } label: {
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(textInput.isEmpty ? PR.dim : PR.bg)
+                    .foregroundColor(textInput.isEmpty ? inkMuted : accentInk)
                     .frame(width: 40, height: 40)
-                    .background(textInput.isEmpty ? PR.bg2 : PR.accent, in: Circle())
-                    .overlay(Circle().strokeBorder(textInput.isEmpty ? PR.border : PR.accent.opacity(0.45)))
+                    .background(textInput.isEmpty ? keyFill : accentColor, in: Circle())
+                    .overlay(Circle().strokeBorder(textInput.isEmpty ? borderColor : accentColor.opacity(0.45)))
             }
             .buttonStyle(.plain)
             .disabled(textInput.isEmpty)
@@ -137,7 +194,7 @@ struct KeyboardOverlayView: View {
             rowButton("paste", icon: "doc.on.clipboard") { pasteClipboard() }
             rowButton("backspace", icon: "delete.left") { tapSpecialKey(51) }
             rowButton("return", icon: "return") { tapSpecialKey(36) }
-            rowButton("space", icon: "space") { interactionVM.sendText(" ") }
+            rowButton("space", icon: "space") { sendLiteralText(" ") }
             if onVoiceInput != nil {
                 voiceMicButton
             }
@@ -151,10 +208,10 @@ struct KeyboardOverlayView: View {
         } label: {
             Image(systemName: "mic.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(PR.bg)
+                .foregroundColor(accentInk)
                 .frame(width: 40, height: 36)
-                .background(PR.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PR.accent.opacity(0.45)))
+                .background(accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(accentColor.opacity(0.45)))
         }
         .buttonStyle(.plain)
     }
@@ -178,11 +235,11 @@ struct KeyboardOverlayView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.fg)
+                .foregroundColor(inkPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 9)
-                .background(PR.bg2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PR.border))
+                .background(keyFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(borderColor))
         }
         .buttonStyle(.plain)
     }
@@ -190,6 +247,7 @@ struct KeyboardOverlayView: View {
     /// Sends a complete key press with explicit modifiers (down+up), independent
     /// of the latched modifier row.
     private func tapCombo(_ keyCode: UInt16, _ modifiers: KeyboardModifierFlags) {
+        guard !inputBlocked else { return }
         interactionVM.sendKey(keyCode: keyCode, action: .down, modifiers: modifiers)
         interactionVM.sendKey(keyCode: keyCode, action: .up, modifiers: modifiers)
     }
@@ -227,7 +285,7 @@ struct KeyboardOverlayView: View {
     private var helper: some View {
         Text("modifiers apply to the next key, then release · cmd + typed letter sends the combo")
             .font(.system(size: 11, weight: .regular, design: .monospaced))
-            .foregroundColor(PR.dim)
+            .foregroundColor(inkMuted)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -235,11 +293,11 @@ struct KeyboardOverlayView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.fg2)
+                .foregroundColor(inkSecondary)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(PR.bg2, in: Capsule())
-                .overlay(Capsule().strokeBorder(PR.border))
+                .background(keyFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(borderColor))
         }
         .buttonStyle(.plain)
     }
@@ -248,11 +306,11 @@ struct KeyboardOverlayView: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.fg2)
+                .foregroundColor(inkSecondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(PR.bg2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PR.border))
+                .background(keyFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(borderColor))
         }
         .buttonStyle(.plain)
     }
@@ -261,22 +319,23 @@ struct KeyboardOverlayView: View {
         let isActive = activeModifiers.contains(flag)
 
         return Button {
+            guard !inputBlocked else { return }
             if isActive {
                 activeModifiers.remove(flag)
             } else {
                 activeModifiers.insert(flag)
             }
-            refocusTextField()
+            // Do not force-refocus the text field when latching modifiers for a non-text key.
         } label: {
             Text(title)
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .foregroundColor(isActive ? PR.bg : PR.fg2)
+                .foregroundColor(isActive ? accentInk : inkSecondary)
                 .frame(minWidth: 52)
                 .padding(.vertical, 9)
-                .background(isActive ? PR.accent : PR.bg2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(isActive ? accentColor : keyFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isActive ? PR.accent.opacity(0.45) : PR.border)
+                        .strokeBorder(isActive ? accentColor.opacity(0.45) : borderColor)
                 )
         }
         .buttonStyle(.plain)
@@ -288,17 +347,17 @@ struct KeyboardOverlayView: View {
         } label: {
             Text(title)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(PR.fg)
+                .foregroundColor(inkPrimary)
                 .frame(minWidth: 46)
                 .padding(.vertical, 9)
-                .background(PR.bg2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(PR.border))
+                .background(keyFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(borderColor))
         }
         .buttonStyle(.plain)
     }
 
     private func sendText() {
-        guard !textInput.isEmpty else { return }
+        guard !inputBlocked, !textInput.isEmpty else { return }
         let payload = textInput
         // With modifiers latched, a single typed character becomes a key combo
         // (cmd + "c" → ⌘C) instead of literal text — like a hardware keyboard.
@@ -308,14 +367,46 @@ struct KeyboardOverlayView: View {
            let keyCode = Self.characterKeyCodes[character] {
             tapSpecialKey(keyCode)
             textInput = ""
+            draftFeedback = nil
             return
         }
-        interactionVM.sendText(payload)
-        textInput = ""
-        refocusTextField()
+        if sendPreparedDraft(payload) {
+            textInput = ""
+            refocusTextField()
+        }
+    }
+
+    private func sendLiteralText(_ payload: String) {
+        guard !inputBlocked else { return }
+        _ = sendPreparedDraft(payload)
+    }
+
+    @discardableResult
+    private func sendPreparedDraft(_ payload: String) -> Bool {
+        switch ComposedDraft.prepare(payload) {
+        case .empty:
+            return false
+        case .emptyAfterStripping:
+            draftFeedback = "Text contained only unsupported control characters and wasn’t sent."
+            return false
+        case .ready(let steps, let stripped):
+            for step in steps {
+                if let chunk = step {
+                    interactionVM.sendText(chunk)
+                } else {
+                    interactionVM.sendKey(keyCode: 36, action: .down, modifiers: [])
+                    interactionVM.sendKey(keyCode: 36, action: .up, modifiers: [])
+                }
+            }
+            draftFeedback = stripped > 0
+                ? "Sent (\(stripped) unsupported control character\(stripped == 1 ? "" : "s") removed)."
+                : nil
+            return true
+        }
     }
 
     private func tapSpecialKey(_ keyCode: UInt16) {
+        guard !inputBlocked else { return }
         interactionVM.sendKey(
             keyCode: keyCode,
             action: .down,
@@ -329,7 +420,7 @@ struct KeyboardOverlayView: View {
         // One-shot modifiers (industry standard on mobile remotes): the latched
         // modifiers apply to the next key only, then release automatically.
         activeModifiers = []
-        refocusTextField()
+        // Don't refocus the text field on non-text special keys.
     }
 
     /// ANSI virtual key codes for characters, so modifier combos can be typed
@@ -345,6 +436,7 @@ struct KeyboardOverlayView: View {
     ]
 
     private func refocusTextField() {
+        guard !inputBlocked else { return }
         DispatchQueue.main.async {
             isTextFieldFocused = true
         }
@@ -358,11 +450,11 @@ struct KeyboardOverlayView: View {
     }
 
     private func pasteClipboard() {
+        guard !inputBlocked else { return }
         #if canImport(UIKit) && !os(macOS)
         if let clipboardText = UIPasteboard.general.string, !clipboardText.isEmpty {
-            interactionVM.sendText(clipboardText)
+            _ = sendPreparedDraft(clipboardText)
         }
         #endif
-        refocusTextField()
     }
 }
