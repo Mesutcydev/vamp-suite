@@ -185,6 +185,27 @@ public enum RFBClientError: LocalizedError, Sendable {
     }
 }
 
+private final class RFBContinuationGate<T: Sendable>: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: false)
+    private let continuation: CheckedContinuation<T, Error>
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    @discardableResult
+    func finish(_ result: Result<T, Error>) -> Bool {
+        let shouldResume = lock.withLock { finished -> Bool in
+            guard !finished else { return false }
+            finished = true
+            return true
+        }
+        guard shouldResume else { return false }
+        continuation.resume(with: result)
+        return true
+    }
+}
+
 /// Async buffered byte stream over an `NWConnection`.
 private final class RFBConnectionStream: @unchecked Sendable {
     private let connection: NWConnection
@@ -229,45 +250,41 @@ private final class RFBConnectionStream: @unchecked Sendable {
     }
 
     func connect(timeoutSeconds: Double = 12) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            final class ConnectGate: @unchecked Sendable {
-                private let lock = NSLock()
-                private var finished = false
-                private let continuation: CheckedContinuation<Void, Error>
-                init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
-                func finish(_ result: Result<Void, Error>) {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !finished else { return }
-                    finished = true
-                    continuation.resume(with: result)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let gate = RFBContinuationGate(continuation)
+                if Task.isCancelled {
+                    connection.cancel()
+                    gate.finish(.failure(CancellationError()))
+                    return
                 }
-            }
-            let gate = ConnectGate(continuation)
 
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    gate.finish(.success(()))
-                case .failed(let error):
-                    gate.finish(.failure(RFBClientError.networkFailure(Self.readableNetworkError(error))))
-                case .cancelled:
-                    gate.finish(.failure(RFBClientError.connectionClosed))
-                case .waiting(let error):
-                    // Surface immediate local-network refusals quickly rather than hanging forever.
-                    if case .posix(let code) = error, code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        gate.finish(.success(()))
+                    case .failed(let error):
                         gate.finish(.failure(RFBClientError.networkFailure(Self.readableNetworkError(error))))
+                    case .cancelled:
+                        gate.finish(.failure(RFBClientError.connectionClosed))
+                    case .waiting(let error):
+                        // Surface immediate local-network refusals quickly rather than hanging forever.
+                        if case .posix(let code) = error, code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
+                            gate.finish(.failure(RFBClientError.networkFailure(Self.readableNetworkError(error))))
+                        }
+                    default:
+                        break
                     }
-                default:
-                    break
+                }
+
+                connection.start(queue: queue)
+
+                queue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                    gate.finish(.failure(RFBClientError.connectionTimeout))
                 }
             }
-
-            connection.start(queue: queue)
-
-            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                gate.finish(.failure(RFBClientError.connectionTimeout))
-            }
+        } onCancel: {
+            connection.cancel()
         }
         // Clear startup handler once connected so mid-session cancellations surface through reads.
         connection.stateUpdateHandler = nil
@@ -282,14 +299,23 @@ private final class RFBConnectionStream: @unchecked Sendable {
     }
 
     func send(_ data: Data) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error {
-                    continuation.resume(throwing: RFBClientError.networkFailure(error.localizedDescription))
-                } else {
-                    continuation.resume()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let gate = RFBContinuationGate(continuation)
+                if Task.isCancelled {
+                    gate.finish(.failure(CancellationError()))
+                    return
                 }
-            })
+                connection.send(content: data, completion: .contentProcessed { error in
+                    if let error {
+                        gate.finish(.failure(RFBClientError.networkFailure(error.localizedDescription)))
+                    } else {
+                        gate.finish(.success(()))
+                    }
+                })
+            }
+        } onCancel: {
+            connection.cancel()
         }
     }
 
@@ -321,20 +347,491 @@ private final class RFBConnectionStream: @unchecked Sendable {
         return slice
     }
 
+    /// Discards exactly `count` bytes in bounded chunks without allocating the full payload.
+    func discardExact(_ count: Int, chunkSize: Int = 65_536) async throws {
+        var remaining = count
+        while remaining > 0 {
+            let step = min(remaining, chunkSize)
+            _ = try await readExact(step)
+            remaining -= step
+        }
+    }
+
     private func receiveChunk() async throws -> Data {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { data, _, isComplete, error in
-                if let error {
-                    continuation.resume(throwing: RFBClientError.networkFailure(error.localizedDescription))
-                } else if let data, !data.isEmpty {
-                    continuation.resume(returning: data)
-                } else if isComplete {
-                    continuation.resume(throwing: RFBClientError.connectionClosed)
-                } else {
-                    continuation.resume(throwing: RFBClientError.connectionClosed)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                let gate = RFBContinuationGate(continuation)
+                if Task.isCancelled {
+                    gate.finish(.failure(CancellationError()))
+                    return
+                }
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { data, _, isComplete, error in
+                    if let error {
+                        gate.finish(.failure(RFBClientError.networkFailure(error.localizedDescription)))
+                    } else if let data, !data.isEmpty {
+                        gate.finish(.success(data))
+                    } else if isComplete {
+                        gate.finish(.failure(RFBClientError.connectionClosed))
+                    } else {
+                        gate.finish(.failure(RFBClientError.connectionClosed))
+                    }
                 }
             }
+        } onCancel: {
+            connection.cancel()
         }
+    }
+}
+
+/// Dedicated off-MainActor decoder owning the mutable `RFBFramebuffer`, persistent zlib streams,
+/// and Tight decoder so frame decoding never blocks UI rendering.
+private actor RFBDecodeWorker {
+    private var framebuffer: RFBFramebuffer
+    private let zrleInflater: RFBZlibInflater
+    private let zlibInflater: RFBZlibInflater
+    private let tightDecoder: RFBTightDecoder
+    private let pixelFormat: RFBPixelFormat
+    private var selectedScreenID: UInt32?
+    private var activeCropRect: CGRect?
+
+    init(width: Int, height: Int, pixelFormat: RFBPixelFormat) throws {
+        self.framebuffer = try RFBFramebuffer(width: width, height: height)
+        self.zrleInflater = try RFBZlibInflater()
+        self.zlibInflater = try RFBZlibInflater()
+        self.tightDecoder = try RFBTightDecoder()
+        self.pixelFormat = pixelFormat
+    }
+
+    func runUpdateLoop(
+        conn: RFBConnectionStream,
+        qualityProvider: @escaping @Sendable () -> RFBQualityMode,
+        onState: @escaping @Sendable (Int, Int) -> Void,
+        onScreens: @escaping @Sendable ([RFBScreen], Bool, CGImage?) -> Void,
+        onFrame: @escaping @Sendable (CGImage, RFBClientStats?) -> Void,
+        onStats: @escaping @Sendable (RFBClientStats) -> Void,
+        onCursor: @escaping @Sendable (CGImage?, CGPoint?) -> Void,
+        onBell: @escaping @Sendable () -> Void,
+        onClipboard: @escaping @Sendable (String) -> Void
+    ) async throws {
+        var bytesInWindow = 0
+        var framesInWindow = 0
+        var totalFrames = 0
+        var windowStart = ContinuousClock.now
+
+        while !Task.isCancelled {
+            let messageType = try await conn.readExact(1)[0]
+
+            switch messageType {
+            case 0: // FramebufferUpdate
+                let updateHeader = try await conn.readExact(3)
+                let rectCount = Int(updateHeader.readUInt16BE(at: 1))
+                var frameBytes = 4
+                var resized = false
+                var updatedPixels = false
+
+                for _ in 0..<rectCount {
+                    let rectHeader = try await conn.readExact(12)
+                    frameBytes += 12
+                    let rx = Int(rectHeader.readUInt16BE(at: 0))
+                    let ry = Int(rectHeader.readUInt16BE(at: 2))
+                    let rw = Int(rectHeader.readUInt16BE(at: 4))
+                    let rh = Int(rectHeader.readUInt16BE(at: 6))
+                    let encRaw = rectHeader.readInt32BE(at: 8)
+
+                    let maxCompressedBytes = 32 * 1024 * 1024
+
+                    switch encRaw {
+                    case RFBEncoding.raw.rawValue:
+                        guard rx <= framebuffer.width, ry <= framebuffer.height,
+                              rw <= framebuffer.width - rx, rh <= framebuffer.height - ry else {
+                            throw RFBDecoderError.rectOutOfBounds(
+                                x: rx, y: ry, width: rw, height: rh,
+                                fbWidth: framebuffer.width, fbHeight: framebuffer.height
+                            )
+                        }
+                        let byteCount = rw * rh * 4
+                        let payload = try await conn.readExact(byteCount)
+                        frameBytes += byteCount
+                        try framebuffer.applyRaw(x: rx, y: ry, rectWidth: rw, rectHeight: rh, data: payload)
+                        updatedPixels = true
+
+                    case RFBEncoding.copyRect.rawValue:
+                        let srcCoords = try await conn.readExact(4)
+                        frameBytes += 4
+                        let srcX = Int(srcCoords.readUInt16BE(at: 0))
+                        let srcY = Int(srcCoords.readUInt16BE(at: 2))
+                        try framebuffer.applyCopyRect(
+                            srcX: srcX,
+                            srcY: srcY,
+                            dstX: rx,
+                            dstY: ry,
+                            rectWidth: rw,
+                            rectHeight: rh
+                        )
+                        updatedPixels = true
+
+                    case RFBEncoding.zlib.rawValue:
+                        guard rx <= framebuffer.width, ry <= framebuffer.height,
+                              rw <= framebuffer.width - rx, rh <= framebuffer.height - ry else {
+                            throw RFBDecoderError.rectOutOfBounds(
+                                x: rx, y: ry, width: rw, height: rh,
+                                fbWidth: framebuffer.width, fbHeight: framebuffer.height
+                            )
+                        }
+                        let len = Int(try await conn.readExact(4).readUInt32BE(at: 0))
+                        guard len <= maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(len) }
+                        let compressed = try await conn.readExact(len)
+                        frameBytes += 4 + len
+                        let expectedBytes = rw * rh * 4
+                        let inflated = try zlibInflater.inflateChunk(
+                            compressed,
+                            expectedOutputBytes: expectedBytes,
+                            maxOutputBytes: expectedBytes + 64
+                        )
+                        try framebuffer.applyRaw(x: rx, y: ry, rectWidth: rw, rectHeight: rh, data: inflated)
+                        updatedPixels = true
+
+                    case RFBEncoding.tight.rawValue:
+                        frameBytes += try await decodeTightOnActor(
+                            x: rx,
+                            y: ry,
+                            rectWidth: rw,
+                            rectHeight: rh,
+                            conn: conn
+                        )
+                        updatedPixels = true
+
+                    case RFBEncoding.zrle.rawValue:
+                        guard rx <= framebuffer.width, ry <= framebuffer.height,
+                              rw <= framebuffer.width - rx, rh <= framebuffer.height - ry else {
+                            throw RFBDecoderError.rectOutOfBounds(
+                                x: rx, y: ry, width: rw, height: rh,
+                                fbWidth: framebuffer.width, fbHeight: framebuffer.height
+                            )
+                        }
+                        let len = Int(try await conn.readExact(4).readUInt32BE(at: 0))
+                        guard len <= maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(len) }
+                        let compressed = try await conn.readExact(len)
+                        frameBytes += 4 + len
+                        let maxZrleOut = max(rw * rh * 4 + 16_384, 65_536)
+                        let inflated = try zrleInflater.inflateChunk(
+                            compressed,
+                            expectedOutputBytes: rw * rh * 3,
+                            maxOutputBytes: maxZrleOut
+                        )
+                        try framebuffer.applyZRLE(
+                            x: rx,
+                            y: ry,
+                            rectWidth: rw,
+                            rectHeight: rh,
+                            inflatedData: inflated,
+                            cPixelLength: pixelFormat.zrleCPixelLength
+                        )
+                        updatedPixels = true
+
+                    case RFBEncoding.desktopSize.rawValue:
+                        try framebuffer.resize(width: rw, height: rh)
+                        selectedScreenID = nil
+                        activeCropRect = nil
+                        onState(rw, rh)
+                        resized = true
+
+                    case RFBEncoding.extendedDesktopSize.rawValue:
+                        let screenHeader = try await conn.readExact(4)
+                        let screenCount = Int(screenHeader[0])
+                        var parsedScreens: [RFBScreen] = []
+                        parsedScreens.reserveCapacity(screenCount)
+                        for _ in 0..<screenCount {
+                            let entry = try await conn.readExact(16)
+                            let sid = entry.readUInt32BE(at: 0)
+                            let sx = Int(entry.readUInt16BE(at: 4))
+                            let sy = Int(entry.readUInt16BE(at: 6))
+                            let sw = Int(entry.readUInt16BE(at: 8))
+                            let sh = Int(entry.readUInt16BE(at: 10))
+                            let sflags = entry.readUInt32BE(at: 12)
+                            parsedScreens.append(RFBScreen(id: sid, x: sx, y: sy, width: sw, height: sh, flags: sflags))
+                        }
+                        if rw > 0 && rh > 0 && (rw != framebuffer.width || rh != framebuffer.height) {
+                            try framebuffer.resize(width: rw, height: rh)
+                            onState(rw, rh)
+                            resized = true
+                        }
+                        let previousCropRect = activeCropRect
+                        if let currentSelected = selectedScreenID {
+                            if let match = parsedScreens.first(where: { $0.id == currentSelected }) {
+                                activeCropRect = CGRect(x: match.x, y: match.y, width: match.width, height: match.height)
+                            } else {
+                                selectedScreenID = nil
+                                activeCropRect = nil
+                            }
+                        }
+                        let cropChanged = activeCropRect != previousCropRect
+                        let snapshot = cropChanged ? framebuffer.makeCGImage(cropRect: activeCropRect) : nil
+                        onScreens(parsedScreens, cropChanged, snapshot)
+
+                    case RFBEncoding.lastRect.rawValue:
+                        break
+
+                    case RFBEncoding.cursor.rawValue:
+                        guard rw <= 256 && rh <= 256 else {
+                            throw RFBDecoderError.oversizedPayload(rw * rh * 4)
+                        }
+                        let pixelBytes = rw * rh * 4
+                        let maskBytes = ((rw + 7) / 8) * rh
+                        let pixData = try await conn.readExact(pixelBytes)
+                        let maskData = try await conn.readExact(maskBytes)
+                        frameBytes += pixelBytes + maskBytes
+                        if rw > 0 && rh > 0 {
+                            let img = RFBCursorDecoder.makeCursorImage(
+                                width: rw,
+                                height: rh,
+                                bgrxPixels: pixData,
+                                bitmask: maskData
+                            )
+                            onCursor(img, CGPoint(x: rx, y: ry))
+                        } else {
+                            onCursor(nil, nil)
+                        }
+
+                    case RFBEncoding.cursorWithAlpha.rawValue:
+                        guard rw <= 256 && rh <= 256 else {
+                            throw RFBDecoderError.oversizedPayload(rw * rh * 4)
+                        }
+                        let cursorEnc = try await conn.readExact(4).readInt32BE(at: 0)
+                        let pixelBytes = rw * rh * 4
+                        let pixData = try await conn.readExact(pixelBytes)
+                        frameBytes += 4 + pixelBytes
+                        if cursorEnc == 0 && rw > 0 && rh > 0 {
+                            let img = RFBCursorDecoder.makeAlphaCursorImage(
+                                width: rw,
+                                height: rh,
+                                premultipliedRGBA: pixData
+                            )
+                            onCursor(img, CGPoint(x: rx, y: ry))
+                        } else if rw == 0 || rh == 0 {
+                            onCursor(nil, nil)
+                        }
+
+                    default:
+                        throw RFBDecoderError.unsupportedEncoding(encRaw)
+                    }
+
+                    if encRaw == RFBEncoding.lastRect.rawValue {
+                        break
+                    }
+                }
+
+                totalFrames += 1
+                framesInWindow += 1
+                bytesInWindow += frameBytes
+                let now = ContinuousClock.now
+                let elapsed = now - windowStart
+                let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                var updatedStats: RFBClientStats?
+                if seconds >= 1.0 {
+                    updatedStats = RFBClientStats(
+                        width: framebuffer.width,
+                        height: framebuffer.height,
+                        fps: Double(framesInWindow) / seconds,
+                        kbps: (Double(bytesInWindow) * 8.0 / 1000.0) / seconds,
+                        framesReceived: totalFrames
+                    )
+                    framesInWindow = 0
+                    bytesInWindow = 0
+                    windowStart = now
+                } else if totalFrames == 1 {
+                    updatedStats = RFBClientStats(
+                        width: framebuffer.width,
+                        height: framebuffer.height,
+                        framesReceived: 1
+                    )
+                }
+
+                if (updatedPixels || resized), let img = framebuffer.makeCGImage(cropRect: activeCropRect) {
+                    onFrame(img, updatedStats)
+                } else if let updatedStats {
+                    onStats(updatedStats)
+                }
+
+                let throttle = qualityProvider().minUpdateIntervalNanoseconds
+                if throttle > 0 {
+                    try? await Task.sleep(nanoseconds: throttle)
+                }
+
+                try await conn.send(RFBWireMessage.framebufferUpdateRequest(
+                    incremental: !resized,
+                    x: 0,
+                    y: 0,
+                    width: UInt16(clamping: framebuffer.width),
+                    height: UInt16(clamping: framebuffer.height)
+                ))
+
+            case 1: // SetColourMapEntries
+                let hdr = try await conn.readExact(5)
+                let count = Int(hdr.readUInt16BE(at: 3))
+                if count > 0 {
+                    try await conn.discardExact(count * 6)
+                }
+
+            case 2: // Bell
+                onBell()
+
+            case 3: // ServerCutText
+                _ = try await conn.readExact(3) // padding
+                let rawLen = try await conn.readExact(4).readInt32BE(at: 0)
+                if rawLen < 0 {
+                    // ExtendedClipboard packet: length is magnitude of rawLen (safe for Int32.min).
+                    let extLen = Int64(rawLen.magnitude)
+                    guard extLen <= 16_777_216 else {
+                        throw RFBDecoderError.oversizedPayload(Int(clamping: extLen))
+                    }
+                    try await conn.discardExact(Int(extLen))
+                } else if rawLen > 0 {
+                    guard rawLen <= 4_194_304 else {
+                        throw RFBDecoderError.oversizedPayload(Int(rawLen))
+                    }
+                    let textData = try await conn.readExact(Int(rawLen))
+                    if let text = String(data: textData, encoding: .utf8)
+                        ?? String(data: textData, encoding: .isoLatin1),
+                       !text.isEmpty {
+                        onClipboard(text)
+                    }
+                }
+
+            case 150: // EndOfContinuousUpdates
+                break
+
+            default:
+                rfbLog.error("Unknown RFB server message type: \(messageType)")
+                throw RFBClientError.invalidHandshake("unknown server message \(messageType)")
+            }
+        }
+    }
+
+    func updateSelection(screenID: UInt32?, cropRect: CGRect?) -> CGImage? {
+        selectedScreenID = screenID
+        activeCropRect = cropRect
+        return framebuffer.makeCGImage(cropRect: cropRect)
+    }
+
+    private func decodeTightOnActor(
+        x: Int,
+        y: Int,
+        rectWidth: Int,
+        rectHeight: Int,
+        conn: RFBConnectionStream
+    ) async throws -> Int {
+        guard x >= 0, y >= 0, rectWidth >= 0, rectHeight >= 0,
+              x <= framebuffer.width, y <= framebuffer.height,
+              rectWidth <= framebuffer.width - x, rectHeight <= framebuffer.height - y else {
+            throw RFBDecoderError.rectOutOfBounds(
+                x: x, y: y, width: rectWidth, height: rectHeight,
+                fbWidth: framebuffer.width, fbHeight: framebuffer.height
+            )
+        }
+        let ctrl = try await conn.readExact(1)[0]
+        var wireBytes = 1
+        try tightDecoder.resetStreams(controlByte: ctrl)
+
+        let topType = ctrl & 0xF0
+        if topType == 0x80 {
+            let rgb = try await conn.readExact(3)
+            wireBytes += 3
+            try framebuffer.fillRect(x: x, y: y, rectWidth: rectWidth, rectHeight: rectHeight, r: rgb[0], g: rgb[1], b: rgb[2])
+            return wireBytes
+        }
+
+        if topType == 0x90 {
+            let (jpegLen, lenBytes) = try await RFBTightDecoder.readCompactLengthWithByteCount { try await conn.readExact($0) }
+            wireBytes += lenBytes
+            guard jpegLen > 0 && jpegLen <= RFBTightDecoder.maxCompressedBytes else {
+                throw RFBDecoderError.oversizedPayload(jpegLen)
+            }
+            let jpegData = try await conn.readExact(jpegLen)
+            wireBytes += jpegLen
+            try framebuffer.applyJPEG(x: x, y: y, rectWidth: rectWidth, rectHeight: rectHeight, jpegData: jpegData)
+            return wireBytes
+        }
+
+        guard (ctrl & 0x80) == 0 else {
+            throw RFBDecoderError.unsupportedEncoding(RFBEncoding.tight.rawValue)
+        }
+
+        let streamID = Int((ctrl >> 4) & 0x03)
+        let filterID: UInt8
+        if (ctrl & 0x40) != 0 {
+            filterID = try await conn.readExact(1)[0]
+            wireBytes += 1
+        } else {
+            filterID = 0
+        }
+
+        let pixelCount = rectWidth * rectHeight
+        switch filterID {
+        case 0:
+            let rawSize = pixelCount * 3
+            let payload: Data
+            if rawSize < 12 {
+                payload = try await conn.readExact(rawSize)
+                wireBytes += rawSize
+            } else {
+                let (compLen, lenBytes) = try await RFBTightDecoder.readCompactLengthWithByteCount { try await conn.readExact($0) }
+                wireBytes += lenBytes
+                guard compLen <= RFBTightDecoder.maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(compLen) }
+                let compressed = try await conn.readExact(compLen)
+                wireBytes += compLen
+                payload = try tightDecoder.inflateStream(streamID, compressed: compressed, expectedOutputBytes: rawSize)
+            }
+            try framebuffer.applyRGB24(x: x, y: y, rectWidth: rectWidth, rectHeight: rectHeight, rgbData: payload)
+
+        case 1:
+            let numColors = Int(try await conn.readExact(1)[0]) + 1
+            let paletteData = try await conn.readExact(numColors * 3)
+            wireBytes += 1 + numColors * 3
+            let rowBytes = numColors <= 2 ? ((rectWidth + 7) / 8) : rectWidth
+            let rawSize = rowBytes * rectHeight
+            let indices: Data
+            if rawSize < 12 {
+                indices = try await conn.readExact(rawSize)
+                wireBytes += rawSize
+            } else {
+                let (compLen, lenBytes) = try await RFBTightDecoder.readCompactLengthWithByteCount { try await conn.readExact($0) }
+                wireBytes += lenBytes
+                guard compLen <= RFBTightDecoder.maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(compLen) }
+                let compressed = try await conn.readExact(compLen)
+                wireBytes += compLen
+                indices = try tightDecoder.inflateStream(streamID, compressed: compressed, expectedOutputBytes: rawSize)
+            }
+            try framebuffer.applyTightPalette(
+                x: x,
+                y: y,
+                rectWidth: rectWidth,
+                rectHeight: rectHeight,
+                numColors: numColors,
+                paletteRGB: paletteData,
+                indices: indices
+            )
+
+        case 2:
+            let rawSize = pixelCount * 3
+            let payload: Data
+            if rawSize < 12 {
+                payload = try await conn.readExact(rawSize)
+                wireBytes += rawSize
+            } else {
+                let (compLen, lenBytes) = try await RFBTightDecoder.readCompactLengthWithByteCount { try await conn.readExact($0) }
+                wireBytes += lenBytes
+                guard compLen <= RFBTightDecoder.maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(compLen) }
+                let compressed = try await conn.readExact(compLen)
+                wireBytes += compLen
+                payload = try tightDecoder.inflateStream(streamID, compressed: compressed, expectedOutputBytes: rawSize)
+            }
+            try framebuffer.applyTightGradient(x: x, y: y, rectWidth: rectWidth, rectHeight: rectHeight, deltasRGB: payload)
+
+        default:
+            throw RFBDecoderError.unsupportedEncoding(RFBEncoding.tight.rawValue)
+        }
+        return wireBytes
     }
 }
 
@@ -354,17 +851,29 @@ public final class RFBClientSession: ObservableObject {
     @Published public private(set) var cursorHotspot: CGPoint = .zero
     @Published public private(set) var pointerPosition: CGPoint = .zero
     @Published public private(set) var stats = RFBClientStats()
-    @Published public var qualityMode: RFBQualityMode = .balanced
+    @Published public var qualityMode: RFBQualityMode = .balanced {
+        didSet {
+            let mode = qualityMode
+            qualityModeLock.withLock { $0 = mode }
+        }
+    }
     @Published public var isViewOnly: Bool = false {
         didSet {
-            if isViewOnly && currentButtonMask != 0, let stream {
+            guard isViewOnly, let stream else { return }
+            var batch = Data()
+            if currentButtonMask != 0 {
                 currentButtonMask = 0
-                let msg = RFBWireMessage.pointerEvent(
+                batch.append(RFBWireMessage.pointerEvent(
                     x: UInt16(clamping: lastPointerX),
                     y: UInt16(clamping: lastPointerY),
                     buttonMask: 0
-                )
-                stream.sendFireAndForget(msg)
+                ))
+            }
+            for event in heldMacKeys.releaseAll() {
+                batch.append(RFBWireMessage.keyEvent(keysym: event.sym, down: event.down))
+            }
+            if !batch.isEmpty {
+                stream.sendFireAndForget(batch)
             }
         }
     }
@@ -374,6 +883,8 @@ public final class RFBClientSession: ObservableObject {
     /// Invoked when the remote Mac rings the system bell (`Bell` message).
     public var onBell: (() -> Void)?
 
+    private let qualityModeLock = OSAllocatedUnfairLock(initialState: RFBQualityMode.balanced)
+    private var sessionGeneration: UInt64 = 0
     private var stream: RFBConnectionStream?
     private var runTask: Task<Void, Never>?
     private var currentButtonMask: UInt8 = 0
@@ -384,7 +895,7 @@ public final class RFBClientSession: ObservableObject {
     private var scrollResidualX: Double = 0
     private var scrollResidualY: Double = 0
     private var activeCropRect: CGRect?
-    private var activeFramebuffer: RFBFramebuffer?
+    private var activeDecoder: RFBDecodeWorker?
 
     public init() {}
 
@@ -402,8 +913,16 @@ public final class RFBClientSession: ObservableObject {
             activeCropRect = nil
         }
         clampOrCenterPointerInVisibleRect()
-        if let activeFramebuffer {
-            latestFrame = activeFramebuffer.makeCGImage(cropRect: activeCropRect)
+        if let activeDecoder {
+            let gen = sessionGeneration
+            let crop = activeCropRect
+            Task { [weak self] in
+                let image = await activeDecoder.updateSelection(screenID: screenID, cropRect: crop)
+                await MainActor.run { [weak self] in
+                    guard let self, self.sessionGeneration == gen, let image else { return }
+                    self.latestFrame = image
+                }
+            }
         }
         requestFullRefresh()
     }
@@ -439,6 +958,8 @@ public final class RFBClientSession: ObservableObject {
         viewOnly: Bool = false
     ) {
         disconnect()
+        sessionGeneration &+= 1
+        let generation = sessionGeneration
         self.isViewOnly = viewOnly
         self.state = .connecting
         self.desktopName = ""
@@ -446,7 +967,7 @@ public final class RFBClientSession: ObservableObject {
         self.screens = []
         self.selectedScreenID = nil
         self.activeCropRect = nil
-        self.activeFramebuffer = nil
+        self.activeDecoder = nil
         self.latestFrame = nil
         self.cursorImage = nil
         self.cursorHotspot = .zero
@@ -461,17 +982,18 @@ public final class RFBClientSession: ObservableObject {
 
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.runSession(host: trimmedHost, port: port, credentials: credentials)
+            await self.runSession(generation: generation, host: trimmedHost, port: port, credentials: credentials)
         }
         self.runTask = task
     }
 
     public func disconnect() {
+        sessionGeneration &+= 1
         runTask?.cancel()
         runTask = nil
         stream?.close()
         stream = nil
-        activeFramebuffer = nil
+        activeDecoder = nil
         currentButtonMask = 0
         heldMacKeys = RFBHeldKeys()
         if state != .disconnected {
@@ -644,7 +1166,8 @@ public final class RFBClientSession: ObservableObject {
     }
 
     public func sendKeySym(_ keysym: UInt32, down: Bool) {
-        guard !isViewOnly, let stream else { return }
+        // Always allow releasing held keys even if View Only was toggled on while pressed.
+        guard (!isViewOnly || !down), let stream else { return }
         stream.sendFireAndForget(RFBWireMessage.keyEvent(keysym: keysym, down: down))
     }
 
@@ -665,7 +1188,8 @@ public final class RFBClientSession: ObservableObject {
     private var heldMacKeys = RFBHeldKeys()
 
     public func sendMacKey(keyCode: UInt16, action: KeyAction, modifiers: KeyboardModifierFlags) {
-        guard !isViewOnly, let stream else { return }
+        // Always allow key-up events through so held keys cannot stick when View Only turns on.
+        guard (!isViewOnly || action == .up), let stream else { return }
         let events = heldMacKeys.events(keyCode: keyCode, action: action, modifiers: modifiers)
         guard !events.isEmpty else { return }
         stream.sendFireAndForget(events.reduce(into: Data()) {
@@ -700,14 +1224,26 @@ public final class RFBClientSession: ObservableObject {
 
     // MARK: - Protocol State Machine
 
-    private func runSession(host: String, port: UInt16, credentials: RFBCredentials) async {
+    private func runSession(generation: UInt64, host: String, port: UInt16, credentials: RFBCredentials) async {
+        var sessionConn: RFBConnectionStream?
+        defer {
+            sessionConn?.close()
+            if self.sessionGeneration == generation {
+                self.stream = nil
+                self.activeDecoder = nil
+            }
+        }
+
         do {
             // Direct unencrypted RFB is restricted to private LAN, Tailscale, or loopback (SSH tunnel).
             try await RFBNetworkSecurityPolicy.validateDirectRFBHost(host)
+            guard !Task.isCancelled, sessionGeneration == generation else { return }
 
             let conn = try RFBConnectionStream(host: host, port: port)
+            sessionConn = conn
             self.stream = conn
             try await conn.connect(timeoutSeconds: 12)
+            guard !Task.isCancelled, sessionGeneration == generation else { return }
 
             // 1. ProtocolVersion handshake (12 bytes: "RFB XXX.YYY\n")
             let versionData = try await conn.readExact(12)
@@ -739,6 +1275,7 @@ public final class RFBClientSession: ObservableObject {
                 replyVersion = "RFB 003.003\n"
             }
             try await conn.send(Data(replyVersion.utf8))
+            guard !Task.isCancelled, sessionGeneration == generation else { return }
 
             // 2. Security negotiation
             state = .authenticating
@@ -810,6 +1347,8 @@ public final class RFBClientSession: ObservableObject {
                 throw RFBAuthError.noSupportedSecurityType(offered: [chosenSecurity.rawValue])
             }
 
+            guard !Task.isCancelled, sessionGeneration == generation else { return }
+
             // 4. SecurityResult (RFB 3.8 always sends it; 3.3/3.7 omit it for Security Type None)
             if negotiatedMinor >= 8 || chosenSecurity != .none {
                 let resultCode = try await conn.readExact(4).readUInt32BE(at: 0)
@@ -830,24 +1369,25 @@ public final class RFBClientSession: ObservableObject {
             let width = Int(initHeader.readUInt16BE(at: 0))
             let height = Int(initHeader.readUInt16BE(at: 2))
             let nameLength = Int(initHeader.readUInt32BE(at: 20))
+            guard nameLength <= 16 * 1024 * 1024 else {
+                throw RFBDecoderError.oversizedPayload(nameLength)
+            }
             let cappedNameLen = min(nameLength, 4096)
             let nameData = try await conn.readExact(cappedNameLen)
             if nameLength > cappedNameLen {
-                _ = try await conn.readExact(nameLength - cappedNameLen)
+                try await conn.discardExact(nameLength - cappedNameLen)
             }
             let serverName = String(data: nameData, encoding: .utf8)
                 ?? String(data: nameData, encoding: .isoLatin1)
                 ?? host
 
-            let framebuffer = try RFBFramebuffer(width: width, height: height)
-            self.activeFramebuffer = framebuffer
-            let zrleInflater = try RFBZlibInflater()
-            let zlibInflater = try RFBZlibInflater()
-            let tightDecoder = try RFBTightDecoder()
-
             // 7. Negotiate optimal 32-bit BGRX pixel format + encodings.
             // macOS screensharingd picks ZRLE + CopyRect + CursorWithAlpha; Linux/TigerVNC picks Tight + JPEG.
             let pixelFormat = RFBPixelFormat.bgra32Little
+            let worker = try RFBDecodeWorker(width: width, height: height, pixelFormat: pixelFormat)
+            guard !Task.isCancelled, sessionGeneration == generation else { return }
+            self.activeDecoder = worker
+
             try await conn.send(RFBWireMessage.setPixelFormat(pixelFormat))
             try await conn.send(RFBWireMessage.setEncodings([
                 .zrle,
@@ -881,314 +1421,100 @@ public final class RFBClientSession: ObservableObject {
                 height: UInt16(clamping: height)
             ))
 
-            // 9. Main message receive loop
-            var bytesInWindow = 0
-            var framesInWindow = 0
-            var totalFrames = 0
-            var windowStart = ContinuousClock.now
-
-            while !Task.isCancelled {
-                let messageType = try await conn.readExact(1)[0]
-
-                switch messageType {
-                case 0: // FramebufferUpdate
-                    let updateHeader = try await conn.readExact(3)
-                    let rectCount = Int(updateHeader.readUInt16BE(at: 1))
-                    var frameBytes = 4
-                    var resized = false
-                    var updatedPixels = false
-
-                    for _ in 0..<rectCount {
-                        let rectHeader = try await conn.readExact(12)
-                        frameBytes += 12
-                        let rx = Int(rectHeader.readUInt16BE(at: 0))
-                        let ry = Int(rectHeader.readUInt16BE(at: 2))
-                        let rw = Int(rectHeader.readUInt16BE(at: 4))
-                        let rh = Int(rectHeader.readUInt16BE(at: 6))
-                        let encRaw = rectHeader.readInt32BE(at: 8)
-
-                        let maxCompressedBytes = 32 * 1024 * 1024
-
-                        switch encRaw {
-                        case RFBEncoding.raw.rawValue:
-                            guard rx + rw <= framebuffer.width, ry + rh <= framebuffer.height else {
-                                throw RFBDecoderError.rectOutOfBounds(
-                                    x: rx, y: ry, width: rw, height: rh,
-                                    fbWidth: framebuffer.width, fbHeight: framebuffer.height
-                                )
-                            }
-                            let byteCount = rw * rh * 4
-                            let payload = try await conn.readExact(byteCount)
-                            frameBytes += byteCount
-                            try framebuffer.applyRaw(x: rx, y: ry, rectWidth: rw, rectHeight: rh, data: payload)
-                            updatedPixels = true
-
-                        case RFBEncoding.copyRect.rawValue:
-                            let srcCoords = try await conn.readExact(4)
-                            frameBytes += 4
-                            let srcX = Int(srcCoords.readUInt16BE(at: 0))
-                            let srcY = Int(srcCoords.readUInt16BE(at: 2))
-                            try framebuffer.applyCopyRect(
-                                srcX: srcX,
-                                srcY: srcY,
-                                dstX: rx,
-                                dstY: ry,
-                                rectWidth: rw,
-                                rectHeight: rh
-                            )
-                            updatedPixels = true
-
-                        case RFBEncoding.zlib.rawValue:
-                            guard rx + rw <= framebuffer.width, ry + rh <= framebuffer.height else {
-                                throw RFBDecoderError.rectOutOfBounds(
-                                    x: rx, y: ry, width: rw, height: rh,
-                                    fbWidth: framebuffer.width, fbHeight: framebuffer.height
-                                )
-                            }
-                            let len = Int(try await conn.readExact(4).readUInt32BE(at: 0))
-                            guard len <= maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(len) }
-                            let compressed = try await conn.readExact(len)
-                            frameBytes += 4 + len
-                            let expectedBytes = rw * rh * 4
-                            let inflated = try zlibInflater.inflateChunk(
-                                compressed,
-                                expectedOutputBytes: expectedBytes,
-                                maxOutputBytes: expectedBytes + 64
-                            )
-                            try framebuffer.applyRaw(x: rx, y: ry, rectWidth: rw, rectHeight: rh, data: inflated)
-                            updatedPixels = true
-
-                        case RFBEncoding.tight.rawValue:
-                            frameBytes += try await tightDecoder.decodeRectangle(
-                                x: rx,
-                                y: ry,
-                                rectWidth: rw,
-                                rectHeight: rh,
-                                into: framebuffer,
-                                readExact: { try await conn.readExact($0) }
-                            )
-                            updatedPixels = true
-
-                        case RFBEncoding.zrle.rawValue:
-                            guard rx + rw <= framebuffer.width, ry + rh <= framebuffer.height else {
-                                throw RFBDecoderError.rectOutOfBounds(
-                                    x: rx, y: ry, width: rw, height: rh,
-                                    fbWidth: framebuffer.width, fbHeight: framebuffer.height
-                                )
-                            }
-                            let len = Int(try await conn.readExact(4).readUInt32BE(at: 0))
-                            guard len <= maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(len) }
-                            let compressed = try await conn.readExact(len)
-                            frameBytes += 4 + len
-                            let maxZrleOut = max(rw * rh * 4 + 16_384, 65_536)
-                            let inflated = try zrleInflater.inflateChunk(
-                                compressed,
-                                expectedOutputBytes: rw * rh * 3,
-                                maxOutputBytes: maxZrleOut
-                            )
-                            try framebuffer.applyZRLE(
-                                x: rx,
-                                y: ry,
-                                rectWidth: rw,
-                                rectHeight: rh,
-                                inflatedData: inflated,
-                                cPixelLength: pixelFormat.zrleCPixelLength
-                            )
-                            updatedPixels = true
-
-                        case RFBEncoding.desktopSize.rawValue:
-                            try framebuffer.resize(width: rw, height: rh)
-                            self.desktopSize = CGSize(width: rw, height: rh)
-                            self.screens = []
-                            self.selectedScreenID = nil
-                            self.activeCropRect = nil
-                            self.state = .connected(desktopName: self.desktopName, width: rw, height: rh)
-                            resized = true
-
-                        case RFBEncoding.extendedDesktopSize.rawValue:
-                            let screenHeader = try await conn.readExact(4)
-                            let screenCount = Int(screenHeader[0])
-                            var parsedScreens: [RFBScreen] = []
-                            parsedScreens.reserveCapacity(screenCount)
-                            for _ in 0..<screenCount {
-                                let entry = try await conn.readExact(16)
-                                let sid = entry.readUInt32BE(at: 0)
-                                let sx = Int(entry.readUInt16BE(at: 4))
-                                let sy = Int(entry.readUInt16BE(at: 6))
-                                let sw = Int(entry.readUInt16BE(at: 8))
-                                let sh = Int(entry.readUInt16BE(at: 10))
-                                let sflags = entry.readUInt32BE(at: 12)
-                                parsedScreens.append(RFBScreen(id: sid, x: sx, y: sy, width: sw, height: sh, flags: sflags))
-                            }
-                            if rw > 0 && rh > 0 && (rw != framebuffer.width || rh != framebuffer.height) {
-                                try framebuffer.resize(width: rw, height: rh)
-                                self.desktopSize = CGSize(width: rw, height: rh)
-                                self.state = .connected(desktopName: self.desktopName, width: rw, height: rh)
-                                resized = true
-                            }
-                            let previousCropRect = self.activeCropRect
-                            self.screens = parsedScreens
-                            if let selectedID = self.selectedScreenID {
-                                if let match = parsedScreens.first(where: { $0.id == selectedID }) {
-                                    self.activeCropRect = CGRect(x: match.x, y: match.y, width: match.width, height: match.height)
-                                } else {
-                                    self.selectedScreenID = nil
-                                    self.activeCropRect = nil
-                                }
-                            }
-                            if self.activeCropRect != previousCropRect {
-                                self.clampOrCenterPointerInVisibleRect()
-                                self.latestFrame = framebuffer.makeCGImage(cropRect: self.activeCropRect)
-                            }
-
-                        case RFBEncoding.lastRect.rawValue:
-                            break
-
-                        case RFBEncoding.cursor.rawValue:
-                            guard rw <= 256 && rh <= 256 else {
-                                throw RFBDecoderError.oversizedPayload(rw * rh * 4)
-                            }
-                            let pixelBytes = rw * rh * 4
-                            let maskBytes = ((rw + 7) / 8) * rh
-                            let pixData = try await conn.readExact(pixelBytes)
-                            let maskData = try await conn.readExact(maskBytes)
-                            frameBytes += pixelBytes + maskBytes
-                            if rw > 0 && rh > 0 {
-                                self.cursorImage = RFBCursorDecoder.makeCursorImage(
-                                    width: rw,
-                                    height: rh,
-                                    bgrxPixels: pixData,
-                                    bitmask: maskData
-                                )
-                                self.cursorHotspot = CGPoint(x: rx, y: ry)
+            // 9. Run the entire receive/decode loop off @MainActor inside `worker`.
+            let qualityLock = self.qualityModeLock
+            try await worker.runUpdateLoop(
+                conn: conn,
+                qualityProvider: { qualityLock.withLock { $0 } },
+                onState: { [weak self] rw, rh in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionGeneration == generation else { return }
+                        self.desktopSize = CGSize(width: rw, height: rh)
+                        self.screens = []
+                        self.selectedScreenID = nil
+                        self.activeCropRect = nil
+                        self.state = .connected(desktopName: self.desktopName, width: rw, height: rh)
+                    }
+                },
+                onScreens: { [weak self] parsedScreens, cropChanged, snapshot in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionGeneration == generation else { return }
+                        self.screens = parsedScreens
+                        if let selectedID = self.selectedScreenID {
+                            if let match = parsedScreens.first(where: { $0.id == selectedID }) {
+                                self.activeCropRect = CGRect(x: match.x, y: match.y, width: match.width, height: match.height)
                             } else {
-                                self.cursorImage = nil
+                                self.selectedScreenID = nil
+                                self.activeCropRect = nil
                             }
-
-                        case RFBEncoding.cursorWithAlpha.rawValue:
-                            guard rw <= 256 && rh <= 256 else {
-                                throw RFBDecoderError.oversizedPayload(rw * rh * 4)
+                        }
+                        if cropChanged {
+                            self.clampOrCenterPointerInVisibleRect()
+                            if let snapshot {
+                                self.latestFrame = snapshot
                             }
-                            let cursorEnc = try await conn.readExact(4).readInt32BE(at: 0)
-                            let pixelBytes = rw * rh * 4
-                            let pixData = try await conn.readExact(pixelBytes)
-                            frameBytes += 4 + pixelBytes
-                            if cursorEnc == 0 && rw > 0 && rh > 0 {
-                                self.cursorImage = RFBCursorDecoder.makeAlphaCursorImage(
-                                    width: rw,
-                                    height: rh,
-                                    premultipliedRGBA: pixData
-                                )
-                                self.cursorHotspot = CGPoint(x: rx, y: ry)
-                            } else if rw == 0 || rh == 0 {
-                                self.cursorImage = nil
-                            }
-
-                        default:
-                            throw RFBDecoderError.unsupportedEncoding(encRaw)
-                        }
-
-                        if encRaw == RFBEncoding.lastRect.rawValue {
-                            break
                         }
                     }
-
-                    if updatedPixels || resized {
-                        self.latestFrame = framebuffer.makeCGImage(cropRect: self.activeCropRect)
-                    }
-
-                    totalFrames += 1
-                    framesInWindow += 1
-                    bytesInWindow += frameBytes
-                    let now = ContinuousClock.now
-                    let elapsed = now - windowStart
-                    let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-                    if seconds >= 1.0 {
-                        self.stats = RFBClientStats(
-                            width: framebuffer.width,
-                            height: framebuffer.height,
-                            fps: Double(framesInWindow) / seconds,
-                            kbps: (Double(bytesInWindow) * 8.0 / 1000.0) / seconds,
-                            framesReceived: totalFrames
-                        )
-                        framesInWindow = 0
-                        bytesInWindow = 0
-                        windowStart = now
-                    } else if totalFrames == 1 {
-                        self.stats.width = framebuffer.width
-                        self.stats.height = framebuffer.height
-                        self.stats.framesReceived = 1
-                    }
-
-                    let throttle = qualityMode.minUpdateIntervalNanoseconds
-                    if throttle > 0 {
-                        try? await Task.sleep(nanoseconds: throttle)
-                    }
-
-                    try await conn.send(RFBWireMessage.framebufferUpdateRequest(
-                        incremental: !resized,
-                        x: 0,
-                        y: 0,
-                        width: UInt16(clamping: framebuffer.width),
-                        height: UInt16(clamping: framebuffer.height)
-                    ))
-
-                case 1: // SetColourMapEntries
-                    let hdr = try await conn.readExact(5)
-                    let count = Int(hdr.readUInt16BE(at: 3))
-                    if count > 0 {
-                        _ = try await conn.readExact(count * 6)
-                    }
-
-                case 2: // Bell
-                    self.onBell?()
-
-                case 3: // ServerCutText
-                    _ = try await conn.readExact(3) // padding
-                    let rawLen = try await conn.readExact(4).readInt32BE(at: 0)
-                    if rawLen < 0 {
-                        // ExtendedClipboard packet: length is `-rawLen`. Consume cleanly so framing stays intact.
-                        let extLen = Int(-rawLen)
-                        if extLen > 0 && extLen <= 16_777_216 {
-                            _ = try await conn.readExact(extLen)
-                        }
-                    } else if rawLen > 0 && rawLen <= 4_194_304 {
-                        let textData = try await conn.readExact(Int(rawLen))
-                        if let text = String(data: textData, encoding: .utf8)
-                            ?? String(data: textData, encoding: .isoLatin1),
-                           !text.isEmpty {
-                            self.onRemoteClipboard?(text)
+                },
+                onFrame: { [weak self] img, updatedStats in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionGeneration == generation else { return }
+                        self.latestFrame = img
+                        if let updatedStats {
+                            self.stats = updatedStats
                         }
                     }
-
-                case 150: // EndOfContinuousUpdates
-                    break
-
-                default:
-                    rfbLog.error("Unknown RFB server message type: \(messageType)")
-                    throw RFBClientError.invalidHandshake("unknown server message \(messageType)")
+                },
+                onStats: { [weak self] updatedStats in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionGeneration == generation else { return }
+                        self.stats = updatedStats
+                    }
+                },
+                onCursor: { [weak self] img, hotspot in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionGeneration == generation else { return }
+                        self.cursorImage = img
+                        if let hotspot {
+                            self.cursorHotspot = hotspot
+                        }
+                    }
+                },
+                onBell: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionGeneration == generation else { return }
+                        self.onBell?()
+                    }
+                },
+                onClipboard: { [weak self] text in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionGeneration == generation else { return }
+                        self.onRemoteClipboard?(text)
+                    }
                 }
-            }
+            )
         } catch is CancellationError {
-            self.state = .disconnected
+            if self.sessionGeneration == generation {
+                self.state = .disconnected
+            }
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled && self.sessionGeneration == generation {
                 rfbLog.error("RFB session error: \(error.localizedDescription, privacy: .public)")
                 self.state = .failed(error.localizedDescription)
             }
         }
-
-        stream?.close()
-        stream = nil
     }
 
     private func readRFBString(from conn: RFBConnectionStream) async throws -> String {
         let len = Int(try await conn.readExact(4).readUInt32BE(at: 0))
         guard len > 0 else { return "" }
+        guard len <= 16 * 1024 * 1024 else {
+            throw RFBDecoderError.oversizedPayload(len)
+        }
         let capped = min(len, 4096)
         let data = try await conn.readExact(capped)
         if len > capped {
-            _ = try await conn.readExact(len - capped)
+            try await conn.discardExact(len - capped)
         }
         return String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .isoLatin1)
