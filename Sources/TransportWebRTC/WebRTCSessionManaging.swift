@@ -27,6 +27,14 @@ public enum WebRTCSessionError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Reasons why centralized inbound control-channel authentication rejected an envelope.
+public enum ControlChannelAuthRejectionReason: String, Codable, Hashable, Sendable {
+    case staleOrFutureTimestamp
+    case invalidMAC
+    case nonMonotonicCounter
+    case counterGapExceeded
+}
+
 // MARK: - WebRTC Session Managing Protocol
 
 public protocol WebRTCSessionManaging: AnyObject {
@@ -76,9 +84,23 @@ public protocol WebRTCSessionManaging: AnyObject {
     /// Send a typed data channel message.
     func sendDataMessage(_ message: DataChannelEnvelope) throws
 
-    /// Configure per-envelope authentication for outbound control-channel messages.
+    /// Configure per-envelope authentication for outbound and inbound control-channel messages.
     /// Pass nil to disable and clear authentication state.
     func configureControlChannelAuth(sessionTokenHex: String?)
+
+    /// True when centralized control-channel authentication is active on this session.
+    var isControlChannelAuthActive: Bool { get }
+
+    /// Total inbound control-channel envelopes dropped due to failed timestamp, HMAC, or
+    /// monotonic-counter validation in the current session.
+    var inboundControlAuthRejectionCount: UInt64 { get }
+
+    /// Most recent centralized control-channel auth rejection reason, if any.
+    var lastInboundControlAuthRejectionReason: ControlChannelAuthRejectionReason? { get }
+
+    /// Enables or disables negotiated Vamp Wire v2 binary hot-path framing
+    /// (`0x04` audio, `0x05` input, `0x06` file chunk). Defaults to `false` for v1 peers.
+    var usesBinaryHotPathFraming: Bool { get set }
 
     /// Async stream of incoming data channel messages.
     func receiveDataMessages() -> AsyncStream<DataChannelEnvelope>
@@ -148,6 +170,13 @@ public protocol WebRTCSessionManaging: AnyObject {
 }
 
 public extension WebRTCSessionManaging {
+    var isControlChannelAuthActive: Bool { false }
+    var inboundControlAuthRejectionCount: UInt64 { 0 }
+    var lastInboundControlAuthRejectionReason: ControlChannelAuthRejectionReason? { nil }
+    var usesBinaryHotPathFraming: Bool {
+        get { false }
+        set {}
+    }
     var videoBufferedAmount: UInt64 { 0 }
     func takeKeyframeRepairRequest() -> Bool { false }
     func configureVideoTransport(fragmentationEnabled: Bool, fecEnabled: Bool) {}

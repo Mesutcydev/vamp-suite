@@ -84,7 +84,10 @@ public final class LANPeerConnectionProvider: PeerConnectionProviding, LANTransp
 ///
 /// Data channels are multiplexed over the single TCP connection using a
 /// simple frame format: `[1-byte channelTag][4-byte big-endian length][payload]`.
-public final class LANPeerConnection: LANTransportSecurityConfigurable, @unchecked Sendable {
+public final class LANPeerConnection: LANTransportSecurityConfigurable, TransportReliabilityReporting, BinaryHotPathTransporting, @unchecked Sendable {
+    private static let maxPendingAcceptedConnections = 4
+    private static let reservedHotPathTags: Set<UInt8> = Set(BinaryHotPathTag.allCases.map(\.rawValue))
+
     private let lock = NSLock()
     private weak var delegate: (any PeerConnectionDelegate)?
     private let remoteHost: String?
@@ -95,14 +98,19 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
     // Networking
     private var listener: NWListener?
     private var connection: NWConnection?
-    /// An accepted socket is only promoted after its authenticated TLS-PSK
-    /// handshake reaches `.ready`. This prevents an unauthenticated TCP client
-    /// from evicting a healthy data session merely by connecting to the port.
-    private var pendingAcceptedConnection: NWConnection?
+    /// Bounded set of accepted sockets currently completing their TLS-PSK handshake.
+    /// Each candidate gets a short handshake timeout so unauthenticated TCP clients can
+    /// neither evict a healthy session nor abort an in-flight legitimate handshake.
+    private var pendingAcceptedConnections: [ObjectIdentifier: NWConnection] = [:]
+    private var pendingHandshakeTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
+    var pendingHandshakeTimeout: TimeInterval = 5.0
+    private var binaryHotPathHandler: (@Sendable (BinaryHotPathTag, Data) -> Void)?
     private var listenerPort: UInt16?
     private var pendingRemoteEndpoint: (host: String, port: UInt16)?
     private var connectAttempt: Int = 0
     private var isClosed = false
+
+    public var isReliableOrderedTransport: Bool { true }
 
     // State
     private var _connectionState: PeerConnectionState = .new
@@ -129,8 +137,17 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
 
     deinit {
         listener?.cancel()
-        pendingAcceptedConnection?.cancel()
+        pendingHandshakeTimers.values.forEach { $0.cancel() }
+        pendingAcceptedConnections.values.forEach { $0.cancel() }
         connection?.cancel()
+    }
+
+    public func sendBinaryHotPathFrame(tag: BinaryHotPathTag, payload: Data) -> Bool {
+        sendFramedData(channelTag: tag.rawValue, payload: payload, completion: { _ in })
+    }
+
+    public func setBinaryHotPathHandler(_ handler: (@Sendable (BinaryHotPathTag, Data) -> Void)?) {
+        lock.withLock { binaryHotPathHandler = handler }
     }
 
     // MARK: - Multiplexing
@@ -169,7 +186,7 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
             guard let self else { return }
             guard let headerData, headerData.count == Self.frameHeaderSize else {
                 if let error {
-                    if !self.isCancellationError(error) { self.handleConnectionError(error) }
+                    if !self.isCancellationError(error) { self.handleConnectionError(error, from: conn) }
                 } else if isComplete {
                     // The peer closed cleanly. Network.framework reports that here and not
                     // through the state handler, so the session used to look connected (a
@@ -189,7 +206,7 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
             // Guard against corrupted/malicious length fields (max 16 MB per frame).
             guard payloadLen >= 0, payloadLen <= 16_777_216 else {
                 self.logger.error("Received invalid frame payload length: \(payloadLen)")
-                self.handleConnectionError(nil)
+                self.handleConnectionError(nil, from: conn)
                 // The stream can't be re-framed after this. Close it so the normal
                 // closed/retry handling runs instead of leaving a live socket nobody reads.
                 conn.cancel()
@@ -209,12 +226,12 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                 }
                 if let error {
                     if !self.isCancellationError(error) {
-                        self.handleConnectionError(error)
+                        self.handleConnectionError(error, from: conn)
                     }
                     return
                 }
                 if payloadData == nil && isComplete {
-                    self.handleConnectionError(nil)
+                    self.handleConnectionError(nil, from: conn)
                     conn.cancel()
                     return
                 }
@@ -224,13 +241,20 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
     }
 
     private func dispatchFrame(tag: UInt8, payload: Data) {
+        if let hotPathTag = BinaryHotPathTag(rawValue: tag) {
+            let handler = lock.withLock { binaryHotPathHandler }
+            if let handler {
+                handler(hotPathTag, payload)
+                return
+            }
+        }
         lock.lock()
         if let channel = channelsByTag[tag] {
             lock.unlock()
             channel.receiveData(payload)
         } else {
             // Auto-discover channel from remote peer (client side)
-            let label = tag == 0 ? "control" : "video"
+            let label = BinaryHotPathTag(rawValue: tag)?.channelLabel ?? (tag == 0 ? "control" : "video")
             let channel = LANDataChannel(label: label, channelTag: tag, connection: self)
             channels[label] = channel
             channelsByTag[tag] = channel
@@ -242,7 +266,10 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
         }
     }
 
-    private func handleConnectionError(_ error: Error?) {
+    private func handleConnectionError(_ error: Error?, from conn: NWConnection? = nil) {
+        if let conn, lock.withLock({ self.connection !== conn }) {
+            return
+        }
         logger.error("Connection error: \(error?.localizedDescription ?? "unknown")")
         transitionState(.failed)
     }
@@ -313,14 +340,16 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
         tcp.keepaliveInterval = 5
         tcp.keepaliveCount = 2
         let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
         let psk = token.withUnsafeBytes { DispatchData(bytes: $0) }
         let identity = tlsPSKIdentity.withUnsafeBytes { DispatchData(bytes: $0) }
         sec_protocol_options_add_pre_shared_key(tls.securityProtocolOptions, psk as __DispatchData, identity as __DispatchData)
-        if let tlsPSKCiphersuite {
-            sec_protocol_options_append_tls_ciphersuite(tls.securityProtocolOptions, tlsPSKCiphersuite)
-        }
+        // Prefer forward-secret ECDHE-PSK (0xCCAC) ahead of legacy RSA-PSK (0x00AD).
         if let tlsPSKForwardSecretSuite {
             sec_protocol_options_append_tls_ciphersuite(tls.securityProtocolOptions, tlsPSKForwardSecretSuite)
+        }
+        if let tlsPSKCiphersuite {
+            sec_protocol_options_append_tls_ciphersuite(tls.securityProtocolOptions, tlsPSKCiphersuite)
         }
         sec_protocol_options_set_peer_authentication_required(tls.securityProtocolOptions, true)
         let params = NWParameters(tls: tls, tcp: tcp)
@@ -485,25 +514,52 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
     }
 
     private func acceptConnection(_ newConn: NWConnection) {
-        let supersededCandidate = lock.withLock { () -> NWConnection? in
-            let previous = pendingAcceptedConnection
-            pendingAcceptedConnection = newConn
-            return previous
+        let connID = ObjectIdentifier(newConn)
+        let acceptedQueue = DispatchQueue(label: "com.remotedesktop.data.accepted", qos: .userInitiated)
+        let timeoutWorkItem = DispatchWorkItem { [weak self, weak newConn] in
+            guard let self, let newConn else { return }
+            let timedOut = self.lock.withLock { () -> Bool in
+                self.pendingHandshakeTimers.removeValue(forKey: connID)
+                return self.pendingAcceptedConnections.removeValue(forKey: connID) != nil
+            }
+            if timedOut {
+                self.logger.warning("Dropping unauthenticated data-channel candidate after handshake timeout")
+                newConn.cancel()
+            }
         }
-        supersededCandidate?.cancel()
+
+        let (admitted, handshakeTimeout) = lock.withLock { () -> (Bool, TimeInterval) in
+            guard !isClosed, pendingAcceptedConnections.count < Self.maxPendingAcceptedConnections else {
+                return (false, 0)
+            }
+            pendingAcceptedConnections[connID] = newConn
+            pendingHandshakeTimers[connID] = timeoutWorkItem
+            return (true, pendingHandshakeTimeout)
+        }
+
+        guard admitted else {
+            logger.warning("Rejecting excess concurrent data-channel handshake candidate")
+            newConn.cancel()
+            return
+        }
+
+        acceptedQueue.asyncAfter(deadline: .now() + handshakeTimeout, execute: timeoutWorkItem)
 
         newConn.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
-                let previousConnection = self.lock.withLock { () -> NWConnection? in
-                    guard self.pendingAcceptedConnection === newConn else { return nil }
-                    self.pendingAcceptedConnection = nil
+                let (promoted, timer, previousConnection) = self.lock.withLock { () -> (Bool, DispatchWorkItem?, NWConnection?) in
+                    let timer = self.pendingHandshakeTimers.removeValue(forKey: connID)
+                    guard !self.isClosed, self.pendingAcceptedConnections.removeValue(forKey: connID) != nil else {
+                        return (false, timer, nil)
+                    }
                     let previous = self.connection
                     self.connection = newConn
-                    return previous
+                    return (true, timer, previous)
                 }
-                guard self.lock.withLock({ self.connection === newConn }) else {
+                timer?.cancel()
+                guard promoted else {
                     newConn.cancel()
                     return
                 }
@@ -514,31 +570,40 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                 self.transitionState(.connected)
                 self.onConnectionEstablished()
             case .failed(let error):
-                self.logger.error("Accepted connection failed: \(error.localizedDescription)")
-                let (hadActiveConnection, isActive) = self.lock.withLock { () -> (Bool, Bool) in
-                    if self.pendingAcceptedConnection === newConn {
-                        self.pendingAcceptedConnection = nil
-                    }
+                let (wasPending, isActive, timer) = self.lock.withLock { () -> (Bool, Bool, DispatchWorkItem?) in
+                    let timer = self.pendingHandshakeTimers.removeValue(forKey: connID)
+                    let wasPending = self.pendingAcceptedConnections.removeValue(forKey: connID) != nil
                     let isActive = self.connection === newConn
                     if isActive {
                         self.connection = nil
                     }
-                    return (self.connection != nil || isActive, isActive)
+                    return (wasPending, isActive, timer)
                 }
-                if isActive || !hadActiveConnection {
+                timer?.cancel()
+                if isActive {
+                    self.logger.error("Accepted active connection failed: \(error.localizedDescription)")
                     self.transitionState(.failed)
+                } else if wasPending {
+                    // Never tear down or fail the session when an unauthenticated
+                    // candidate fails TLS before `.ready`.
+                    self.logger.warning("Ignoring failed unauthenticated data-channel candidate: \(error.localizedDescription)")
                 }
                 // Always cancel the failed connection so Network.framework releases its handler and socket.
                 newConn.cancel()
             case .cancelled:
-                let shouldClose = self.lock.withLock { () -> Bool in
-                    if self.pendingAcceptedConnection === newConn {
-                        self.pendingAcceptedConnection = nil
-                        return self.connection == nil
+                let (isActive, timer) = self.lock.withLock { () -> (Bool, DispatchWorkItem?) in
+                    let timer = self.pendingHandshakeTimers.removeValue(forKey: connID)
+                    self.pendingAcceptedConnections.removeValue(forKey: connID)
+                    let isActive = self.connection === newConn
+                    if isActive {
+                        self.connection = nil
                     }
-                    return self.connection === newConn
+                    return (isActive, timer)
                 }
-                if shouldClose {
+                timer?.cancel()
+                // Only transition to `.closed` if the authenticated active connection closed;
+                // never close the session when an unauthenticated candidate cancels before `.ready`.
+                if isActive {
                     self.transitionState(.closed)
                 }
             default:
@@ -549,7 +614,6 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
             self?.logger.warning("Accepted data connection viability changed: \(viable ? "viable" : "NOT viable")")
         }
         // Keep the accepted data connection responsive while backgrounded/locked (see listener above).
-        let acceptedQueue = DispatchQueue(label: "com.remotedesktop.data.accepted", qos: .userInitiated)
         newConn.start(queue: acceptedQueue)
     }
 
@@ -656,6 +720,19 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
         startReceiving()
     }
 
+    /// Call with `lock` held. Allocates the next non-reserved channel tag.
+    private func allocateNextChannelTagLocked() -> UInt8 {
+        while Self.reservedHotPathTags.contains(nextChannelTag) || channelsByTag[nextChannelTag] != nil {
+            if nextChannelTag == UInt8.max { break }
+            nextChannelTag += 1
+        }
+        let assigned = nextChannelTag
+        if nextChannelTag < UInt8.max {
+            nextChannelTag += 1
+        }
+        return assigned
+    }
+
     private func ensureChannelsFromRemote(_ labels: [String], tagMap: [String: UInt8]?) -> ([LANDataChannel], (any PeerConnectionDelegate)?) {
         lock.lock()
         for label in labels {
@@ -663,15 +740,18 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, @uncheck
                 let tag: UInt8
                 if let mapped = tagMap?[label] {
                     tag = mapped
+                } else if let hotPath = BinaryHotPathTag(channelLabel: label) {
+                    tag = hotPath.rawValue
                 } else {
-                    tag = nextChannelTag
-                    nextChannelTag += 1
+                    tag = allocateNextChannelTagLocked()
                 }
                 let channel = LANDataChannel(label: label, channelTag: tag, connection: self)
                 channels[label] = channel
                 channelsByTag[tag] = channel
                 // Ensure nextChannelTag stays above any mapped tag without overflowing UInt8
-                if tag >= nextChannelTag { nextChannelTag = tag < UInt8.max ? tag + 1 : UInt8.max }
+                if !Self.reservedHotPathTags.contains(tag), tag >= nextChannelTag {
+                    nextChannelTag = tag < UInt8.max ? tag + 1 : UInt8.max
+                }
             }
         }
         let snapshot = (Array(channels.values), delegate)
@@ -762,8 +842,7 @@ extension LANPeerConnection: PeerConnectionProtocol {
 
     public func createDataChannel(_ config: DataChannelConfiguration) -> (any DataChannelProtocol)? {
         lock.lock()
-        let tag = nextChannelTag
-        nextChannelTag += 1
+        let tag = BinaryHotPathTag(channelLabel: config.label)?.rawValue ?? allocateNextChannelTagLocked()
         let channel = LANDataChannel(label: config.label, channelTag: tag, connection: self)
         channels[config.label] = channel
         channelsByTag[tag] = channel
@@ -783,10 +862,13 @@ extension LANPeerConnection: PeerConnectionProtocol {
         lock.lock()
         isClosed = true
         let conn = connection
-        let pending = pendingAcceptedConnection
+        let pending = Array(pendingAcceptedConnections.values)
+        let timers = Array(pendingHandshakeTimers.values)
         let l = listener
         connection = nil
-        pendingAcceptedConnection = nil
+        pendingAcceptedConnections.removeAll()
+        pendingHandshakeTimers.removeAll()
+        binaryHotPathHandler = nil
         listener = nil
         pendingRemoteEndpoint = nil
         connectAttempt = 0
@@ -795,8 +877,9 @@ extension LANPeerConnection: PeerConnectionProtocol {
         channelsByTag.removeAll()
         lock.unlock()
 
+        for timer in timers { timer.cancel() }
         for ch in chs { ch.transitionState(.closed) }
-        pending?.cancel()
+        for p in pending { p.cancel() }
         conn?.cancel()
         l?.cancel()
         transitionState(.closed)

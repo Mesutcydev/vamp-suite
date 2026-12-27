@@ -531,12 +531,17 @@ public final class BonjourSignalingService: @unchecked Sendable {
                                 self.rateLimiter.reset(ip: remoteIP)
                             }
                             // A key request only asks for public keys, so it must not take over the live
-                            // connection. Anything else, once verified, does — EXCEPT an untrusted parked
-                            // peer must never evict a protected live session with mid-session control
-                            // frames (.iceCandidate, .answer, .disconnect, .error).
+                            // connection. When a live trusted session is active (`isLiveConnectionProtected`),
+                            // an untrusted parked peer must NEVER evict `serverConnection`:
+                            // - `.offer` receives `.hostBusy` directly on the parked socket without cancelling `serverConnection`.
+                            // - `.hostBusy` and all other mid-session frames are rejected and dropped on the parked socket.
                             if case .hostKeyRequest(let request) = normalizedMessage.envelope.event {
                                 // Answered here, never queued for the coordinator.
                                 self.answerHostKeyRequest(request, envelope: normalizedMessage.envelope, on: conn)
+                            } else if self.shouldAnswerHostBusyOnParkedConnection(conn, event: normalizedMessage.envelope.event, senderIsTrusted: senderIsTrusted) {
+                                self.logger.info("Responding hostBusy on parked socket to protect active trusted signaling session")
+                                self.answerHostBusyOnParkedConnection(envelope: normalizedMessage.envelope, on: conn)
+                                return
                             } else if !self.canPromoteIfParked(conn, event: normalizedMessage.envelope.event, senderIsTrusted: senderIsTrusted) {
                                 self.logger.warning("Rejected unauthenticated parked connection attempt to evict protected signaling session")
                                 conn.cancel()
@@ -647,17 +652,55 @@ public final class BonjourSignalingService: @unchecked Sendable {
         previous?.cancel()
     }
 
+    private func shouldAnswerHostBusyOnParkedConnection(
+        _ conn: NWConnection,
+        event: SignalingEvent,
+        senderIsTrusted: Bool
+    ) -> Bool {
+        let isParkedAndProtected = lock.withLock {
+            pendingServerConnection === conn && isLiveConnectionProtected
+        }
+        guard isParkedAndProtected, !senderIsTrusted else { return false }
+        if case .offer = event {
+            return true
+        }
+        return false
+    }
+
+    private func answerHostBusyOnParkedConnection(envelope: SignalingEnvelope, on conn: NWConnection) {
+        let sender = localPeer ?? SignalingPeer(id: UUID(), role: .host)
+        let busy = HostBusyMessage(hostID: sender.id, activeSessionID: nil, retryAfter: 5)
+        let reply = VersionedSignalingMessage(envelope: SignalingEnvelope(
+            protocolVersion: 1,
+            sessionID: envelope.sessionID,
+            sender: sender,
+            recipient: envelope.sender,
+            event: .hostBusy(busy)
+        ))
+        lock.lock()
+        if pendingServerConnection === conn {
+            pendingServerConnection = nil
+            parkedConnectionAskedForKey = false
+        }
+        lock.unlock()
+        if let signed = try? signMessageIfNeeded(reply),
+           let data = try? coder.encode(signed) {
+            conn.send(content: Self.lengthPrefixed(data), completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+        } else {
+            conn.cancel()
+        }
+    }
+
     private func canPromoteIfParked(_ conn: NWConnection, event: SignalingEvent, senderIsTrusted: Bool) -> Bool {
         let isParkedAndProtected = lock.withLock {
             pendingServerConnection === conn && isLiveConnectionProtected
         }
         guard isParkedAndProtected, !senderIsTrusted else { return true }
-        switch event {
-        case .offer, .hostBusy:
-            return true
-        default:
-            return false
-        }
+        // Untrusted parked peers may never evict a protected live trusted session
+        // (neither via `.hostBusy`, `.offer`, nor mid-session control frames).
+        return false
     }
 
     private func dropParkedConnectionIfStillUnproven(_ conn: NWConnection) {
