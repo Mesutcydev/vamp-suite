@@ -16,9 +16,12 @@ final class HostTerminalServiceTests: XCTestCase {
 
     func testBrowserHostHeaderMustBeAServedName() {
         for allowed in ["127.0.0.1:9475", "localhost:9475", "[::1]:9475", "100.101.102.103", "mac", "mac.local:9475",
-                        "studio.tail1234.ts.net", "studio.tail1234.ts.net:443", nil] as [String?] {
-            XCTAssertTrue(HostBrowserControlService.isAllowedHostHeader(allowed, extraAllowed: []), "\(allowed ?? "nil")")
+                        "studio.tail1234.ts.net", "studio.tail1234.ts.net:443"] {
+            XCTAssertTrue(HostBrowserControlService.isAllowedHostHeader(allowed, extraAllowed: []), allowed)
         }
+        // Missing/empty Host header must be rejected (L3 security hardening).
+        XCTAssertFalse(HostBrowserControlService.isAllowedHostHeader(nil, extraAllowed: []))
+        XCTAssertFalse(HostBrowserControlService.isAllowedHostHeader("", extraAllowed: []))
         // A page that rebinds its own name to 127.0.0.1 must not be served.
         for rejected in ["evil.example:9475", "attacker.com", "127.0.0.1.evil.example", "mac.example.test"] {
             XCTAssertFalse(HostBrowserControlService.isAllowedHostHeader(rejected, extraAllowed: []), rejected)

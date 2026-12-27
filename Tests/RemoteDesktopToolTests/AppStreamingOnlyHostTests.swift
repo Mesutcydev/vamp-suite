@@ -44,9 +44,10 @@ final class AppStreamingOnlyHostTests: XCTestCase {
         }
     }
 
-    func testDesktopFlagAloneDoesNotEnableDesktopAndRoundTripsDiscovery() {
+    func testDesktopFlagAloneEnablesDesktopWithoutMacClientSpoofing() {
         let flags: HostCapabilityFlags = [.supportsDesktopControl, .supportsH264]
-        XCTAssertTrue(HostProductMode.mini.startsWithAppBrowser(for: flags))
+        XCTAssertFalse(HostProductMode.mini.startsWithAppBrowser(for: flags))
+        XCTAssertTrue(HostProductMode.mini.sessionCapabilities(for: flags).contains(.supportsMultiDisplay))
         XCTAssertEqual(HostCapabilityFlags(stableNames: flags.stableNames), flags)
         XCTAssertFalse(HostProductMode.terminalOnly.sessionCapabilities(for: .currentClient(isMacClient: true)).contains(.supportsDesktopControl))
     }

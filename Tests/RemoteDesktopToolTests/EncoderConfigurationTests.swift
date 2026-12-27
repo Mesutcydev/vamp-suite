@@ -43,7 +43,7 @@ final class EncoderConfigurationTests: XCTestCase {
     // MARK: - Profile Level
 
     func testProfileLevelH264Performance() {
-        XCTAssertEqual(EncoderConfiguration.profileLevel(for: .h264, preset: .performance), "H264_Baseline_AutoLevel")
+        XCTAssertEqual(EncoderConfiguration.profileLevel(for: .h264, preset: .performance), "H264_Main_AutoLevel")
     }
 
     func testProfileLevelH264Balanced() {

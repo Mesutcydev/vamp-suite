@@ -1,3 +1,4 @@
+import EncodeEngine
 import Foundation
 import SharedModels
 
@@ -25,12 +26,35 @@ enum HostProductMode: String, CaseIterable, Sendable {
         self == .mini
     }
 
-    /// A new Mac Control client explicitly opts into desktop capture. Preserve
-    /// the app-first handshake for existing Mac clients and Vamp Stream.
-    func sessionCapabilities(for client: HostCapabilityFlags) -> HostCapabilityFlags {
+    /// A client explicitly opts into desktop capture via `.supportsDesktopControl`.
+    /// Preserve the app-first handshake for clients without `.supportsDesktopControl`.
+    /// Audio and terminal capabilities are gated by runtime policy / settings so
+    /// Sync never advertises capabilities that are disabled on this Mac.
+    func sessionCapabilities(
+        for client: HostCapabilityFlags,
+        audioEnabled: Bool = false,
+        terminalEnabled: Bool = false
+    ) -> HostCapabilityFlags {
         var flags = advertisedCapabilities
-        if self == .mini && client.contains(.supportsDesktopControl) && client.contains(.supportsMacClient) {
-            flags.formUnion([.supportsMultiDisplay, .supportsMacClient])
+        if self == .mini {
+            if client.contains(.supportsDesktopControl) {
+                flags.insert(.supportsMultiDisplay)
+                if client.contains(.supportsMacClient) {
+                    flags.insert(.supportsMacClient)
+                }
+            }
+            if audioEnabled {
+                flags.insert(.supportsAudioLater)
+            }
+            if terminalEnabled {
+                flags.formUnion([
+                    .supportsTerminal,
+                    .supportsMultipleTerminals,
+                    .supportsTerminalChat,
+                    .supportsTaskPlans,
+                    .supportsWorkspaces
+                ])
+            }
         }
         return flags
     }
@@ -89,10 +113,31 @@ enum HostProductMode: String, CaseIterable, Sendable {
             var flags: HostCapabilityFlags = [
                 .supportsH264,
                 .supportsVideoFragmentation,
-                .supportsCursorlessCapture
+                .supportsCursorlessCapture,
+                .supportsCursorShape,
+                .supportsBinaryFraming,
+                .supportsQUICTransport,
+                // Always advertise desktop viewing so MacHostsScreen doesn't falsely
+                // label App Store (View Only) Sync as "Apps · Update Sync". Input and
+                // remote control remain strictly gated by MacHostRuntimePolicy.
+                .supportsDesktopControl
             ]
+            if VideoEncoderCapabilities.supportsHardwareHEVCEncode {
+                flags.insert(.supportsHEVC)
+                if #available(macOS 15.0, *), VideoEncoderCapabilities.supportsHardwareHEVCMain10Encode {
+                    flags.insert(.supportsHDR10)
+                }
+                if VideoEncoderCapabilities.supportsHardwareHEVC444Encode {
+                    flags.insert(.supportsTextSharpness)
+                }
+            }
+            if VideoEncoderCapabilities.supportsHardwareAV1Encode {
+                flags.insert(.supportsAV1)
+            }
             #if !VAMP_APP_STORE
-            flags.insert(.supportsDesktopControl)
+            if ClamshellVirtualDisplayService.isSupportedNonIsolated {
+                flags.insert(.supportsVirtualDisplayProfiles)
+            }
             #endif
             if #available(macOS 14, *) { flags.insert(.supportsAppStreaming) }
             return flags
@@ -105,6 +150,19 @@ enum HostProductMode: String, CaseIterable, Sendable {
     }
 
     var supportedCodecs: [String] {
-        self == .full ? ["hevc", "h264"] : ["h264"]
+        switch self {
+        case .terminalOnly:
+            return ["h264"]
+        case .full, .mini:
+            var codecs: [String] = []
+            if VideoEncoderCapabilities.supportsHardwareAV1Encode {
+                codecs.append("av1")
+            }
+            if VideoEncoderCapabilities.supportsHardwareHEVCEncode {
+                codecs.append("hevc")
+            }
+            codecs.append("h264")
+            return codecs
+        }
     }
 }

@@ -1,4 +1,5 @@
 import CoreMedia
+import Diagnostics
 import EncodeEngine
 import Foundation
 import TransportWebRTC
@@ -9,14 +10,20 @@ import os
 /// `VideoFrameProducer` (feeds frames to the WebRTC session manager).
 final class EncoderToTransportBridge: EncodedFrameReceiver, VideoFrameProducer, @unchecked Sendable {
     let sourceID: String
+    /// Optional latency telemetry tracker; records `.encode` when an encoded frame exits VideoToolbox.
+    var frameLatencyTracker: FrameLatencyTracker?
     private var _isActive: Bool = false
-    private(set) var droppedFrames: UInt64 = 0
+    private var _droppedFrames: UInt64 = 0
     private var _framesSent: UInt64 = 0
     private var _hasLoggedFirstForward = false
 
     private let lock = NSLock()
     private var continuations: [UUID: AsyncStream<VideoFrameData>.Continuation] = [:]
     private let logger = Logger(subsystem: "com.remotedesktop.host", category: "TransportBridge")
+
+    var droppedFrames: UInt64 {
+        withLock { _droppedFrames }
+    }
 
     var isActive: Bool {
         lock.lock()
@@ -62,12 +69,13 @@ final class EncoderToTransportBridge: EncodedFrameReceiver, VideoFrameProducer, 
     }
 
     func deactivate() {
-        lock.lock()
-        _isActive = false
-        lock.unlock()
+        let totalDropped = withLock { () -> UInt64 in
+            _isActive = false
+            return _droppedFrames
+        }
         let snapshot = takeContinuations()
         snapshot.forEach { $0.finish() }
-        logger.info("Transport bridge deactivated (dropped \(self.droppedFrames) frames total)")
+        logger.info("Transport bridge deactivated (dropped \(totalDropped) frames total)")
     }
 
     // MARK: - VideoFrameProducer
@@ -106,6 +114,7 @@ final class EncoderToTransportBridge: EncodedFrameReceiver, VideoFrameProducer, 
         switch frame.codec {
         case .h264: codec = .h264
         case .hevc: codec = .hevc
+        case .av1: codec = .av1
         }
 
         let videoFrame = VideoFrameData(
@@ -119,6 +128,7 @@ final class EncoderToTransportBridge: EncodedFrameReceiver, VideoFrameProducer, 
             parameterSets: frame.parameterSets,
             dynamicRange: frame.dynamicRange
         )
+        frameLatencyTracker?.recordStage(.encode, sequenceNumber: frame.sequenceNumber, displayID: 0)
 
         let conts = snapshotContinuations()
         if conts.isEmpty {
@@ -128,7 +138,7 @@ final class EncoderToTransportBridge: EncodedFrameReceiver, VideoFrameProducer, 
         for c in conts {
             let result = c.yield(videoFrame)
             if case .dropped = result {
-                withLock { droppedFrames += 1 }
+                withLock { _droppedFrames += 1 }
             }
         }
         let isFirst = withLock { () -> Bool in
@@ -176,6 +186,17 @@ final class SecondaryDisplayStreamer: @unchecked Sendable {
         self.capture = ScreenCaptureEngine()
         self.webRTCSessionManager = webRTCSessionManager
         self.receiver = TaggingEncodedFrameReceiver(wireDisplayID: wireDisplayID, manager: webRTCSessionManager)
+        self.receiver.onSendError = { [weak self] in
+            self?.forceKeyframe()
+        }
+    }
+
+    func setBitrate(_ bps: Int) {
+        encoder.setBitrate(bps)
+    }
+
+    func updateExpectedFrameRate(_ fps: Int) {
+        encoder.updateExpectedFrameRate(fps)
     }
 
     func start(
@@ -195,14 +216,21 @@ final class SecondaryDisplayStreamer: @unchecked Sendable {
         // capture size that disagrees with the encode size makes VideoToolbox rescale every
         // frame — blurred output and wasted bandwidth on every secondary frame. This mirrors
         // the primary path (`captureAllowsHighResolution`, read after `configure`).
-        let allowsHighResolution = encoder.encoderDiagnostics.configuredCodec == .hevc
+        let allowsHighResolution = encoder.encoderDiagnostics.configuredCodec == .hevc || encoder.encoderDiagnostics.configuredCodec == .av1
         try await encoder.startEncoding()
         let bridge = EncoderCaptureFrameBridge(encoder: encoder)
         bridge.queuedVideoBytes = { [weak webRTCSessionManager] in webRTCSessionManager?.videoBufferedAmount ?? 0 }
         captureBridge = bridge
         capture.setFrameReceiver(bridge)
         capture.setShowsCursor(showsCursor)
-        try await capture.startCapture(displayID: display.id, qualityPreset: preset, allowsHighResolution: allowsHighResolution, dynamicRange: dynamicRange)
+        // Secondary displays never duplicate audio capture.
+        try await capture.startCapture(
+            displayID: display.id,
+            qualityPreset: preset,
+            allowsHighResolution: allowsHighResolution,
+            dynamicRange: dynamicRange,
+            capturesAudio: false
+        )
         logger.info("Secondary display \(self.displayID, privacy: .public) streaming as wireID \(self.wireDisplayID) (\(allowsHighResolution ? "high-res " : "")\(dynamicRange == .hdr10 ? "HDR10" : "SDR", privacy: .public))")
     }
 
@@ -225,6 +253,8 @@ final class SecondaryDisplayStreamer: @unchecked Sendable {
 final class TaggingEncodedFrameReceiver: EncodedFrameReceiver, @unchecked Sendable {
     private let wireDisplayID: UInt8
     private let manager: any WebRTCSessionManaging
+    private let logger = Logger(subsystem: "com.remotedesktop.host", category: "SecondaryDisplay")
+    var onSendError: (@Sendable () -> Void)?
 
     init(wireDisplayID: UInt8, manager: any WebRTCSessionManaging) {
         self.wireDisplayID = wireDisplayID
@@ -232,7 +262,14 @@ final class TaggingEncodedFrameReceiver: EncodedFrameReceiver, @unchecked Sendab
     }
 
     func didEncode(_ frame: EncodedFrame) {
-        let codec: VideoFrameData.VideoCodec = frame.codec == .hevc ? .hevc : .h264
+        let codec: VideoFrameData.VideoCodec
+        switch frame.codec {
+        case .h264: codec = .h264
+        case .hevc: codec = .hevc
+        case .av1:
+            logger.debug("Skipping AV1 frame on secondary display \(self.wireDisplayID): wire codec tag unavailable")
+            return
+        }
         let videoFrame = VideoFrameData(
             codec: codec,
             data: frame.data,
@@ -245,7 +282,12 @@ final class TaggingEncodedFrameReceiver: EncodedFrameReceiver, @unchecked Sendab
             dynamicRange: frame.dynamicRange,
             displayID: wireDisplayID
         )
-        try? manager.sendVideoFrame(videoFrame)
+        do {
+            try manager.sendVideoFrame(videoFrame)
+        } catch {
+            logger.warning("Secondary display \(self.wireDisplayID) failed to send frame seq=\(frame.sequenceNumber): \(error.localizedDescription, privacy: .public)")
+            onSendError?()
+        }
     }
 }
 #endif

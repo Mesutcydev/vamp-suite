@@ -83,9 +83,11 @@ public enum InputCoordinateTranslator {
     /// which would otherwise land on whatever else is on the Mac's screen.
     public static func clamp(_ command: InputCommand, to rect: DesktopRect) -> InputCommand {
         func clamped(_ point: DesktopPoint) -> DesktopPoint {
-            DesktopPoint(
-                x: min(max(point.x, rect.origin.x), rect.origin.x + rect.size.width),
-                y: min(max(point.y, rect.origin.y), rect.origin.y + rect.size.height)
+            let maxX = max(rect.origin.x, rect.origin.x + rect.size.width - 1)
+            let maxY = max(rect.origin.y, rect.origin.y + rect.size.height - 1)
+            return DesktopPoint(
+                x: min(max(point.x, rect.origin.x), maxX),
+                y: min(max(point.y, rect.origin.y), maxY)
             )
         }
         switch command {

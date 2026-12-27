@@ -14,6 +14,7 @@ public struct EncoderConfiguration: Sendable, Hashable {
     public var allowFrameReordering: Bool
     public var profileLevel: String
     public var dynamicRange: StreamDynamicRange
+    public var textSharpness: Bool
 
     public init(
         codec: EncodedFrameCodec,
@@ -25,7 +26,8 @@ public struct EncoderConfiguration: Sendable, Hashable {
         realtime: Bool,
         allowFrameReordering: Bool,
         profileLevel: String,
-        dynamicRange: StreamDynamicRange = .sdr
+        dynamicRange: StreamDynamicRange = .sdr,
+        textSharpness: Bool = false
     ) {
         self.codec = codec
         self.width = width
@@ -37,6 +39,7 @@ public struct EncoderConfiguration: Sendable, Hashable {
         self.allowFrameReordering = allowFrameReordering
         self.profileLevel = profileLevel
         self.dynamicRange = dynamicRange
+        self.textSharpness = textSharpness
     }
 
     public var summaryDescription: String {
@@ -53,28 +56,42 @@ extension EncoderConfiguration {
         width: Int,
         height: Int,
         dynamicRange: StreamDynamicRange = .sdr,
-        minLongEdge: Int = 0
+        minLongEdge: Int = 0,
+        textSharpness: Bool = false
     ) -> EncoderConfiguration {
         // Mirror CaptureConfiguration dimension scaling so the VTCompressionSession
         // is always configured at the same resolution as the captured frames.
         let (encodedWidth, encodedHeight) = scaledDimensions(
             preset: preset, width: width, height: height, codec: codec, minLongEdge: minLongEdge)
+        let effectiveDynamicRange: StreamDynamicRange = (codec == .h264) ? .sdr : dynamicRange
         return EncoderConfiguration(
             codec: codec,
             width: encodedWidth,
             height: encodedHeight,
             expectedFrameRate: frameRate(for: preset),
-            averageBitrate: bitrate(for: preset, width: encodedWidth, height: encodedHeight, codec: codec),
+            averageBitrate: bitrate(
+                for: preset,
+                width: encodedWidth,
+                height: encodedHeight,
+                codec: codec,
+                dynamicRange: effectiveDynamicRange
+            ),
             maxKeyframeInterval: keyframeInterval(for: preset),
             realtime: true,
             allowFrameReordering: false,
-            profileLevel: profileLevel(for: codec, preset: preset, dynamicRange: dynamicRange),
-            dynamicRange: dynamicRange
+            profileLevel: profileLevel(
+                for: codec,
+                preset: preset,
+                dynamicRange: effectiveDynamicRange,
+                textSharpness: textSharpness
+            ),
+            dynamicRange: effectiveDynamicRange,
+            textSharpness: textSharpness
         )
     }
 
     /// Returns the encode dimensions for a given preset and codec. Delegates to the
-    /// shared `StreamScaling` so capture and encode always agree; HEVC unlocks the 4K
+    /// shared `StreamScaling` so capture and encode always agree; HEVC/AV1 unlock the 4K
     /// cap for `balanced`/`quality` while H.264 stays at 1080p. `minLongEdge` must
     /// match the capture call site's floor or VideoToolbox rescales the mismatch.
     public static func scaledDimensions(
@@ -88,7 +105,7 @@ extension EncoderConfiguration {
             preset: preset,
             nativeWidth: width,
             nativeHeight: height,
-            allowsHighResolution: codec == .hevc,
+            allowsHighResolution: codec == .hevc || codec == .av1,
             minLongEdge: minLongEdge
         )
         return (dims.width, dims.height)
@@ -109,7 +126,8 @@ extension EncoderConfiguration {
         for preset: StreamQualityPreset,
         width: Int,
         height: Int,
-        codec: EncodedFrameCodec
+        codec: EncodedFrameCodec,
+        dynamicRange: StreamDynamicRange = .sdr
     ) -> Int {
         // Standard target = width × height × fps × bits-per-pixel-per-frame.
         // (The previous formula divided by 30 instead of multiplying by fps, which
@@ -120,15 +138,24 @@ extension EncoderConfiguration {
         let pixelCount = Double(width * height)
         let fps = Double(frameRate(for: preset))
         let bitsPerPixel: Double
-        let cap: Int
+        let baseCap: Int
         switch preset {
-        case .performance: bitsPerPixel = 0.06; cap = 8_000_000
-        case .balanced:    bitsPerPixel = 0.12; cap = 24_000_000
-        case .quality:     bitsPerPixel = 0.15; cap = 36_000_000
-        case .ultra:       bitsPerPixel = 0.18; cap = 48_000_000
+        case .performance: bitsPerPixel = 0.06; baseCap = 8_000_000
+        case .balanced:    bitsPerPixel = 0.12; baseCap = 24_000_000
+        case .quality:     bitsPerPixel = 0.15; baseCap = 36_000_000
+        case .ultra:       bitsPerPixel = 0.18; baseCap = 48_000_000
         }
-        let codecMultiplier: Double = (codec == .hevc) ? 0.75 : 1.0
-        let computed = Int(pixelCount * fps * bitsPerPixel * codecMultiplier)
+        let codecMultiplier: Double
+        switch codec {
+        case .h264: codecMultiplier = 1.0
+        case .hevc: codecMultiplier = 0.75
+        case .av1:  codecMultiplier = 0.60
+        }
+        // 10-bit HDR10 PQ streams carry wider luminance precision and benefit from
+        // separate headroom over 8-bit SDR so gradients and text edges don't band.
+        let dynamicRangeMultiplier: Double = (dynamicRange == .hdr10) ? 1.20 : 1.0
+        let cap = Int((Double(baseCap) * dynamicRangeMultiplier).rounded())
+        let computed = Int(pixelCount * fps * bitsPerPixel * codecMultiplier * dynamicRangeMultiplier)
         // Floor avoids starving tiny performance streams; cap keeps 5K/6K Ultra off
         // bitrates home Wi-Fi can't sustain (adaptive control handles the rest).
         return min(max(computed, 800_000), cap)
@@ -150,20 +177,28 @@ extension EncoderConfiguration {
     public static func profileLevel(
         for codec: EncodedFrameCodec,
         preset: StreamQualityPreset,
-        dynamicRange: StreamDynamicRange = .sdr
+        dynamicRange: StreamDynamicRange = .sdr,
+        textSharpness: Bool = false
     ) -> String {
         switch codec {
         case .h264:
             switch preset {
-            case .performance: return "H264_Baseline_AutoLevel"
+            case .performance: return "H264_Main_AutoLevel"
             case .balanced:    return "H264_Main_AutoLevel"
             case .quality:     return "H264_High_AutoLevel"
             case .ultra:       return "H264_High_AutoLevel"
             }
         case .hevc:
+            if textSharpness && dynamicRange == .sdr {
+                return "HEVC_Main444_AutoLevel"
+            }
             return dynamicRange == .hdr10
                 ? "HEVC_Main10_AutoLevel"
                 : "HEVC_Main_AutoLevel"
+        case .av1:
+            return dynamicRange == .hdr10
+                ? "AV1_Main10_AutoLevel"
+                : "AV1_Main_AutoLevel"
         }
     }
 }
@@ -240,8 +275,8 @@ public struct AdaptiveStreamingController: Sendable {
         let hasMeaningfulBacklog = smoothedBufferedBytes > 200_000
         // Receiver-reported downlink loss is the better congestion signal on lossy links
         // (Wi-Fi/relay), where the send queue may look fine while frames are dropping.
-        // Fold it into the same response: ≥3‰ → congested, ≥100‰ → severe (FPS cut). Don't
-        // ramp bitrate back up while loss is non-trivial.
+        // Fold it into the same response: ≥3% (30‰) → congested, ≥10% (100‰) → severe (FPS cut).
+        // Don't ramp bitrate back up while loss is non-trivial.
         let lossy = lossPermille >= 30
         let severeLoss = lossPermille >= 100
         let isCongested = (queueSeconds > 0.30 && hasMeaningfulBacklog) || lossy
@@ -276,6 +311,7 @@ public struct AdaptiveStreamingController: Sendable {
             }
             congestedSamples = 0
             quietSamples = 0
+            quietForFrameRate = 0
             lastBitrateChangeAt = now
         } else if quietSamples >= 12,
                   currentBitrate < maximumBitrate,

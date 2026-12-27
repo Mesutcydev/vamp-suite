@@ -6,17 +6,15 @@ import SwiftUI
 import SharedModels
 import SharedUtilities
 import SharedUI
+import Diagnostics
 import Permissions
+import SharedProtocol
+import UniformTypeIdentifiers
 
-/// The store edition updates Vamp Host in its existing sandbox and retains its
-/// identity and peer list. The website edition keeps its separate Sync identity.
+/// Both store and website editions use the existing Vamp Host bundle ID and
+/// P-256 identity so upgrades preserve TCC grants and trusted pairings.
 private enum VampMiniHostStorage {
-    #if VAMP_APP_STORE
     static let identityTag = "com.remotedesktop.host.p256"
-    #else
-    // The website edition is the old Vamp Host's successor on the same bundle ID, so it keeps that identity.
-    static let identityTag = "com.remotedesktop.host.p256"
-    #endif
 
     static var trustedPeerDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -29,6 +27,18 @@ private enum VampMiniHostStorage {
     }
 
     #if !VAMP_APP_STORE
+    /// Decodes `trusted_peers.json` using the default Apple-epoch date strategy
+    /// (`PersistentTrustedPeerStore`'s format), falling back to `.iso8601` for older files.
+    private static func decodePeers(from data: Data) -> [TrustedPeer]? {
+        let defaultDecoder = JSONDecoder()
+        if let peers = try? defaultDecoder.decode([TrustedPeer].self, from: data) {
+            return peers
+        }
+        let isoDecoder = JSONDecoder()
+        isoDecoder.dateDecodingStrategy = .iso8601
+        return try? isoDecoder.decode([TrustedPeer].self, from: data)
+    }
+
     /// Merges any peers saved in the earlier `Vamp Mini Host/trusted_peers.json` folder into
     /// the shared `RemoteDesktopTool/trusted_peers.json` file (preserving all revocations) so
     /// upgrading from either Vamp Host or earlier Vamp Sync never loses pairings or un-revokes peers.
@@ -43,19 +53,18 @@ private enum VampMiniHostStorage {
 
         if !fm.fileExists(atPath: targetFile.path) {
             try? fm.copyItem(at: legacyMiniFile, to: targetFile)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetFile.path)
             return
         }
 
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        // Always re-encode with default Apple-epoch JSONEncoder() to match PersistentTrustedPeerStore.
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
         guard let existingData = try? Data(contentsOf: targetFile),
               let miniData = try? Data(contentsOf: legacyMiniFile),
-              var merged = try? decoder.decode([TrustedPeer].self, from: existingData),
-              let miniPeers = try? decoder.decode([TrustedPeer].self, from: miniData) else {
+              var merged = decodePeers(from: existingData),
+              let miniPeers = decodePeers(from: miniData) else {
             return
         }
 
@@ -73,6 +82,7 @@ private enum VampMiniHostStorage {
         }
         if changed, let encoded = try? encoder.encode(merged) {
             try? encoded.write(to: targetFile, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetFile.path)
         }
     }
     #endif
@@ -125,6 +135,35 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
 
     func applicationWillTerminate(_ notification: Notification) {
         HostAppEnvironment.shared?.prepareForTerminationSync()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            handleDeepLink(url)
+        }
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "vampminihost" else { return }
+        let action: String
+        if url.host?.lowercased() == "action" {
+            action = url.lastPathComponent.lowercased()
+        } else {
+            action = url.host?.lowercased() ?? ""
+        }
+        guard environment != nil else { return }
+        switch action {
+        case "start":
+            startRuntimeWithAgeGate()
+        case "stop":
+            stopRuntimeWithConfirmation()
+        case "restart":
+            restartRuntimeWithConfirmation()
+        case "open", "":
+            openPopover()
+        default:
+            break
+        }
     }
 
     private func startRuntimeWhenReady(attempt: Int) {
@@ -192,6 +231,11 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
                 environment: environment,
                 updater: updater,
                 ageGate: ageGate,
+                screenVisibleHeightProvider: { [weak self] in
+                    self?.statusItem?.button?.window?.screen?.visibleFrame.height
+                        ?? NSScreen.main?.visibleFrame.height
+                        ?? 800
+                },
                 onClose: { [weak self] in self?.closePopover() }
             )
         )
@@ -269,7 +313,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         let image = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             NSColor.black.setFill()
-            let path = VampSyncMark().path(in: rect.insetBy(dx: 1.4, dy: 1.2))
+            let path = VampSyncBrandMark().path(in: rect.insetBy(dx: 1.5, dy: 2.5))
             context.addPath(path.cgPath)
             context.fillPath(using: .evenOdd)
             return true
@@ -341,20 +385,16 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         window.backgroundColor = .clear
         window.hasShadow = true
 
-        // NSPopover owns one or more bezel/container views outside the hosting
-        // view. Clear their layer fills too; otherwise that system gray remains
-        // visible behind every SwiftUI glass surface.
-        clearOpaqueLayerBackgrounds(in: window.contentView)
-        DispatchQueue.main.async { [weak self] in
-            self?.clearOpaqueLayerBackgrounds(in: window.contentView)
+        // Clear only the popover frame/content layers once instead of recursively
+        // walking and forcing layers on every SwiftUI descendant.
+        if let contentView = window.contentView {
+            contentView.wantsLayer = true
+            contentView.layer?.backgroundColor = NSColor.clear.cgColor
+            if let superview = contentView.superview {
+                superview.wantsLayer = true
+                superview.layer?.backgroundColor = NSColor.clear.cgColor
+            }
         }
-    }
-
-    private func clearOpaqueLayerBackgrounds(in view: NSView?) {
-        guard let view else { return }
-        view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.clear.cgColor
-        view.subviews.forEach { clearOpaqueLayerBackgrounds(in: $0) }
     }
 
     private func makeContextMenu() -> NSMenu {
@@ -433,6 +473,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     private var statusMenuTitle: String {
         guard let environment else { return "Starting" }
         if environment.pendingTrustPrompt != nil { return "Pairing approval required" }
+        if environment.fileTransferStore.pendingPrompt != nil { return "File transfer approval required" }
         if let blocker = environment.permissionsViewModel.blockers.first { return "\(blocker.title) required" }
         switch environment.sessionCoordinator.phase {
         case .streaming: return "Connected"
@@ -460,25 +501,28 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         }
     }
 
-    @objc private func toggleRuntime() {
+    private var isStartBlockedByAgeGate: Bool {
+        ageGate.isPendingInitialCheck || ageGate.isBlocked
+    }
+
+    private func startRuntimeWithAgeGate() {
         guard let environment else { return }
-        if !isRuntimeActive, ageGate.isBlocked {
+        guard !isStartBlockedByAgeGate else {
             openPopover()
             return
         }
-        if isRuntimeActive, !confirmEndingClientSession(verb: "Stop") { return }
-        Task {
-            if isRuntimeActive {
-                await environment.stopRuntime()
-            } else {
-                await environment.startRuntimeIfNeeded()
-            }
-        }
+        Task { await environment.startRuntimeIfNeeded() }
     }
 
-    @objc private func restartRuntime() {
+    private func stopRuntimeWithConfirmation() {
         guard let environment else { return }
-        guard !ageGate.isBlocked else {
+        guard confirmEndingClientSession(verb: "Stop") else { return }
+        Task { await environment.stopRuntime() }
+    }
+
+    private func restartRuntimeWithConfirmation() {
+        guard let environment else { return }
+        guard !isStartBlockedByAgeGate else {
             openPopover()
             return
         }
@@ -487,6 +531,21 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
             await environment.stopRuntime()
             await environment.startRuntimeIfNeeded()
         }
+    }
+
+    @objc private func toggleRuntime() {
+        // Capture intent before any modal confirmation alert so state drift
+        // while the alert is open cannot invert stop vs. start.
+        let shouldStop = isRuntimeActive
+        if shouldStop {
+            stopRuntimeWithConfirmation()
+        } else {
+            startRuntimeWithAgeGate()
+        }
+    }
+
+    @objc private func restartRuntime() {
+        restartRuntimeWithConfirmation()
     }
 
     /// Stopping or restarting while a device is connected ends its session, so ask first.
@@ -569,13 +628,13 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         // Grey the item out instead of copying nothing: it needs a running host and a
         // LAN address to hand out.
         if menuItem.action == #selector(copyPairingAddress) {
-            return isRuntimeActive && !ageGate.isBlocked && localIPv4AddressForPairing() != nil
+            return isRuntimeActive && !isStartBlockedByAgeGate && localIPv4AddressForPairing() != nil
         }
         if menuItem.action == #selector(toggleRuntime), !isRuntimeActive {
-            return !ageGate.isBlocked
+            return !isStartBlockedByAgeGate
         }
         if menuItem.action == #selector(restartRuntime) {
-            return !ageGate.isBlocked
+            return !isStartBlockedByAgeGate
         }
         return true
     }
@@ -614,43 +673,6 @@ private enum VampSyncAppearance: String, CaseIterable, Identifiable {
         case .light: .light
         case .dark: .dark
         }
-    }
-}
-
-/// Window with two fang notches. The same silhouette is the menu-bar template
-/// and the panel mark — never the full-color landscape app icon.
-private struct VampSyncMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let frame = rect.insetBy(dx: rect.width * 0.10, dy: rect.height * 0.06)
-        let fangHeight = rect.height * 0.16
-        let window = CGRect(
-            x: frame.minX,
-            y: frame.minY,
-            width: frame.width,
-            height: max(frame.height - fangHeight * 0.72, frame.height * 0.72)
-        )
-        let radius = min(window.width, window.height) * 0.16
-        let line = max(1.55, min(window.width, window.height) * 0.11)
-
-        path.addRoundedRect(in: window, cornerSize: CGSize(width: radius, height: radius))
-
-        let hole = window.insetBy(dx: line, dy: line)
-        let holeRadius = max(1, radius - line * 0.55)
-        path.addRoundedRect(in: hole, cornerSize: CGSize(width: holeRadius, height: holeRadius))
-
-        let barHeight = max(1.3, line * 0.68)
-        path.addRect(CGRect(x: hole.minX, y: hole.minY, width: hole.width, height: barHeight))
-
-        let fangWidth = window.width * 0.16
-        let baseY = window.maxY - line * 0.10
-        for centerX in [window.midX - fangWidth * 0.72, window.midX + fangWidth * 0.72] {
-            path.move(to: CGPoint(x: centerX - fangWidth * 0.5, y: baseY))
-            path.addLine(to: CGPoint(x: centerX, y: baseY + fangHeight))
-            path.addLine(to: CGPoint(x: centerX + fangWidth * 0.5, y: baseY))
-            path.closeSubpath()
-        }
-        return path
     }
 }
 
@@ -696,7 +718,7 @@ private final class VampSyncMenuBarStatusDotView: NSView {
 /// A 320 pt menu-style panel matching thevamp.app (design direction C,
 /// "Menu bar object"): one flat warm sheet, hairline-separated rows, no cards,
 /// no crimson. Tokens and building blocks live in
-/// `design/vamp-sync-menu-handoff/VampSyncMenuStyle.swift`; this is the wiring.
+/// `Sources/HostApp/VampSyncMenuStyle.swift`; this is the wiring.
 /// Everything the old card panel could do stays reachable:
 /// - Status row (when not Ready): Stop / Start / Fix / Retry.
 /// - Network row: native menu, Local Wi-Fi or Tailscale.
@@ -738,6 +760,7 @@ private enum VampSyncPanelPage: Equatable {
     case home
     case devices
     case access
+    case diagnostics
 }
 
 private struct VampSyncCompanionPopover: View {
@@ -749,6 +772,7 @@ private struct VampSyncCompanionPopover: View {
     @ObservedObject private var fileTransferStore: HostFileTransferStore
     @ObservedObject private var fileTransferSettings: HostFileTransferSettingsStore
     @ObservedObject private var outgoingFileTransfer: HostOutgoingFileTransferController
+    let screenVisibleHeightProvider: () -> CGFloat
     let onClose: () -> Void
 
     @State private var page: VampSyncPanelPage = .home
@@ -760,25 +784,24 @@ private struct VampSyncCompanionPopover: View {
     @State private var hasRefreshedPairingNetwork = false
     @State private var copiedValue: String?
     @State private var deviceManagementError: String?
-    @State private var peerToRevoke: TrustedPeer?
-    /// A stop or restart that would end a live client session, waiting for confirmation.
-    @State private var pendingHostAction: PendingHostAction?
-    @State private var confirmsTerminalMode = false
+    @State private var diagnosticsExportStatus: String?
     @State private var framesPerSecond: Int?
     @State private var contentHeight: CGFloat = 0
     @State private var networkHovering = false
     @State private var dismissedIncomingHistoryID: UUID?
+    @State private var expiredIncomingHistoryID: UUID?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("vampSyncAppearance") private var appearance = VampSyncAppearance.system
     @AppStorage("host.remoteUnlock.enabled") private var remoteUnlockEnabled = false
+    @AppStorage("host.virtualDisplay.profilePreset") private var virtualDisplayPresetRaw = VirtualDisplayProfilePreset.widescreen16x9.rawValue
     @AppStorage(HostSessionTokenPolicy.legacyClientsDefaultsKey) private var allowLegacyClients = true
 
-    /// The panel is as tall as what it is showing, clamped to the current display's visible height.
+    /// The panel is as tall as what it is showing, clamped to the status button's display.
     private var scrollHeight: CGFloat {
         let screenCap = max(
             VampSyncCompanionDesign.minScrollHeight,
-            (NSScreen.main?.visibleFrame.height ?? 800) - 200
+            screenVisibleHeightProvider() - 200
         )
         let maxHeight = min(VampSyncCompanionDesign.maxScrollHeight, screenCap)
         return min(
@@ -787,10 +810,17 @@ private struct VampSyncCompanionPopover: View {
         )
     }
 
-    init(environment: HostAppEnvironment, updater: VampSyncUpdater, ageGate: DeclaredAgeRangeGateModel, onClose: @escaping () -> Void) {
+    init(
+        environment: HostAppEnvironment,
+        updater: VampSyncUpdater,
+        ageGate: DeclaredAgeRangeGateModel,
+        screenVisibleHeightProvider: @escaping () -> CGFloat = { NSScreen.main?.visibleFrame.height ?? 800 },
+        onClose: @escaping () -> Void
+    ) {
         self.environment = environment
         self.updater = updater
         self.ageGate = ageGate
+        self.screenVisibleHeightProvider = screenVisibleHeightProvider
         self.onClose = onClose
         _permissionsViewModel = ObservedObject(wrappedValue: environment.permissionsViewModel)
         _sessionCoordinator = ObservedObject(wrappedValue: environment.sessionCoordinator)
@@ -809,6 +839,7 @@ private struct VampSyncCompanionPopover: View {
                     case .home: VStack(alignment: .leading, spacing: 0) { homePage }.transition(.opacity)
                     case .devices: devicesPage.transition(.opacity)
                     case .access: accessPage.transition(.opacity)
+                    case .diagnostics: diagnosticsPage.transition(.opacity)
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: page)
@@ -837,6 +868,16 @@ private struct VampSyncCompanionPopover: View {
         )
         .task { await refresh() }
         .task { await sampleStreamingRate() }
+        .task(id: fileTransferStore.history.first?.id) {
+            guard let recent = fileTransferStore.history.first,
+                  recent.status == .completed else { return }
+            let remaining = 120 - Date().timeIntervalSince(recent.updatedAt)
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            guard !Task.isCancelled else { return }
+            expiredIncomingHistoryID = recent.id
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await permissionsViewModel.refresh(requestOSPromptIfNeeded: false) }
         }
@@ -850,45 +891,6 @@ private struct VampSyncCompanionPopover: View {
         // An approved device is saved after its prompt closes, once the session starts.
         .onChange(of: sessionCoordinator.phase) { _ in
             Task { await refreshPeers() }
-        }
-        .confirmationDialog(
-            "Turn on Terminal Mode?",
-            isPresented: $confirmsTerminalMode,
-            titleVisibility: .visible
-        ) {
-            Button("Turn On") { environment.setTerminalModeEnabled(true) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Paired devices, and the Safari terminal on this Mac's Tailscale address, will be able to open shells and run coding agents as you. Only turn it on if you use them.")
-        }
-        .confirmationDialog(
-            pendingHostAction == .restart ? "Restart Vamp Sync?" : "Stop hosting?",
-            isPresented: Binding(get: { pendingHostAction != nil }, set: { if !$0 { pendingHostAction = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button(pendingHostAction == .restart ? "Restart" : "Stop", role: .destructive) {
-                switch pendingHostAction {
-                case .restart: performRestart()
-                case .stop: Task { await environment.stopRuntime() }
-                case nil: break
-                }
-                pendingHostAction = nil
-            }
-            Button("Cancel", role: .cancel) { pendingHostAction = nil }
-        } message: {
-            Text("The connected device will be disconnected.")
-        }
-        .confirmationDialog(
-            "Revoke \(peerToRevoke?.displayName ?? "this device")?",
-            isPresented: Binding(get: { peerToRevoke != nil }, set: { if !$0 { peerToRevoke = nil } })
-        ) {
-            Button("Revoke", role: .destructive) {
-                if let peer = peerToRevoke { revoke(peer) }
-                peerToRevoke = nil
-            }
-            Button("Cancel", role: .cancel) { peerToRevoke = nil }
-        } message: {
-            Text("It is disconnected now and must be approved again before it can reconnect.")
         }
         .alert("Device update failed", isPresented: Binding(
             get: { deviceManagementError != nil },
@@ -969,6 +971,9 @@ private struct VampSyncCompanionPopover: View {
         VampSyncMenuRow(label: "Paired devices", value: pairedDevicesValue, accessory: .push) {
             page = .devices
         }
+        VampSyncMenuRow(label: "Connection diagnostics", value: diagnosticsSummaryValue, accessory: .push) {
+            page = .diagnostics
+        }
         if isClientAttached && !environment.runtimePolicy.isSandboxedDistribution && fileTransferSettings.isEnabled {
             VampSyncMenuRow(label: "Send file…", value: "to device") {
                 Task { @MainActor in
@@ -976,6 +981,17 @@ private struct VampSyncCompanionPopover: View {
                 }
             }
         }
+    }
+
+    private var diagnosticsSummaryValue: String {
+        let codec = environment.encoderPipeline.encoderDiagnostics.configuredCodec?.rawValue.uppercased()
+        if let fps = framesPerSecond, fps > 0, let codec {
+            return "\(codec) · \(fps) fps"
+        }
+        if tailscaleInfo != nil {
+            return "Tailscale"
+        }
+        return "LAN"
     }
 
     private func incomingFileApprovalSection(_ prompt: HostIncomingTransferPrompt) -> some View {
@@ -1087,6 +1103,7 @@ private struct VampSyncCompanionPopover: View {
                   recent.status == .completed,
                   recent.savedFileURL != nil,
                   recent.id != dismissedIncomingHistoryID,
+                  recent.id != expiredIncomingHistoryID,
                   Date().timeIntervalSince(recent.updatedAt) < 120 {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -1302,7 +1319,7 @@ private struct VampSyncCompanionPopover: View {
                         peer: peer,
                         actionTitle: "Revoke",
                         isDestructive: true,
-                        action: { peerToRevoke = peer }
+                        action: { confirmRevoke(peer) }
                     )
                     .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
                 }
@@ -1426,6 +1443,16 @@ private struct VampSyncCompanionPopover: View {
 
             if !environment.runtimePolicy.isSandboxedDistribution {
                 VampSyncMenuDivider()
+                VampSyncMenuRow(
+                    label: "Virtual display profile",
+                    value: (VirtualDisplayProfilePreset(rawValue: virtualDisplayPresetRaw) ?? .widescreen16x9).displayName
+                ) {
+                    cycleVirtualDisplayPreset()
+                }
+            }
+
+            if !environment.runtimePolicy.isSandboxedDistribution {
+                VampSyncMenuDivider()
                 accessToggleRow(
                     title: "File Transfer",
                     detail: "Allow paired devices to send and receive files during a session.",
@@ -1452,14 +1479,143 @@ private struct VampSyncCompanionPopover: View {
         }
     }
 
+    // MARK: Connection Diagnostics page
+
+    private var diagnosticsPage: some View {
+        let enc = environment.encoderPipeline.encoderDiagnostics
+        let latency = environment.frameLatencyTracker.snapshot()
+        let activePorts: String = {
+            var ports = [
+                "\(RemoteDesktopConstants.defaultSignalingPort)",
+                "\(RemoteDesktopConstants.defaultTLSSignalingPort) TLS",
+                "\(RemoteDesktopConstants.defaultDataPort) Data"
+            ]
+            if environment.browserControlStatus.running, let browserPort = environment.browserControlStatus.port {
+                ports.append("\(browserPort) Web")
+            }
+            return ports.joined(separator: " · ")
+        }()
+        let tailscaleText: String = {
+            if let info = tailscaleInfo {
+                return info.ipAddress
+            }
+            return "Disconnected"
+        }()
+        let streamText: String = {
+            let codec = enc.configuredCodec?.rawValue.uppercased() ?? "Idle"
+            let fps = framesPerSecond.map { "\($0) fps" } ?? "—"
+            return "\(codec) · \(fps)"
+        }()
+        let latencyText: String = {
+            if let stats = latency.captureToEncode {
+                return String(format: "p50 %.1f ms · p95 %.1f ms", stats.p50Ms, stats.p95Ms)
+            }
+            return "No samples yet"
+        }()
+
+        return VStack(alignment: .leading, spacing: 0) {
+            VampSyncMenuPageHeader(title: "Connection diagnostics", onBack: { page = .home }) {
+                Button(action: { Task { await refresh() } }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Refresh diagnostics")
+            }
+            VampSyncMenuDivider()
+            diagnosticInfoRow(label: "Active ports", value: activePorts)
+            VampSyncMenuDivider()
+            diagnosticInfoRow(label: "Tailscale", value: tailscaleText)
+            VampSyncMenuDivider()
+            diagnosticInfoRow(label: "Codec & rate", value: streamText)
+            VampSyncMenuDivider()
+            diagnosticInfoRow(label: "Encode latency", value: latencyText)
+            VampSyncMenuDivider()
+            VampSyncMenuRow(label: "Export support bundle…", value: "JSON") {
+                exportSupportBundle()
+            }
+            if let diagnosticsExportStatus {
+                Text(diagnosticsExportStatus)
+                    .font(VampSyncMenuFont.text(12))
+                    .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+                    .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private func diagnosticInfoRow(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(VampSyncMenuFont.text(12))
+                .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
+            Text(value)
+                .font(VampSyncMenuFont.mono(12))
+                .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+        .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
+    }
+
+    private func exportSupportBundle() {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "vamp-support-bundle.json"
+        panel.allowedContentTypes = [.json]
+        onClose()
+        panel.begin { response in
+            guard response == .OK, let targetURL = panel.url else { return }
+            let directory = targetURL.deletingLastPathComponent()
+            Task { @MainActor in
+                do {
+                    let exportedURL = try await environment.exportSupportBundle(to: directory)
+                    diagnosticsExportStatus = "Saved \(exportedURL.lastPathComponent)"
+                    NSWorkspace.shared.activateFileViewerSelecting([exportedURL])
+                } catch {
+                    diagnosticsExportStatus = "Export failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func cycleVirtualDisplayPreset() {
+        let selectable = VirtualDisplayProfilePreset.allCases.filter { $0 != .custom }
+        guard let current = VirtualDisplayProfilePreset(rawValue: virtualDisplayPresetRaw),
+              let index = selectable.firstIndex(of: current) else {
+            virtualDisplayPresetRaw = VirtualDisplayProfilePreset.widescreen16x9.rawValue
+            return
+        }
+        let next = selectable[(index + 1) % selectable.count]
+        virtualDisplayPresetRaw = next.rawValue
+    }
+
     private var statuses: [FriendlyPermissionStatus] { permissionsViewModel.statuses }
 
-    /// Turning it on lets paired devices run commands as this user, so it is confirmed first,
-    /// the same as in the menu bar's right-click menu.
+    /// Turning it on lets paired devices run commands as this user, so it is confirmed first
+    /// via a modal NSAlert so the transient popover never swallows the prompt.
     private var terminalModeBinding: Binding<Bool> {
         Binding(
             get: { environment.terminalModeEnabled },
-            set: { if $0 { confirmsTerminalMode = true } else { environment.setTerminalModeEnabled(false) } }
+            set: { enabled in
+                if !enabled {
+                    environment.setTerminalModeEnabled(false)
+                    return
+                }
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Turn on Terminal Mode?"
+                alert.informativeText = "Paired devices, and the Safari terminal on this Mac's Tailscale address, will be able to open shells and run coding agents as you. Only turn it on if you use them."
+                alert.addButton(withTitle: "Turn On")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    environment.setTerminalModeEnabled(true)
+                }
+            }
         )
     }
 
@@ -1497,6 +1653,7 @@ private struct VampSyncCompanionPopover: View {
             if isRuntimeActive { stop() } else { start() }
         }
         Button("Access…") { page = .access }
+        Button("Diagnostics…") { page = .diagnostics }
         Divider()
         Button("Refresh status") {
             Task { await refresh() }
@@ -1509,6 +1666,7 @@ private struct VampSyncCompanionPopover: View {
         Toggle("Allow Older Vamp Apps (unsealed token)", isOn: $allowLegacyClients)
         Divider()
         Button(VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…") {
+            onClose()
             updater.checkForUpdates()
         }
         .disabled(!updater.canCheckForUpdates)
@@ -1627,38 +1785,46 @@ private struct VampSyncCompanionPopover: View {
     // MARK: Actions
 
     private func start() {
-        guard !ageGate.isBlocked else { return }
+        guard !(ageGate.isPendingInitialCheck || ageGate.isBlocked) else { return }
         Task { await environment.startRuntimeIfNeeded() }
     }
 
-    private enum PendingHostAction: Identifiable {
-        case stop, restart
-        var id: Self { self }
+    private func confirmEndingClient(verb: String) -> Bool {
+        guard sessionCoordinator.connectedClientName != nil else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(verb) Vamp Sync?"
+        alert.informativeText = "The connected device will be disconnected."
+        alert.addButton(withTitle: verb)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Stopping or restarting while a client is connected ends its session; ask first.
+    /// Stopping or restarting while a client is connected ends its session; confirm via NSAlert
+    /// so dismissing the transient popover cannot cancel the dialog.
     private func stop() {
-        if sessionCoordinator.connectedClientName != nil {
-            pendingHostAction = .stop
-        } else {
-            Task { await environment.stopRuntime() }
-        }
+        guard confirmEndingClient(verb: "Stop") else { return }
+        Task { await environment.stopRuntime() }
     }
 
     private func restart() {
-        if sessionCoordinator.connectedClientName != nil {
-            pendingHostAction = .restart
-        } else {
-            performRestart()
-        }
-    }
-
-    private func performRestart() {
-        guard !ageGate.isBlocked else { return }
+        guard !(ageGate.isPendingInitialCheck || ageGate.isBlocked) else { return }
+        guard confirmEndingClient(verb: "Restart") else { return }
         Task {
             await environment.stopRuntime()
             await environment.startRuntimeIfNeeded()
         }
+    }
+
+    private func confirmRevoke(_ peer: TrustedPeer) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Revoke \(peer.displayName)?"
+        alert.informativeText = "It is disconnected now and must be approved again before it can reconnect."
+        alert.addButton(withTitle: "Revoke")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        revoke(peer)
     }
 
     private func copy(_ value: String) {

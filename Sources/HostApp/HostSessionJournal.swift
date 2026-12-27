@@ -44,6 +44,12 @@ final class HostSessionJournal: @unchecked Sendable {
         var payload: Data
     }
 
+    struct EventsPage: Equatable, Sendable {
+        var events: [Event]
+        var hasMore: Bool
+        var nextSequence: UInt64
+    }
+
     // MARK: - Configuration
 
     /// Per-session caps: keeps disk use bounded no matter how long an agent
@@ -51,6 +57,8 @@ final class HostSessionJournal: @unchecked Sendable {
     private let maxFileBytes = 2 * 1024 * 1024
     private let maxEventsOnCompact = 400
     private let flushInterval: TimeInterval = 2.0
+    private let retiredSequencesFileName = "retired_sequences.json"
+    private let maxRetiredSequences = 4096
 
     // MARK: - State
 
@@ -74,10 +82,12 @@ final class HostSessionJournal: @unchecked Sendable {
     func load() {
         queue.sync {
             do {
-                try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+                try Self.ensurePrivateDirectory(at: rootURL)
+                loadRetiredSequencesLocked()
                 let files = try FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
                     .filter { $0.pathExtension == "jsonl" }
                 for file in files {
+                    Self.applyPrivateFilePermissions(at: file)
                     guard let sessionID = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
                           let lastLine = Self.lastLine(of: file),
                           let event = try? JSONDecoder.journal().decode(Event.self, from: lastLine) else { continue }
@@ -113,10 +123,20 @@ final class HostSessionJournal: @unchecked Sendable {
 
     /// Events strictly after `afterSequence`, oldest first, capped at `limit`.
     func events(sessionID: UUID, after afterSequence: UInt64, limit: Int = 500) -> [Event] {
+        eventsPage(sessionID: sessionID, after: afterSequence, limit: limit).events
+    }
+
+    /// Paginated events strictly after `afterSequence`, oldest first, with truncation
+    /// flag and cursor so reconnecting clients never silently skip missed deltas.
+    func eventsPage(sessionID: UUID, after afterSequence: UInt64, limit: Int = 500) -> EventsPage {
         queue.sync {
             flushLocked(sessionID)
-            let all = readAllLocked(sessionID)
-            return all.filter { $0.sequence > afterSequence }.suffix(limit)
+            let boundedLimit = max(0, limit)
+            let filtered = readAllLocked(sessionID).filter { $0.sequence > afterSequence }
+            let slice = Array(filtered.prefix(boundedLimit))
+            let hasMore = filtered.count > slice.count
+            let nextSeq = slice.last?.sequence ?? afterSequence
+            return EventsPage(events: slice, hasMore: hasMore, nextSequence: nextSeq)
         }
     }
 
@@ -147,14 +167,55 @@ final class HostSessionJournal: @unchecked Sendable {
             flushTimers.removeValue(forKey: sessionID)
             pending.removeValue(forKey: sessionID)
             if let last = sequences.removeValue(forKey: sessionID) {
-                if retiredSequences.count >= 4096 { retiredSequences.removeAll() }
+                if retiredSequences.count >= maxRetiredSequences {
+                    let dropCount = retiredSequences.count - (maxRetiredSequences / 2)
+                    for key in retiredSequences.sorted(by: { $0.value < $1.value }).prefix(dropCount).map(\.key) {
+                        retiredSequences.removeValue(forKey: key)
+                    }
+                }
                 retiredSequences[sessionID] = max(last, retiredSequences[sessionID] ?? 0)
+                persistRetiredSequencesLocked()
             }
             try? FileManager.default.removeItem(at: fileURL(for: sessionID))
         }
     }
 
     // MARK: - Persistence
+
+    private var retiredSequencesURL: URL {
+        rootURL.appendingPathComponent(retiredSequencesFileName)
+    }
+
+    private func loadRetiredSequencesLocked() {
+        guard let data = try? Data(contentsOf: retiredSequencesURL),
+              let decoded = try? JSONDecoder().decode([String: UInt64].self, from: data) else { return }
+        for (key, value) in decoded {
+            if let id = UUID(uuidString: key) {
+                retiredSequences[id] = max(retiredSequences[id] ?? 0, value)
+            }
+        }
+        Self.applyPrivateFilePermissions(at: retiredSequencesURL)
+    }
+
+    private func persistRetiredSequencesLocked() {
+        let encoded = Dictionary(uniqueKeysWithValues: retiredSequences.map { ($0.key.uuidString, $0.value) })
+        guard let data = try? JSONEncoder().encode(encoded) else { return }
+        let temp = retiredSequencesURL.appendingPathExtension("tmp")
+        do {
+            try Self.ensurePrivateDirectory(at: rootURL)
+            try data.write(to: temp, options: .atomic)
+            Self.applyPrivateFilePermissions(at: temp)
+            if FileManager.default.fileExists(atPath: retiredSequencesURL.path) {
+                _ = try FileManager.default.replaceItemAt(retiredSequencesURL, withItemAt: temp)
+            } else {
+                try FileManager.default.moveItem(at: temp, to: retiredSequencesURL)
+            }
+            Self.applyPrivateFilePermissions(at: retiredSequencesURL)
+        } catch {
+            logger.warning("Failed to persist retired journal sequences: \(error.localizedDescription, privacy: .public)")
+            try? FileManager.default.removeItem(at: temp)
+        }
+    }
 
     private func fileURL(for sessionID: UUID) -> URL {
         rootURL.appendingPathComponent("\(sessionID.uuidString).jsonl")
@@ -177,18 +238,20 @@ final class HostSessionJournal: @unchecked Sendable {
 
     private func flushLocked(_ sessionID: UUID) {
         guard let events = pending[sessionID], !events.isEmpty else { return }
-        pending[sessionID] = []
         do {
-            try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            try Self.ensurePrivateDirectory(at: rootURL)
             let url = fileURL(for: sessionID)
             let handle = try FileHandle.orCreate(at: url)
+            defer { try? handle.close() }
             try handle.seekToEnd()
             for event in events {
                 var data = try JSONEncoder.journal().encode(event)
                 data.append(0x0A)
                 try handle.write(contentsOf: data)
             }
-            try handle.close()
+            try handle.synchronize()
+            pending[sessionID] = []
+            Self.applyPrivateFilePermissions(at: url)
             compactIfNeededLocked(sessionID)
         } catch {
             logger.warning("Journal flush failed for \(sessionID.uuidString): \(error.localizedDescription, privacy: .public)")
@@ -212,7 +275,9 @@ final class HostSessionJournal: @unchecked Sendable {
                 out.append(line)
             }
             try out.write(to: temp, options: .atomic)
+            Self.applyPrivateFilePermissions(at: temp)
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+            Self.applyPrivateFilePermissions(at: url)
             logger.info("Compacted journal for session \(sessionID.uuidString) to \(kept.count) events")
         } catch {
             logger.warning("Journal compaction failed: \(error.localizedDescription, privacy: .public)")
@@ -235,18 +300,60 @@ final class HostSessionJournal: @unchecked Sendable {
         return events
     }
 
+    /// Incremental tail-read that seeks backward from EOF in chunks so loading
+    /// the last sequence number never reads an entire multi-MB journal into memory.
     private static func lastLine(of url: URL) -> Data? {
-        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-        var end = data.index(before: data.endIndex)
-        while end > data.startIndex, data[end] == 0x0A { end = data.index(before: end) }
-        guard end > data.startIndex else { return nil }
-        var start = end
-        while start > data.startIndex {
-            let previous = data.index(before: start)
-            if data[previous] == 0x0A { break }
-            start = previous
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else { return nil }
+
+        let chunkSize: UInt64 = 4096
+        var position = fileSize
+        var buffer = Data()
+
+        while position > 0 {
+            let readSize = min(chunkSize, position)
+            position -= readSize
+            guard (try? handle.seek(toOffset: position)) != nil,
+                  let chunk = try? handle.read(upToCount: Int(readSize)),
+                  !chunk.isEmpty else { break }
+
+            buffer.insert(contentsOf: chunk, at: 0)
+
+            // Strip trailing newlines once at the end.
+            var end = buffer.endIndex
+            while end > buffer.startIndex, buffer[buffer.index(before: end)] == 0x0A {
+                end = buffer.index(before: end)
+            }
+            if end == buffer.startIndex {
+                buffer.removeAll()
+                continue
+            }
+            if end < buffer.endIndex {
+                buffer = Data(buffer[buffer.startIndex..<end])
+            }
+
+            if let newline = buffer.lastIndex(of: 0x0A) {
+                return Data(buffer[buffer.index(after: newline)..<buffer.endIndex])
+            }
+            if position == 0 {
+                return buffer
+            }
         }
-        return Data(data[start...end])
+        return nil
+    }
+
+    private static func ensurePrivateDirectory(at url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+    }
+
+    private static func applyPrivateFilePermissions(at url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 
@@ -267,12 +374,17 @@ private extension JSONDecoder {
 }
 
 private extension FileHandle {
-    /// Opens for writing, creating the file when it does not exist.
+    /// Opens for writing, creating the file with `0o600` permissions when it does not exist.
     static func orCreate(at url: URL) throws -> FileHandle {
-        if FileManager.default.fileExists(atPath: url.path) {
-            return try FileHandle(forWritingTo: url)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(
+                atPath: url.path,
+                contents: nil,
+                attributes: [.posixPermissions: 0o600]
+            )
+        } else {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
-        FileManager.default.createFile(atPath: url.path, contents: nil)
         return try FileHandle(forWritingTo: url)
     }
 }

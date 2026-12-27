@@ -25,6 +25,7 @@ public struct VideoFrameData: Sendable, Hashable {
     public enum VideoCodec: UInt8, Codable, Hashable, Sendable {
         case h264 = 0
         case hevc = 1
+        case av1 = 2
     }
 
     public init(

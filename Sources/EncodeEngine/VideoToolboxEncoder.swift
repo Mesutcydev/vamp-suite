@@ -24,13 +24,16 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
 
     private var session: VTCompressionSession?
     private var configuration: EncoderConfiguration?
+    private var sessionGeneration: UInt64 = 0
+    private var textSharpnessEnabled = false
+    private var consecutiveSessionRebuilds = 0
+    private static let maxConsecutiveSessionRebuilds = 3
     private weak var frameReceiver: (any EncodedFrameReceiver)?
 
     private var sequenceNumber: UInt64 = 0
-    /// Last bitrate the adaptive controller requested via `setBitrate`. Re-applied after a
-    /// session (re)build so a bitrate set while the session was momentarily nil (during
-    /// reconfigure) isn't silently lost — otherwise the rebuilt session starts at the
-    /// preset's full bitrate while the controller believes it's lower.
+    /// Last bitrate the adaptive controller requested via `setBitrate`. Reset in
+    /// `stopEncoding()` and at the start of `configure(...)` so a lowered rate from
+    /// an earlier session or preset never ratchets into a brand-new session.
     private var lastRequestedBitrate: Int?
     private var shouldForceNextFrameKeyframe = false
     /// Consecutive encode failures; a short run forces a keyframe to re-sync.
@@ -84,14 +87,25 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         dynamicRange: StreamDynamicRange,
         minLongEdge: Int
     ) async throws {
+        // Every new session/preset starts fresh so a congestion cut from a previous
+        // session cannot ratchet the new session down before it begins.
+        let useTextSharpness = lock.withLock { () -> Bool in
+            lastRequestedBitrate = nil
+            consecutiveSessionRebuilds = 0
+            return textSharpnessEnabled && VideoEncoderCapabilities.supportsHardwareHEVC444Encode
+        }
+
         func config(for codecChoice: EncodedFrameCodec) -> EncoderConfiguration {
-            EncoderConfiguration.forPreset(
+            let effectiveRange: StreamDynamicRange = (codecChoice == .h264) ? .sdr : dynamicRange
+            let enable444 = codecChoice == .hevc && effectiveRange == .sdr && useTextSharpness
+            return EncoderConfiguration.forPreset(
                 qualityPreset,
                 codec: codecChoice,
                 width: Int(display.pixelSize.width),
                 height: Int(display.pixelSize.height),
-                dynamicRange: codecChoice == .hevc ? dynamicRange : .sdr,
-                minLongEdge: minLongEdge
+                dynamicRange: effectiveRange,
+                minLongEdge: minLongEdge,
+                textSharpness: enable444
             )
         }
 
@@ -100,19 +114,31 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             try buildSession(configuration: cfg)
         } catch {
             // If the requested codec's session can't be created on this machine
-            // (e.g. no hardware HEVC encoder), fall back to H.264 so the session
-            // still starts rather than failing the whole connection.
-            guard codec == .hevc else {
+            // (e.g. no hardware AV1/HEVC encoder or HEVC 4:4:4 profile), fall back
+            // gracefully so the session still starts rather than failing entirely.
+            guard codec == .hevc || codec == .av1 else {
                 transition(to: .failed)
                 throw error
             }
-            logger.warning("HEVC encoder unavailable (\(error.localizedDescription, privacy: .public)); falling back to H.264")
-            cfg = config(for: .h264)
+            let fallbackCodec: EncodedFrameCodec = (codec == .av1 && VideoEncoderCapabilities.supportsHardwareHEVCEncode) ? .hevc : .h264
+            logger.warning("\(codec.rawValue.uppercased(), privacy: .public) encoder unavailable (\(error.localizedDescription, privacy: .public)); falling back to \(fallbackCodec.rawValue.uppercased(), privacy: .public)")
+            cfg = config(for: fallbackCodec)
             do {
                 try buildSession(configuration: cfg)
             } catch {
-                transition(to: .failed)
-                throw error
+                if fallbackCodec == .hevc {
+                    logger.warning("HEVC fallback also unavailable (\(error.localizedDescription, privacy: .public)); falling back to H.264")
+                    cfg = config(for: .h264)
+                    do {
+                        try buildSession(configuration: cfg)
+                    } catch {
+                        transition(to: .failed)
+                        throw error
+                    }
+                } else {
+                    transition(to: .failed)
+                    throw error
+                }
             }
         }
 
@@ -188,11 +214,14 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     }
 
     public func stopEncoding() async {
-        // Take the session out under the lock before invalidating, so a concurrent
-        // encodeSampleBuffer on the encode queue can't use a just-invalidated session.
+        // Take the session out under the lock before invalidating, advance generation
+        // so late flushed callbacks cannot emit stale frames, and reset bitrate ratchet.
         let s = lock.withLock { () -> VTCompressionSession? in
             let current = self.session
             self.session = nil
+            self.sessionGeneration &+= 1
+            self.lastRequestedBitrate = nil
+            self.consecutiveSessionRebuilds = 0
             return current
         }
         if let s {
@@ -211,6 +240,26 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         lock.withLock { shouldForceNextFrameKeyframe = true }
     }
 
+    public func setTextSharpness(_ enabled: Bool) {
+        lock.withLock { textSharpnessEnabled = enabled }
+    }
+
+    public func updateExpectedFrameRate(_ fps: Int) {
+        let clampedFPS = max(1, fps)
+        let snapshot = lock.withLock { () -> (VTCompressionSession?, EncoderConfiguration?) in
+            configuration?.expectedFrameRate = clampedFPS
+            return (session, configuration)
+        }
+        guard let session = snapshot.0 else { return }
+        setSessionProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate,
+                           value: NSNumber(value: clampedFPS), label: "ExpectedFrameRate")
+        if let cfg = snapshot.1 {
+            let maxDuration = Double(max(1, cfg.maxKeyframeInterval)) / Double(clampedFPS)
+            setSessionProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
+                               value: NSNumber(value: maxDuration), label: "MaxKeyFrameIntervalDuration")
+        }
+    }
+
     public func setBitrate(_ bps: Int) {
         guard bps > 0 else { return }
         // Remember the requested bitrate even when the session is momentarily nil
@@ -224,8 +273,8 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // VideoToolbox accepts dynamic AverageBitRate updates without
         // tearing down the session.  We mirror it into diagnostics so
         // the stats overlay reflects what's actually being encoded.
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
-                             value: NSNumber(value: bps))
+        setSessionProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+                           value: NSNumber(value: bps), label: "AverageBitRate")
         lock.withLock {
             _encoderDiagnostics.configuredBitrate = bps
         }
@@ -251,19 +300,22 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     // MARK: - Direct Encode (used by EncoderCaptureFrameBridge)
 
     public func encodeSampleBuffer(_ sampleBuffer: CMSampleBuffer) throws {
-        // Atomically read encoding-state + session under the lock so this background encode-queue
-        // call can't race a MainActor stopEncoding/buildSession that nils/invalidates the session.
-        let session: VTCompressionSession? = lock.withLock { _encoderState == .encoding ? self.session : nil }
-        guard let session else { throw EncoderError.notEncoding }
+        // Atomically snapshot state, session, generation, and configuration so this
+        // background encode call can't race a MainActor stopEncoding/buildSession or
+        // tag stale flushed frames with a newer session's metadata.
+        let snapshot = lock.withLock { () -> (VTCompressionSession, EncoderConfiguration, UInt64, Bool)? in
+            guard _encoderState == .encoding,
+                  let session = self.session,
+                  let cfg = self.configuration else { return nil }
+            let forceKF = shouldForceNextFrameKeyframe
+            if forceKF { shouldForceNextFrameKeyframe = false }
+            return (session, cfg, sessionGeneration, forceKF)
+        }
+        guard let (session, configSnapshot, generationSnapshot, forceKeyframe) = snapshot else {
+            throw EncoderError.notEncoding
+        }
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             throw EncoderError.noImageBuffer
-        }
-        let forceKeyframe = lock.withLock { () -> Bool in
-            if shouldForceNextFrameKeyframe {
-                shouldForceNextFrameKeyframe = false
-                return true
-            }
-            return false
         }
         let frameProperties: CFDictionary?
         if forceKeyframe {
@@ -273,16 +325,21 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let dur = CMSampleBufferGetDuration(sampleBuffer)
+        let fallbackDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, configSnapshot.expectedFrameRate)))
         let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: imageBuffer,
             presentationTimeStamp: pts,
-            duration: dur.isValid ? dur : CMTime(value: 1, timescale: 30),
+            duration: dur.isValid ? dur : fallbackDuration,
             frameProperties: frameProperties,
             infoFlagsOut: nil,
             outputHandler: { [weak self] status, _, sample in
                 guard let self else { return }
                 guard status == noErr, let sample else {
+                    if status == kVTInvalidSessionErr || status == kVTVideoEncoderMalfunctionErr {
+                        self.rebuildSessionAfterFatalError(status: status, failedGeneration: generationSnapshot)
+                        return
+                    }
                     // Previously swallowed silently. Record it, and after a short
                     // run of failures force the next frame to be a keyframe so the
                     // stream can re-sync instead of degrading unbounded.
@@ -296,29 +353,76 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
                     self.lock.unlock()
                     return
                 }
-                self.handleEncodedSample(sample)
+                self.handleEncodedSample(sample, generation: generationSnapshot, configSnapshot: configSnapshot)
             }
         )
         if status != noErr {
             lock.lock(); _encoderDiagnostics.encodeErrors += 1; lock.unlock()
+            if status == kVTInvalidSessionErr || status == kVTVideoEncoderMalfunctionErr {
+                rebuildSessionAfterFatalError(status: status, failedGeneration: generationSnapshot)
+            }
             throw EncoderError.vtError(status)
+        }
+    }
+
+    private func rebuildSessionAfterFatalError(status: OSStatus, failedGeneration: UInt64) {
+        let cfgToRebuild: EncoderConfiguration? = lock.withLock {
+            guard _encoderState == .encoding,
+                  sessionGeneration == failedGeneration,
+                  consecutiveSessionRebuilds < Self.maxConsecutiveSessionRebuilds,
+                  let cfg = configuration else { return nil }
+            consecutiveSessionRebuilds += 1
+            _encoderDiagnostics.encodeErrors += 1
+            return cfg
+        }
+        guard let cfgToRebuild else { return }
+        logger.warning("VideoToolbox session error (OSStatus \(status)); rebuilding session automatically")
+        do {
+            try buildSession(configuration: cfgToRebuild)
+            lock.withLock {
+                shouldForceNextFrameKeyframe = true
+                _encoderDiagnostics.reconfigureCount += 1
+            }
+        } catch {
+            logger.error("Automatic VideoToolbox session rebuild failed: \(error.localizedDescription, privacy: .public)")
+            transition(to: .failed)
         }
     }
 
     // MARK: - Session Setup
 
+    private func setSessionProperty(
+        _ session: VTCompressionSession,
+        key: CFString,
+        value: CFTypeRef?,
+        label: String,
+        ignoreUnsupported: Bool = false
+    ) {
+        let status = VTSessionSetProperty(session, key: key, value: value)
+        guard status != noErr else { return }
+        if ignoreUnsupported {
+            logger.debug("Optional VideoToolbox property \(label, privacy: .public) not applied (OSStatus \(status))")
+        } else {
+            logger.warning("VTSessionSetProperty(\(label, privacy: .public)) failed (OSStatus \(status))")
+        }
+    }
+
     private func buildSession(configuration: EncoderConfiguration) throws {
         let existing = lock.withLock { () -> VTCompressionSession? in
             let current = self.session
             self.session = nil
+            self.sessionGeneration &+= 1
             self.configuration = configuration
             return current
         }
         if let existing { VTCompressionSessionInvalidate(existing) }
 
-        let codecType: CMVideoCodecType = configuration.codec == .hevc
-            ? kCMVideoCodecType_HEVC
-            : kCMVideoCodecType_H264
+        let codecType: CMVideoCodecType
+        switch configuration.codec {
+        case .h264: codecType = kCMVideoCodecType_H264
+        case .hevc: codecType = kCMVideoCodecType_HEVC
+        case .av1:  codecType = VideoEncoderCapabilities.av1CodecType
+        }
 
         var newSession: VTCompressionSession?
         // Prefer Apple's media engine and the encoder's low-latency rate-control path.
@@ -351,15 +455,26 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             throw EncoderError.sessionCreationFailed(status)
         }
 
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_RealTime,               value: kCFBooleanTrue)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering,    value: kCFBooleanFalse)
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowTemporalCompression, value: kCFBooleanTrue)
+        setSessionProperty(created, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue, label: "RealTime")
+        setSessionProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse, label: "AllowFrameReordering")
+        setSessionProperty(created, key: kVTCompressionPropertyKey_AllowTemporalCompression, value: kCFBooleanTrue, label: "AllowTemporalCompression")
         // A live desktop stream must never build an unbounded look-ahead queue. One
         // frame absorbs scheduler jitter while still bounding encoder-added latency.
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxFrameDelayCount,       value: NSNumber(value: 1))
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate,       value: NSNumber(value: configuration.expectedFrameRate))
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,          value: NSNumber(value: configuration.averageBitrate))
-        VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval,     value: NSNumber(value: configuration.maxKeyframeInterval))
+        setSessionProperty(created, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 1), label: "MaxFrameDelayCount")
+        setSessionProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: configuration.expectedFrameRate), label: "ExpectedFrameRate")
+        setSessionProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: configuration.averageBitrate), label: "AverageBitRate")
+        setSessionProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: configuration.maxKeyframeInterval), label: "MaxKeyFrameInterval")
+        let maxKFDuration = Double(max(1, configuration.maxKeyframeInterval)) / Double(max(1, configuration.expectedFrameRate))
+        setSessionProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: maxKFDuration), label: "MaxKeyFrameIntervalDuration")
+
+        // Enable LTR & bounded reference buffer count where hardware supports them
+        // to improve packet-loss resilience on wireless/relay links.
+        if #available(macOS 12.0, *) {
+            setSessionProperty(created, key: kVTCompressionPropertyKey_EnableLTR, value: kCFBooleanTrue, label: "EnableLTR", ignoreUnsupported: true)
+        }
+        if #available(macOS 13.0, *) {
+            setSessionProperty(created, key: kVTCompressionPropertyKey_ReferenceBufferCount, value: NSNumber(value: 2), label: "ReferenceBufferCount", ignoreUnsupported: true)
+        }
 
         // NOTE: deliberately NOT setting kVTCompressionPropertyKey_DataRateLimits.
         // A hard peak cap clips keyframe/motion bursts and lowers quality. Rate is now
@@ -367,10 +482,12 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // fragmented for the unreliable channel, and the sender applies its own
         // backpressure — so a static peak cap only hurts quality.
 
-        VTSessionSetProperty(
+        setSessionProperty(
             created,
             key: kVTCompressionPropertyKey_ProfileLevel,
-            value: configuration.profileLevel as CFString
+            value: configuration.profileLevel as CFString,
+            label: "ProfileLevel",
+            ignoreUnsupported: configuration.textSharpness || configuration.codec == .av1
         )
 
         // The capture side explicitly normalizes SDR to sRGB/BT.709. Write the same
@@ -378,42 +495,50 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // the luma range and applies the intended transfer function instead of guessing
         // from an untagged stream. This is especially important for dark UI content,
         // where a range/profile mismatch is immediately visible as a faded veil.
-        VTSessionSetProperty(
+        setSessionProperty(
             created,
             key: kVTCompressionPropertyKey_ColorPrimaries,
             value: configuration.dynamicRange == .hdr10
                 ? kCVImageBufferColorPrimaries_ITU_R_2020
-                : kCVImageBufferColorPrimaries_ITU_R_709_2
+                : kCVImageBufferColorPrimaries_ITU_R_709_2,
+            label: "ColorPrimaries"
         )
-        VTSessionSetProperty(
+        setSessionProperty(
             created,
             key: kVTCompressionPropertyKey_TransferFunction,
             value: configuration.dynamicRange == .hdr10
                 ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
-                : kCVImageBufferTransferFunction_sRGB
+                : kCVImageBufferTransferFunction_sRGB,
+            label: "TransferFunction"
         )
-        VTSessionSetProperty(
+        setSessionProperty(
             created,
             key: kVTCompressionPropertyKey_YCbCrMatrix,
             value: configuration.dynamicRange == .hdr10
                 ? kCVImageBufferYCbCrMatrix_ITU_R_2020
-                : kCVImageBufferYCbCrMatrix_ITU_R_709_2
+                : kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            label: "YCbCrMatrix"
         )
 
         if configuration.dynamicRange == .hdr10 {
-            VTSessionSetProperty(
+            setSessionProperty(
                 created,
                 key: kVTCompressionPropertyKey_OutputBitDepth,
-                value: NSNumber(value: 10)
+                value: NSNumber(value: 10),
+                label: "OutputBitDepth"
             )
-            VTSessionSetProperty(
+            setSessionProperty(
                 created,
                 key: kVTCompressionPropertyKey_HDRMetadataInsertionMode,
-                value: kVTHDRMetadataInsertionMode_Auto
+                value: kVTHDRMetadataInsertionMode_Auto,
+                label: "HDRMetadataInsertionMode"
             )
         }
 
-        VTCompressionSessionPrepareToEncodeFrames(created)
+        let prepareStatus = VTCompressionSessionPrepareToEncodeFrames(created)
+        if prepareStatus != noErr {
+            logger.warning("VTCompressionSessionPrepareToEncodeFrames returned OSStatus \(prepareStatus)")
+        }
         // Assign the new session and read back any pending adaptive bitrate under the lock,
         // then apply it to the session *outside* the lock (VTSessionSetProperty must not run
         // while holding it). A nil value means the controller never lowered the rate, so the
@@ -423,17 +548,22 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             return self.lastRequestedBitrate
         }
         if let pendingBitrate, pendingBitrate > 0 {
-            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,
-                                 value: NSNumber(value: pendingBitrate))
+            setSessionProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,
+                               value: NSNumber(value: pendingBitrate), label: "AverageBitRate")
             lock.withLock { _encoderDiagnostics.configuredBitrate = pendingBitrate }
         }
     }
 
     // MARK: - Output Handling
 
-    private func handleEncodedSample(_ sampleBuffer: CMSampleBuffer) {
-        guard let cfg = lock.withLock({ configuration }),
-              let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+    private func handleEncodedSample(
+        _ sampleBuffer: CMSampleBuffer,
+        generation: UInt64,
+        configSnapshot cfg: EncoderConfiguration
+    ) {
+        let isCurrent = lock.withLock { sessionGeneration == generation }
+        guard isCurrent else { return }
+        guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
         let isKeyframe: Bool = {
             let notSync = CMGetAttachment(sampleBuffer,
@@ -481,12 +611,13 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             return n
         }
 
+        let fallbackDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, cfg.expectedFrameRate)))
         let frame = EncodedFrame(
             codec: cfg.codec,
             data: data,
             isKeyframe: isKeyframe,
             presentationTimestamp: pts,
-            duration: dur.isValid ? dur : CMTime(value: 1, timescale: 30),
+            duration: dur.isValid ? dur : fallbackDuration,
             width: cfg.width,
             height: cfg.height,
             sequenceNumber: seqNum,
@@ -542,6 +673,9 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
                     }
                 }
             }
+        case .av1:
+            // AV1 carries sequence header OBUs inline in the keyframe bitstream.
+            return nil
         }
         return result.isEmpty ? nil : result
     }

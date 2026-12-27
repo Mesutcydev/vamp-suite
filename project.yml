@@ -44,7 +44,8 @@ targetTemplates:
     deploymentTarget: "13.0"
     sources:
       - path: Sources/HostApp
-      - path: design/vamp-sync-menu-handoff/VampSyncMenuStyle.swift
+        excludes:
+          - Resources/BrowserControl
       - path: Resources/VampSync/ThirdPartyLicenses
         type: folder
         buildPhase: resources
@@ -289,6 +290,10 @@ targets:
   # which `@main` is active (HostApp.swift is guarded by `!VAMP_TERMINAL_HOST && !VAMP_MINI_HOST`).
   VampMiniHostApp:
     templates: [VampSyncBase]
+    sources:
+      - path: Sources/HostApp/Resources/BrowserControl
+        type: folder
+        buildPhase: resources
     settings:
       base:
         INFOPLIST_FILE: Configuration/VampMiniHost-Info.plist

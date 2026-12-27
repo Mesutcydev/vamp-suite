@@ -64,10 +64,14 @@ final class HostAgentSemanticService: @unchecked Sendable {
     }
 
     func handlePrompt(_ message: AgentPromptMessage) {
-        if let payload = try? JSONEncoder().encode(message) {
-            journal?.append(sessionID: message.sessionID, type: .agentPrompt, payload: payload)
-        }
         queue.async { [weak self] in self?._handlePrompt(message) }
+    }
+
+    /// Returns true while this service owns any active or tracked provider state for `sessionID`.
+    func hasSession(sessionID: UUID) -> Bool {
+        queue.sync {
+            states.keys.contains { $0.sessionID == sessionID }
+        }
     }
 
     func sessionDidEnd() {
@@ -112,11 +116,15 @@ final class HostAgentSemanticService: @unchecked Sendable {
             return
         }
         let previousSessionID = states[key]?.provider == message.provider ? states[key]?.providerSessionID : nil
+        // Claim the slot before journaling so rejected/busy prompts are never persisted.
         let task = Task { [weak self] in
             guard let self else { return }
             await self.run(message, workingDirectory: workingDirectory, previousSessionID: previousSessionID)
         }
         states[key] = State(provider: message.provider, providerSessionID: previousSessionID, task: task)
+        if let payload = try? JSONEncoder().encode(message) {
+            journal?.append(sessionID: message.sessionID, type: .agentPrompt, payload: payload)
+        }
     }
 
     private func run(_ message: AgentPromptMessage, workingDirectory: String, previousSessionID: String?) async {
@@ -229,12 +237,35 @@ final class HostAgentSemanticService: @unchecked Sendable {
         } onCancel: {
             Self.stopLeftoverProcess(process)
         }
-        // Closing the host-side read ends unblocks `availableData` if a
-        // leftover child still holds the write end after the launcher exits.
-        try? output.fileHandleForReading.close()
-        try? error.fileHandleForReading.close()
-        await withCheckedContinuation { continuation in
-            drains.notify(queue: queue) { continuation.resume() }
+        // Wait for pipe readers to observe EOF cleanly instead of closing live
+        // FileHandles cross-thread while `availableData` may still be reading.
+        let drainsFinished: Bool = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            final class DrainGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var resumed = false
+                private let continuation: CheckedContinuation<Bool, Never>
+                init(_ continuation: CheckedContinuation<Bool, Never>) {
+                    self.continuation = continuation
+                }
+                func finish(_ ok: Bool) {
+                    lock.lock()
+                    let shouldResume = !resumed
+                    resumed = true
+                    lock.unlock()
+                    if shouldResume {
+                        continuation.resume(returning: ok)
+                    }
+                }
+            }
+            let gate = DrainGate(continuation)
+            drains.notify(queue: queue) { gate.finish(true) }
+            queue.asyncAfter(deadline: .now() + 2.0) { gate.finish(false) }
+        }
+        if drainsFinished {
+            try? output.fileHandleForReading.close()
+            try? error.fileHandleForReading.close()
+        } else {
+            Self.stopLeftoverProcess(process)
         }
         let stderrData = capturedError.value
         consumeFinal(adapter: adapter, message: message, key: key, outcome: outcome)
@@ -433,8 +464,12 @@ final class HostAgentSemanticService: @unchecked Sendable {
     }
 
     private static func validateHomePath(_ path: String) -> String? {
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL.path
-        let value = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL.path
+        let value = URL(fileURLWithPath: path, isDirectory: true)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL.path
         guard value == home || value.hasPrefix(home + "/") else { return nil }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: value, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }

@@ -212,11 +212,20 @@ private func runTailscaleCommand(_ arguments: [String]) -> String? {
     }
 
     // The CLI sometimes prints diagnostic text on stdout while still exiting 0
-    // (e.g. "not running"). Reject obvious non-data outputs so we don't poison UI.
-    let normalized = output.lowercased()
-    let looksLikeError = ["error", "failed", "not running", "permission denied", "cannot", "unable"]
-        .contains { normalized.contains($0) }
-    if looksLikeError { return nil }
+    // (e.g. "not running"). Reject obvious non-data outputs so we don't poison UI,
+    // but skip substring matching on valid JSON payloads so peer hostnames such as
+    // "error-mac" or "cannot-sleep" aren't rejected.
+    let expectsJSON = arguments.contains("--json")
+    if expectsJSON {
+        guard (try? JSONSerialization.jsonObject(with: Data(output.utf8))) is [String: Any] else {
+            return nil
+        }
+    } else {
+        let normalized = output.lowercased()
+        let looksLikeError = ["error", "failed", "not running", "permission denied", "cannot", "unable"]
+            .contains { normalized.contains($0) }
+        if looksLikeError { return nil }
+    }
 
     return output
 }

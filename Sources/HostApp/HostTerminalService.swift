@@ -89,6 +89,10 @@ final class HostTerminalService: @unchecked Sendable {
     /// per-client instances.
     var journal: HostSessionJournal?
 
+    /// Companion agent-semantic service so terminal teardown does not prune a
+    /// session record/journal that still owns an active agent run.
+    weak var agentSemanticService: HostAgentSemanticService?
+
     init(workspaceService: HostWorkspaceService? = nil, detachedRetentionSeconds: Double = 6 * 60 * 60) {
         self.workspaceService = workspaceService
         self.detachedRetentionSeconds = detachedRetentionSeconds
@@ -276,7 +280,7 @@ final class HostTerminalService: @unchecked Sendable {
                     rows: existing.rows,
                     lastSequence: existing.outputSequence,
                     state: .running,
-                    createdAt: Date(),
+                    createdAt: existing.createdAt,
                     lastActivityAt: Date()
                 ),
                 sessionID: existing.sessionID
@@ -382,6 +386,7 @@ final class HostTerminalService: @unchecked Sendable {
         }
 
         // Parent — record the session and start pumps.
+        let openedAt = Date()
         let session = ActiveSession(
             sessionID: message.sessionID,
             terminalID: message.terminalID,
@@ -391,12 +396,26 @@ final class HostTerminalService: @unchecked Sendable {
             rows: rows,
             workspaceID: message.workspaceID,
             workingDirectory: workingDirectory,
-            outputSequence: 0
+            outputSequence: 0,
+            createdAt: openedAt
         )
         activeTerminals[session.terminalID] = session
         logger.info("Spawned PTY shell pid=\(pid) for terminal \(message.terminalID.uuidString)")
         registry?.upsertSession(session.sessionID)
-        if let payload = try? JSONEncoder().encode(message) {
+        // Never persist startup commands or launch arguments in the durable journal.
+        let sanitizedOpen = TerminalOpenMessage(
+            sessionID: message.sessionID,
+            terminalID: message.terminalID,
+            cols: cols,
+            rows: rows,
+            term: message.term,
+            startupCommand: nil,
+            workspaceID: message.workspaceID,
+            workingDirectory: workingDirectory,
+            launchExecutable: message.launchExecutable,
+            launchArguments: []
+        )
+        if let payload = try? JSONEncoder().encode(sanitizedOpen) {
             journal?.append(sessionID: session.sessionID, type: .terminalOpened, payload: payload)
         }
         registry?.recordTerminalOpened(
@@ -408,8 +427,8 @@ final class HostTerminalService: @unchecked Sendable {
                 rows: session.rows,
                 lastSequence: 0,
                 state: .running,
-                createdAt: Date(),
-                lastActivityAt: Date()
+                createdAt: openedAt,
+                lastActivityAt: openedAt
             ),
             sessionID: session.sessionID
         )
@@ -560,8 +579,14 @@ final class HostTerminalService: @unchecked Sendable {
         guard activeTerminals[session.terminalID] === session else { return }
         activeTerminals.removeValue(forKey: session.terminalID)
 
-        session.readSource?.cancel()
-        session.readSource = nil
+        if let readSource = session.readSource {
+            // `close(masterFD)` runs inside the cancel handler once DispatchSource
+            // has stopped touching the descriptor.
+            readSource.cancel()
+            session.readSource = nil
+        } else {
+            session.closeMasterFDIfNeeded()
+        }
         // Keep the reaper alive after teardown so the SIGHUP'd child is still
         // collected by waitpid instead of becoming a zombie. Its completion
         // observes that the terminal was removed and does not send a second
@@ -571,11 +596,20 @@ final class HostTerminalService: @unchecked Sendable {
         // whole group so tmux, screen, and agent children do not survive a
         // tab close or connection teardown as orphaned processes. Keep the
         // direct-child fallback for shells started without that guarantee.
+        // Escalate SIGHUP -> SIGKILL after a short grace period on explicit teardown.
         if session.childPID > 0 {
-            _ = kill(-session.childPID, SIGHUP)
-            _ = kill(session.childPID, SIGHUP)
+            let pid = session.childPID
+            _ = kill(-pid, SIGHUP)
+            _ = kill(pid, SIGHUP)
+            queue.asyncAfter(deadline: .now() + 2.0) {
+                var status: Int32 = 0
+                let waited = waitpid(pid, &status, WNOHANG)
+                if waited == 0 {
+                    _ = kill(-pid, SIGKILL)
+                    _ = kill(pid, SIGKILL)
+                }
+            }
         }
-        close(session.masterFD)
 
         registry?.markTerminalReaped(
             sessionID: session.sessionID,
@@ -587,11 +621,7 @@ final class HostTerminalService: @unchecked Sendable {
             terminalID: session.terminalID,
             reason: reason
         )
-        let sessionStillHasTerminals = activeTerminals.values.contains { $0.sessionID == session.sessionID }
-        if !sessionStillHasTerminals {
-            registry?.removeSession(session.sessionID)
-            journal?.remove(sessionID: session.sessionID)
-        }
+        scheduleReapedRetentionCleanupIfNeeded(sessionID: session.sessionID)
 
         if notifyClient {
             sendCloseNotice(
@@ -632,7 +662,9 @@ final class HostTerminalService: @unchecked Sendable {
                 self._teardown(session, reason: "read-error: \(err)", notifyClient: true)
             }
         }
-        source.setCancelHandler { /* fd closed by _teardown */ }
+        source.setCancelHandler { [weak session] in
+            session?.closeMasterFDIfNeeded()
+        }
         source.resume()
     }
 
@@ -742,19 +774,19 @@ final class HostTerminalService: @unchecked Sendable {
                   session.terminalID == terminalID else { return }
             self.logger.info("Child pid=\(session.childPID) exited (code=\(exitCode ?? -1), signal=\(signal ?? -1))")
             self.activeTerminals.removeValue(forKey: terminalID)
-            session.readSource?.cancel()
-            close(session.masterFD)
+            if let readSource = session.readSource {
+                readSource.cancel()
+                session.readSource = nil
+            } else {
+                session.closeMasterFDIfNeeded()
+            }
             self.registry?.markTerminalReaped(
                 sessionID: sessionID,
                 terminalID: terminalID,
                 lastSequence: session.outputSequence
             )
             self.journalTerminalClosed(sessionID: sessionID, terminalID: terminalID, reason: "shell-exited")
-            let sessionStillHasTerminals = self.activeTerminals.values.contains { $0.sessionID == sessionID }
-            if !sessionStillHasTerminals {
-                self.registry?.removeSession(sessionID)
-                self.journal?.remove(sessionID: sessionID)
-            }
+            self.scheduleReapedRetentionCleanupIfNeeded(sessionID: sessionID)
             self.sendCloseNotice(
                 sessionID: sessionID,
                 terminalID: terminalID,
@@ -762,6 +794,33 @@ final class HostTerminalService: @unchecked Sendable {
                 signal: signal,
                 reason: "shell-exited"
             )
+        }
+    }
+
+    /// Keeps `.reaped` session records and journals until `detachedRetentionSeconds`
+    /// elapses, and verifies neither terminals nor `agentSemanticService` still own
+    /// the session before removing them.
+    private func scheduleReapedRetentionCleanupIfNeeded(sessionID: UUID) {
+        let hasLiveTerminal = activeTerminals.values.contains { $0.sessionID == sessionID }
+        guard !hasLiveTerminal else { return }
+        if agentSemanticService?.hasSession(sessionID: sessionID) == true { return }
+        let retention = detachedRetentionSeconds
+        queue.asyncAfter(deadline: .now() + retention) { [weak self] in
+            guard let self else { return }
+            let stillHasTerminal = self.activeTerminals.values.contains { $0.sessionID == sessionID }
+            guard !stillHasTerminal else { return }
+            if self.agentSemanticService?.hasSession(sessionID: sessionID) == true { return }
+            guard let record = self.registry?.sessionRecord(sessionID), record.state == .reaped else {
+                // If no registry is attached, still defer journal cleanup only if no terminals/agents own it.
+                if self.registry == nil {
+                    self.journal?.remove(sessionID: sessionID)
+                }
+                return
+            }
+            if Date().timeIntervalSince(record.lastActivityAt) >= retention {
+                self.registry?.removeSession(sessionID)
+                self.journal?.remove(sessionID: sessionID)
+            }
         }
     }
 
@@ -1015,11 +1074,13 @@ final class HostTerminalService: @unchecked Sendable {
         let sessionID: UUID
         let terminalID: UUID
         let masterFD: Int32
+        private var masterFDClosed = false
         let childPID: pid_t
         var cols: UInt16
         var rows: UInt16
         let workspaceID: UUID?
         let workingDirectory: String
+        let createdAt: Date
         var outputSequence: UInt64
         var budgetWindowStart = Date()
         var budgetSpent = 0
@@ -1043,7 +1104,8 @@ final class HostTerminalService: @unchecked Sendable {
             rows: UInt16,
             workspaceID: UUID?,
             workingDirectory: String,
-            outputSequence: UInt64
+            outputSequence: UInt64,
+            createdAt: Date = Date()
         ) {
             self.sessionID = sessionID
             self.terminalID = terminalID
@@ -1053,7 +1115,14 @@ final class HostTerminalService: @unchecked Sendable {
             self.rows = rows
             self.workspaceID = workspaceID
             self.workingDirectory = workingDirectory
+            self.createdAt = createdAt
             self.outputSequence = outputSequence
+        }
+
+        func closeMasterFDIfNeeded() {
+            guard !masterFDClosed else { return }
+            masterFDClosed = true
+            close(masterFD)
         }
     }
 }

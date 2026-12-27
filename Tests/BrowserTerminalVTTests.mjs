@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
-const sourcePath = join(testDirectory, '..', 'Sources', 'HostApp', 'HostBrowserControlService.swift');
-const source = await readFile(sourcePath, 'utf8');
+const spaPath = join(testDirectory, '..', 'Sources', 'HostApp', 'Resources', 'BrowserControl', 'index.html');
+const swiftPath = join(testDirectory, '..', 'Sources', 'HostApp', 'HostBrowserControlService.swift');
+const source = (await readFile(spaPath, 'utf8')) + '\n' + (await readFile(swiftPath, 'utf8'));
 assert.match(source, /vampResponsePresentation[\s\S]*?Shell ready\. Type a command here or open Terminal for direct control\./, 'ready shells render an explicit usable state');
 assert.match(source, /value\.type === 'ready'[\s\S]*?vampRefreshTerminalCard/, 'terminalReady synchronously refreshes the stable response card');
 

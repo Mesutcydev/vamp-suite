@@ -78,18 +78,15 @@ public final class LoginWindowInputService {
         // Resolve the entire input before posting anything. Never fall back to a
         // different character or log the character that could not be represented.
         let keys = try resolveKeys(password)
-        guard var selectAll = try resolveKeys("a").first else {
-            throw InputInjectionError.platformBridgeFailed("Mac keyboard layout is unavailable")
-        }
-        selectAll.modifiers.insert(.command)
-        // Cmd+A is a shortcut, not text input. Do not attach the mapped character
-        // to it or loginwindow may treat the Unicode payload as an inserted "a".
-        selectAll.unicodeString = nil
+        // Always use ANSI virtual key code 0 (with Command, no Unicode payload) for
+        // Cmd+A so loginwindow's select-all stays independent of IME or non-Latin layouts.
+        let selectAll = Key(code: 0, modifiers: [.command], unicodeString: nil)
 
         // Space wakes/reveals the login form. If it lands in the field, the clear
         // below removes it along with any partial entry from a previous attempt.
         try await stroke(Key(code: 49))
-        try await sleep(.milliseconds(750))
+        let wakeDelay: Duration = Self.adaptiveWakeDelay()
+        try await sleep(wakeDelay)
         try await stroke(selectAll)
         try await stroke(Key(code: 51))
         try await sleep(.milliseconds(100))
@@ -99,6 +96,16 @@ public final class LoginWindowInputService {
         }
         try await sleep(.milliseconds(100))
         try await stroke(Key(code: 36))
+    }
+
+    private static func adaptiveWakeDelay() -> Duration {
+        // Give a sleeping display slightly more time to present loginwindow while
+        // keeping the standard 750 ms wake window when the display is already awake.
+        let mainDisplay = CGMainDisplayID()
+        if mainDisplay != kCGNullDirectDisplay && CGDisplayIsAsleep(mainDisplay) != 0 {
+            return .milliseconds(1_250)
+        }
+        return .milliseconds(750)
     }
 
     private func checkCanType() throws {
@@ -125,8 +132,13 @@ public final class LoginWindowInputService {
     }
 
     static func keysForCurrentLayout(_ text: String) throws -> [Key] {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let rawData = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+        // Prefer the active keyboard layout when it exposes Unicode layout data, and
+        // fall back to the ASCII-capable layout when an IME source omits it.
+        let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+        let rawData = source.flatMap { TISGetInputSourceProperty($0, kTISPropertyUnicodeKeyLayoutData) }
+            ?? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()
+                .flatMap { TISGetInputSourceProperty($0.takeRetainedValue(), kTISPropertyUnicodeKeyLayoutData) }
+        guard let rawData else {
             throw InputInjectionError.platformBridgeFailed("Mac keyboard layout is unavailable")
         }
         let data = Unmanaged<CFData>.fromOpaque(rawData).takeUnretainedValue()
@@ -143,6 +155,9 @@ public final class LoginWindowInputService {
             (UInt32(optionKey >> 8), .option),
             (UInt32((shiftKey | optionKey) >> 8), [.shift, .option])
         ]
+        // Pass kUCKeyTranslateNoDeadKeysMask so dead-key layouts (e.g. Option+E/N) don't
+        // leave dangling combining state inside loginwindow's secure text field.
+        let translateOptions = OptionBits(kUCKeyTranslateNoDeadKeysMask)
         var mapping: [String: Key] = [:]
         for (carbonFlags, flags) in modifiers {
             for code: UInt16 in 0..<128 {
@@ -151,7 +166,7 @@ public final class LoginWindowInputService {
                 var units = [UniChar](repeating: 0, count: 8)
                 let result = UCKeyTranslate(
                     layout, code, UInt16(kUCKeyActionDown), carbonFlags,
-                    UInt32(LMGetKbdType()), 0, &deadKeyState,
+                    UInt32(LMGetKbdType()), translateOptions, &deadKeyState,
                     units.count, &count, &units
                 )
                 guard result == noErr, deadKeyState == 0, count > 0 else { continue }

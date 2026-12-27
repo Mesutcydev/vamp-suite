@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Permissions
 import SharedProtocol
@@ -31,16 +32,26 @@ final class HostFileTransferSettingsStore: ObservableObject {
 
     private let defaults: UserDefaults
     private let supportsDefaultDownloadsFallback: Bool
+    private let enforceDisabled: Bool
     private var saveLocationBookmark: Data?
 
-    init(defaults: UserDefaults = .standard, supportsDefaultDownloadsLocation: Bool) {
+    init(
+        defaults: UserDefaults = .standard,
+        supportsDefaultDownloadsLocation: Bool,
+        enforceDisabled: Bool = false
+    ) {
         self.defaults = defaults
         self.supportsDefaultDownloadsFallback = supportsDefaultDownloadsLocation
-        self.isEnabled = defaults.object(forKey: Keys.isEnabled) as? Bool ?? true
+        self.enforceDisabled = enforceDisabled
+        self.isEnabled = enforceDisabled ? false : (defaults.object(forKey: Keys.isEnabled) as? Bool ?? true)
         self.maxFileSizeMB = max(1, defaults.object(forKey: Keys.maxFileSizeMB) as? Int ?? 100)
         self.requireConfirmation = defaults.object(forKey: Keys.requireConfirmation) as? Bool ?? true
         self.saveLocationBookmark = defaults.data(forKey: Keys.saveLocationBookmark)
         self.saveLocationPath = defaults.string(forKey: Keys.saveLocationPath)
+    }
+
+    var isEffectivelyEnabled: Bool {
+        !enforceDisabled && isEnabled
     }
 
     var maxFileSizeBytes: Int64 {
@@ -188,7 +199,8 @@ final class HostFileTransferStore: ObservableObject {
         }
     }
 
-    func resolvePrompt(approved: Bool) {
+    func resolvePrompt(approved: Bool, id: UUID? = nil) {
+        if let id, pendingPrompt?.id != id { return }
         pendingPrompt = nil
         promptContinuation?.resume(returning: approved)
         promptContinuation = nil
@@ -234,6 +246,7 @@ actor HostFileTransferManager {
     struct Configuration {
         var chunkTimeoutSeconds: TimeInterval = 15
         var maxChunkSizeBytes: Int = 32 * 1024
+        var maxConcurrentTransfers: Int = 4
     }
 
     private struct IncomingTransferState {
@@ -314,6 +327,10 @@ actor HostFileTransferManager {
             await sendResponse(rejectEnvelope(reason: "Another incoming transfer is awaiting approval on this Mac.", offer: offer))
             return
         }
+        guard activeTransfers.count < configuration.maxConcurrentTransfers else {
+            await sendResponse(rejectEnvelope(reason: "Too many active incoming transfers on this Mac.", offer: offer))
+            return
+        }
 
         guard offer.fileSize >= 0 else {
             await sendResponse(errorEnvelope(code: "invalid_file_size", message: "Invalid file size.", offer: offer))
@@ -322,7 +339,7 @@ actor HostFileTransferManager {
 
         let settingsSnapshot = await MainActor.run {
             (
-                isEnabled: settings.isEnabled,
+                isEnabled: settings.isEffectivelyEnabled,
                 maxBytes: settings.maxFileSizeBytes,
                 requireConfirmation: settings.requireConfirmation,
                 destinationDescription: settings.effectiveSaveLocationDisplayName
@@ -365,9 +382,11 @@ actor HostFileTransferManager {
             // continuation would otherwise never resume), auto-decline so pendingApprovalTransferID
             // can't get stuck and block ALL future incoming transfers until an app restart.
             // resolvePrompt() is nil-guarded, so this can't double-resume a user's real decision.
+            let transferID = offer.transferID
             let approvalTimeout = Task { [store] in
                 try? await Task.sleep(nanoseconds: 120_000_000_000)
-                await store.resolvePrompt(approved: false)
+                guard !Task.isCancelled else { return }
+                await store.resolvePrompt(approved: false, id: transferID)
             }
             let approved = await store.requestApproval(for: prompt)
             approvalTimeout.cancel()
@@ -403,11 +422,7 @@ actor HostFileTransferManager {
                 fileName: sanitizedName
             )
             let tempURL = scopedDirectory.url.appendingPathComponent(".\(offer.transferID.uuidString).partial", isDirectory: false)
-            if FileManager.default.fileExists(atPath: tempURL.path) {
-                try FileManager.default.removeItem(at: tempURL)
-            }
-            FileManager.default.createFile(atPath: tempURL.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: tempURL)
+            let handle = try Self.createExclusiveTempFile(at: tempURL)
             let state = IncomingTransferState(
                 offer: offer,
                 sanitizedFileName: sanitizedName,
@@ -686,8 +701,12 @@ actor HostFileTransferManager {
 
         do {
             try state.fileHandle.close()
-            try FileManager.default.moveItem(at: state.tempURL, to: state.finalURL)
-            Self.markQuarantined(state.finalURL)
+            let savedURL = try Self.moveAtomicallyToUniqueDestination(
+                from: state.tempURL,
+                directory: state.destinationDirectory.url,
+                preferredFileName: state.sanitizedFileName
+            )
+            Self.markQuarantined(savedURL)
             state.timeoutTask?.cancel()
             activeTransfers[complete.transferID] = nil
             if state.destinationDirectory.stopAccessing {
@@ -700,7 +719,7 @@ actor HostFileTransferManager {
                     id: complete.transferID,
                     fileName: state.sanitizedFileName,
                     destinationDescription: destinationDescription,
-                    savedFileURL: state.finalURL,
+                    savedFileURL: savedURL,
                     status: .completed,
                     transferredBytes: state.bytesReceived,
                     totalBytes: state.offer.fileSize,
@@ -802,7 +821,7 @@ actor HostFileTransferManager {
         let timeoutNanoseconds = UInt64(self.configuration.chunkTimeoutSeconds * 1_000_000_000)
         state.timeoutTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             // The transfer may have completed (and been removed) while this task was scheduled to
             // run. Skip the failure path if so — avoids a redundant cleanup + duplicate error response.
             guard await self.isTransferActive(transferID) else { return }
@@ -901,6 +920,54 @@ actor HostFileTransferManager {
         let unique = UUID().uuidString
         let fallbackName = ext.isEmpty ? "\(stem) \(unique)" : "\(stem) \(unique).\(ext)"
         return directory.appendingPathComponent(fallbackName, isDirectory: false)
+    }
+
+    private static func createExclusiveTempFile(at url: URL) throws -> FileHandle {
+        let fd = Darwin.open(url.path, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY, 0o600)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    private static func moveAtomicallyToUniqueDestination(
+        from tempURL: URL,
+        directory: URL,
+        preferredFileName: String
+    ) throws -> URL {
+        let baseURL = directory.appendingPathComponent(preferredFileName, isDirectory: false)
+        let stem = baseURL.deletingPathExtension().lastPathComponent
+        let ext = baseURL.pathExtension
+        var counter = 1
+        while counter <= 10_000 {
+            let candidateName: String
+            if counter == 1 {
+                candidateName = preferredFileName
+            } else {
+                candidateName = ext.isEmpty ? "\(stem) \(counter)" : "\(stem) \(counter).\(ext)"
+            }
+            let candidate = directory.appendingPathComponent(candidateName, isDirectory: false)
+            // `link(2)` fails atomically with EEXIST if another transfer won the name.
+            if Darwin.link(tempURL.path, candidate.path) == 0 {
+                _ = Darwin.unlink(tempURL.path)
+                return candidate
+            }
+            if errno == EEXIST {
+                counter += 1
+                continue
+            }
+            // Fall back to `moveItem` if hard links aren't supported on the target volume.
+            if !FileManager.default.fileExists(atPath: candidate.path) {
+                try FileManager.default.moveItem(at: tempURL, to: candidate)
+                return candidate
+            }
+            counter += 1
+        }
+        let unique = UUID().uuidString
+        let fallbackName = ext.isEmpty ? "\(stem) \(unique)" : "\(stem) \(unique).\(ext)"
+        let fallback = directory.appendingPathComponent(fallbackName, isDirectory: false)
+        try FileManager.default.moveItem(at: tempURL, to: fallback)
+        return fallback
     }
 
     private func sanitizeFileName(_ fileName: String) -> String {

@@ -1,6 +1,7 @@
 #if os(macOS)
 import CaptureEngine
 import CoreMedia
+import Diagnostics
 import EncodeEngine
 import os
 
@@ -21,6 +22,8 @@ final class EncoderCaptureFrameBridge: CaptureFrameReceiver, @unchecked Sendable
     var sampleBufferMirroringHandler: (@Sendable (CMSampleBuffer, String) -> Void)?
     /// Bytes waiting in the video send queue. While it is deep, the newest frame waits here.
     var queuedVideoBytes: (@Sendable () -> UInt64)?
+    /// Optional latency telemetry tracker; records `.capture` before handing frames to the encoder.
+    var frameLatencyTracker: FrameLatencyTracker?
 
     init(encoder: VideoToolboxEncoder) {
         self.encoder = encoder
@@ -78,6 +81,15 @@ final class EncoderCaptureFrameBridge: CaptureFrameReceiver, @unchecked Sendable
 
     private func drainLatestFrames() {
         while true {
+            let hasPending = lock.withLock { () -> Bool in
+                if pendingFrame == nil {
+                    drainScheduled = false
+                    return false
+                }
+                return true
+            }
+            guard hasPending else { return }
+
             // Keep the newest frame rather than dropping it: the screen may go still right
             // after, and no later capture would replace a stale picture on the client.
             if encoder.isEncoding, let queuedVideoBytes,
@@ -101,6 +113,10 @@ final class EncoderCaptureFrameBridge: CaptureFrameReceiver, @unchecked Sendable
             }
             guard let (sampleBuffer, _) = next else { return }
             guard encoder.isEncoding else { continue }
+            if let tracker = frameLatencyTracker {
+                let seq = encoder.encoderDiagnostics.encodedFrames
+                tracker.recordStage(.capture, sequenceNumber: seq, displayID: 0)
+            }
             do {
                 try encoder.encodeSampleBuffer(sampleBuffer)
             } catch {

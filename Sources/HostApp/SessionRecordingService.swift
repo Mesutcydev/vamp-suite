@@ -14,6 +14,10 @@ final class SessionRecordingService: ObservableObject, @unchecked Sendable {
     @Published private(set) var state: RecordingState = .idle
 
     private let lock = NSLock()
+    private let writerQueue = DispatchQueue(
+        label: "com.remotedesktop.host.session-recording",
+        qos: .utility
+    )
     private var outputURL: URL?
     private var writer: AVAssetWriter?
     private var writerInput: AVAssetWriterInput?
@@ -50,42 +54,63 @@ final class SessionRecordingService: ObservableObject, @unchecked Sendable {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
-        lock.lock()
-        defer { lock.unlock() }
+        // Dispatch writer setup & frame append onto a dedicated serial utility queue so
+        // the high-QoS ScreenCaptureKit callback never stalls on AVAssetWriter I/O.
+        nonisolated(unsafe) let sample = sampleBuffer
+        nonisolated(unsafe) let buffer = pixelBuffer
+        writerQueue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard self.isRecordingActive else { return }
 
-        do {
-            if writer == nil {
-                try configureWriterLocked(sampleBuffer: sampleBuffer, pixelBuffer: pixelBuffer)
+            do {
+                if self.writer == nil {
+                    try self.configureWriterLocked(sampleBuffer: sample, pixelBuffer: buffer)
+                }
+
+                guard
+                    let writer = self.writer,
+                    let writerInput = self.writerInput,
+                    let adaptor = self.adaptor
+                else {
+                    return
+                }
+
+                if writer.status == .unknown {
+                    writer.startWriting()
+                    writer.startSession(atSourceTime: presentationTime)
+                    self.startedAt = presentationTime
+                }
+
+                if writer.status == .failed {
+                    self.publishLocked(.failed(writer.error?.localizedDescription ?? "Recording failed."))
+                    return
+                }
+
+                guard writerInput.isReadyForMoreMediaData else { return }
+                _ = adaptor.append(buffer, withPresentationTime: presentationTime)
+            } catch {
+                self.publishLocked(.failed(error.localizedDescription))
             }
-
-            guard
-                let writer,
-                let writerInput,
-                let adaptor
-            else {
-                return
-            }
-
-            if writer.status == .unknown {
-                writer.startWriting()
-                writer.startSession(atSourceTime: presentationTime)
-                startedAt = presentationTime
-            }
-
-            if writer.status == .failed {
-                publishLocked(.failed(writer.error?.localizedDescription ?? "Recording failed."))
-                return
-            }
-
-            guard writerInput.isReadyForMoreMediaData else { return }
-            _ = adaptor.append(pixelBuffer, withPresentationTime: presentationTime)
-        } catch {
-            publishLocked(.failed(error.localizedDescription))
         }
     }
 
     @discardableResult
     func stop() async -> URL? {
+        // Flip isRecordingActive = false under lock immediately so no new appends enqueue
+        // or execute while the writer queue drains and finishes writing.
+        lock.withLock {
+            isRecordingActive = false
+        }
+
+        // Wait for any already-dispatched serial utility appends to finish before finalizing.
+        await withCheckedContinuation { continuation in
+            writerQueue.async {
+                continuation.resume()
+            }
+        }
+
         let snapshot: (AVAssetWriter?, AVAssetWriterInput?, URL?) = lock.withLock {
             let s = (writer, writerInput, outputURL)
             writer = nil

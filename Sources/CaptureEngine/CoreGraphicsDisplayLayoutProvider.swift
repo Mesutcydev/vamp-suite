@@ -162,7 +162,10 @@ public final class CoreGraphicsDisplayLayoutProvider: DisplayLayoutObserving {
 
     private func wakeDisplay() {
         var id: IOPMAssertionID = 0
-        IOPMAssertionDeclareUserActivity("Vamp display layout query" as CFString, kIOPMUserActiveLocal, &id)
+        let status = IOPMAssertionDeclareUserActivity("Vamp display layout query" as CFString, kIOPMUserActiveLocal, &id)
+        if status == kIOReturnSuccess, id != 0 {
+            IOPMAssertionRelease(id)
+        }
     }
 
     /// Backing pixels per point for the display's current mode: 2 on Retina/HiDPI, 1 otherwise.

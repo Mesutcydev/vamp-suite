@@ -184,8 +184,8 @@ final class AppStreamingMessageTests: XCTestCase {
             return move.location
         }
         XCTAssertEqual(moved(600, 400)?.x, 600, "inside the window is untouched")
-        XCTAssertEqual(moved(5000, 5000)?.x, 1540, "x = window right edge")
-        XCTAssertEqual(moved(5000, 5000)?.y, 950, "y = window bottom edge")
+        XCTAssertEqual(moved(5000, 5000)?.x, 1539, "x = last pixel inside window right edge")
+        XCTAssertEqual(moved(5000, 5000)?.y, 949, "y = last pixel inside window bottom edge")
         XCTAssertEqual(moved(-20, -20)?.x, 100)
         XCTAssertEqual(moved(-20, -20)?.y, 50)
 
@@ -195,7 +195,7 @@ final class AppStreamingMessageTests: XCTestCase {
         guard case .pointerButton(let clamped) = InputCoordinateTranslator.clamp(click, to: frame) else {
             return XCTFail("a click must stay a click")
         }
-        XCTAssertEqual(clamped.location?.x, 1540)
+        XCTAssertEqual(clamped.location?.x, 1539)
         XCTAssertEqual(clamped.location?.y, 50)
 
         let relative = InputCommand.pointerMove(

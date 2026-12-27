@@ -230,13 +230,29 @@ final class HostSessionCoordinator: ObservableObject {
     private let sessionTokenUnsealer: ((Data) -> Data?)?
     #if os(macOS)
     var audioPipeline: HostAudioCapturePipeline?
+    /// Optional virtual display service (Website builds) for adaptive client profiles
+    /// and session-scoped clamshell wake assertions.
+    var virtualDisplayService: ClamshellVirtualDisplayService?
     /// Extra displays streamed in parallel to the primary, keyed by display ID. The primary
     /// keeps the existing pipeline (wire displayID 0); these get wire IDs 1, 2, … in the
     /// order the client requested via SetActiveDisplays.
     private var secondaryStreamers: [String: SecondaryDisplayStreamer] = [:]
     private var setActiveDisplaysTask: Task<Void, Never>?
     private var pendingSetActiveDisplays: SetActiveDisplaysMessage?
+    private var cursorTrackingTask: Task<Void, Never>?
+    private var lastEmittedCursorShape: String?
     #endif
+    /// Lock-protected stage latency tracker (`capture -> encode`). Read by Connection
+    /// Diagnostics and support-bundle exports without touching the media threads.
+    let frameLatencyTracker = FrameLatencyTracker()
+    var latestLatencySnapshot: FrameLatencySnapshot { frameLatencyTracker.snapshot() }
+    /// Runtime policy hooks injected by `HostAppEnvironment` so `.mini` only advertises
+    /// terminal/audio when actually enabled on this Mac.
+    var isTerminalModeEnabled: () -> Bool = { false }
+    var isAudioStreamingEnabled: () -> Bool = { false }
+    /// Notifies the host environment when an active client session starts or ends
+    /// (used to gate Store `LockStateMonitor` polling and sleep assertions).
+    var onSessionActivityChanged: ((Bool) -> Void)?
     /// Last real desktop display streamed before switching to an app window, so desktop-capable
     /// sessions keep reporting a valid desktop display ID while browsing or streaming an app.
     private var lastDesktopDisplayID: String?
@@ -328,6 +344,8 @@ final class HostSessionCoordinator: ObservableObject {
     let applicationRegistry = HostApplicationRegistry()
     /// The window currently streamed (nil ⇒ display streaming). Drives input geometry + loss detection.
     private var originalAppWindowBounds: [String: DesktopRect] = [:]
+    private var originalAppWindowBoundsOrder: [String] = []
+    private static let maxOriginalAppWindowBoundsEntries = 128
     var activeWindowTarget: WindowStreamTarget?
     /// Prevents the normal display-layout observer from racing a window capture restart/teardown.
     var isWindowStreamTransitioning = false
@@ -563,12 +581,21 @@ final class HostSessionCoordinator: ObservableObject {
         streamingCoordinator.stopCoordinating()
 
         #if os(macOS)
+        cursorTrackingTask?.cancel()
+        cursorTrackingTask = nil
+        lastEmittedCursorShape = nil
         targetSwitchTask?.cancel()
         await targetSwitchTask?.value
         targetSwitchTask = nil
+        waitingTargetSwitch = nil
+        queuedTargetSwitches = 0
         originalAppWindowBounds.removeAll()
+        originalAppWindowBoundsOrder.removeAll()
+        virtualDisplayService?.setStreamingSessionActive(false)
         clearWindowStreaming()
         #endif
+        onSessionActivityChanged?(false)
+        frameLatencyTracker.reset()
         // Await cancellation to ensure clean shutdown
         await bridgeTask?.value
         await connTask?.value
@@ -1063,6 +1090,7 @@ final class HostSessionCoordinator: ObservableObject {
             logger.info("Offer session token opened from ECIES seal (\(clientName))")
             return (ConnectionSecurity.tokenToHex(opened), false)
         case .legacyPlaintext(let plain):
+            _ = SessionTokenSealing.recordLegacyPlaintextTokenFallback(peerDescription: clientName)
             logger.notice("Accepted a legacy plaintext session token from \(clientName)")
             await eventLogStore.append(EventLogItem(
                 severity: .warning,
@@ -1120,6 +1148,10 @@ final class HostSessionCoordinator: ObservableObject {
     ) async {
         guard activeSessionID == sessionID else { return }
         phase = .pipelineStarting
+        onSessionActivityChanged?(true)
+        #if os(macOS)
+        virtualDisplayService?.setStreamingSessionActive(true)
+        #endif
 
         if terminalOnly {
             // The terminal-only product still uses the authenticated WebRTC
@@ -1175,6 +1207,9 @@ final class HostSessionCoordinator: ObservableObject {
                 throw CaptureEngineError.displayNotFound("No display available")
             }
             let displayID = display.id
+            encoderPipeline.setTextSharpness(
+                negotiatedCapabilities.supportsTextSharpness && VideoEncoderCapabilities.supportsHardwareHEVC444Encode
+            )
             try await encoderPipeline.configure(
                 for: display,
                 qualityPreset: qualityPreset,
@@ -1202,6 +1237,9 @@ final class HostSessionCoordinator: ObservableObject {
                 qualityPreset: qualityPreset
             )
             markActiveStreamDisplay(display)
+            #if os(macOS)
+            startCursorShapeTracking(sessionID: sessionID, displayID: displayID)
+            #endif
 
             logger.info("Pipeline started: capture → encode → transport")
 
@@ -1665,10 +1703,35 @@ final class HostSessionCoordinator: ObservableObject {
                     now: Date().timeIntervalSinceReferenceDate
                 )
                 if let bitrate = decision.targetBitrate {
+                    #if os(macOS)
+                    let secondaryList = Array(self.secondaryStreamers.values)
+                    if !secondaryList.isEmpty {
+                        // Share the total ABR budget across primary + secondary displays so
+                        // adding monitors doesn't multiply aggregate link pressure.
+                        let primaryShare = max(600_000, Int((Double(bitrate) * 0.55).rounded()))
+                        let remaining = max(500_000 * secondaryList.count, bitrate - primaryShare)
+                        let perSecondary = max(500_000, remaining / secondaryList.count)
+                        self.encoderPipeline.setBitrate(primaryShare)
+                        for streamer in secondaryList {
+                            streamer.setBitrate(perSecondary)
+                        }
+                        self.logger.info("Adaptive bitrate budget: \(bitrate / 1_000) kbps (primary \(primaryShare / 1_000), \(secondaryList.count) secondary × \(perSecondary / 1_000))")
+                    } else {
+                        self.encoderPipeline.setBitrate(bitrate)
+                        self.logger.info("Adaptive bitrate target: \(bitrate / 1_000) kbps")
+                    }
+                    #else
                     self.encoderPipeline.setBitrate(bitrate)
                     self.logger.info("Adaptive bitrate target: \(bitrate / 1_000) kbps")
+                    #endif
                 }
                 if let frameRate = decision.frameRateLimit {
+                    self.encoderPipeline.updateExpectedFrameRate(frameRate)
+                    #if os(macOS)
+                    for streamer in self.secondaryStreamers.values {
+                        streamer.updateExpectedFrameRate(frameRate)
+                    }
+                    #endif
                     do {
                         try await self.captureEngine.updateFrameRateLimit(frameRate)
                     } catch {
@@ -1964,11 +2027,18 @@ final class HostSessionCoordinator: ObservableObject {
         captureStateObserverTask?.cancel()
         captureStateObserverTask = nil
         #if os(macOS)
+        cursorTrackingTask?.cancel()
+        cursorTrackingTask = nil
+        lastEmittedCursorShape = nil
         targetSwitchTask?.cancel()
         await targetSwitchTask?.value
         targetSwitchTask = nil
         waitingTargetSwitch = nil
+        queuedTargetSwitches = 0
+        virtualDisplayService?.setStreamingSessionActive(false)
         #endif
+        onSessionActivityChanged?(false)
+        frameLatencyTracker.reset()
         // Keep host runtime active after disconnect/failure by tearing down
         // only the current session and returning to awaitingClient.
         inputCommandRouter.stopListening()
@@ -2056,10 +2126,24 @@ final class HostSessionCoordinator: ObservableObject {
         ]
         if VideoEncoderCapabilities.supportsHardwareHEVCEncode {
             flags.insert(.supportsHEVC)
-            if #available(macOS 15.0, *) {
+            if #available(macOS 15.0, *), VideoEncoderCapabilities.supportsHardwareHEVCMain10Encode {
                 flags.insert(.supportsHDR10)
             }
+            if VideoEncoderCapabilities.supportsHardwareHEVC444Encode {
+                flags.insert(.supportsTextSharpness)
+            }
         }
+        if VideoEncoderCapabilities.supportsHardwareAV1Encode {
+            flags.insert(.supportsAV1)
+        }
+        flags.insert(.supportsCursorShape)
+        flags.insert(.supportsBinaryFraming)
+        flags.insert(.supportsQUICTransport)
+        #if !VAMP_APP_STORE
+        if ClamshellVirtualDisplayService.isSupportedNonIsolated {
+            flags.insert(.supportsVirtualDisplayProfiles)
+        }
+        #endif
         // App Streaming (window capture) needs ScreenCaptureKit APIs added in macOS 14.
         if #available(macOS 14, *) {
             flags.insert(.supportsAppStreaming)
@@ -2094,7 +2178,13 @@ final class HostSessionCoordinator: ObservableObject {
             return HostProductMode.terminalOnly.advertisedCapabilities
         }
         if productMode == .mini {
-            return productMode.sessionCapabilities(for: effectiveClientCapabilities)
+            let allowTerminal = !runtimePolicy.isSandboxedDistribution && isTerminalModeEnabled()
+            let allowAudio = isAudioStreamingEnabled()
+            return productMode.sessionCapabilities(
+                for: effectiveClientCapabilities,
+                audioEnabled: allowAudio,
+                terminalEnabled: allowTerminal
+            )
         }
         return Self.fullHostCapabilityFlags
     }
@@ -2120,6 +2210,45 @@ final class HostSessionCoordinator: ObservableObject {
         case .hevc: return .hevc
         case .h264: return .h264
         }
+    }
+
+    /// Handles a client request to create or reconfigure a virtual display profile.
+    /// Ready to be invoked by `HostInputCommandRouter` / Wave 3 transport wiring.
+    func handleVirtualDisplayProfileRequest(_ request: VirtualDisplayProfileRequest) async -> VirtualDisplayProfileResult {
+        guard activeSessionID == request.sessionID else {
+            return VirtualDisplayProfileResult(
+                requestID: request.requestID,
+                sessionID: request.sessionID,
+                accepted: false,
+                reason: "Session ID mismatch."
+            )
+        }
+        #if os(macOS) && !VAMP_APP_STORE
+        guard !runtimePolicy.isSandboxedDistribution, let service = virtualDisplayService else {
+            return VirtualDisplayProfileResult(
+                requestID: request.requestID,
+                sessionID: request.sessionID,
+                accepted: false,
+                reason: "Virtual display profiles are unavailable in this host build."
+            )
+        }
+        guard request.isValid else {
+            return VirtualDisplayProfileResult(
+                requestID: request.requestID,
+                sessionID: request.sessionID,
+                accepted: false,
+                reason: "Requested virtual display profile parameters are out of range."
+            )
+        }
+        return service.applyProfile(request)
+        #else
+        return VirtualDisplayProfileResult(
+            requestID: request.requestID,
+            sessionID: request.sessionID,
+            accepted: false,
+            reason: "Virtual display profiles are unavailable in this host build."
+        )
+        #endif
     }
 
     /// Whether capture should run at high resolution (4K for balanced/quality).
@@ -2420,9 +2549,10 @@ final class HostSessionCoordinator: ObservableObject {
         let primaryID = captureEngine.diagnostics.currentDisplayID ?? message.displayIDs.first
         var seen = Set<String>()
         if let primaryID { seen.insert(primaryID) }
+        // Filter every requested ID against `seen` (not `.dropFirst()`), so an out-of-order
+        // list whose first element is NOT the current primary still includes that display.
         let secondaryIDs = Array(
             message.displayIDs
-                .dropFirst()
                 .filter { seen.insert($0).inserted }
                 .prefix(3)
         )
@@ -2629,10 +2759,8 @@ final class HostSessionCoordinator: ObservableObject {
                 } catch {
                     logger.warning("Could not restore window capture after display-switch failure")
                 }
-            }
-            #endif
-            if let fallbackID = currentDisplayID,
-               let fallbackDisplay = layout.display(withID: fallbackID) {
+            } else if let fallbackID = currentDisplayID,
+                      let fallbackDisplay = layout.display(withID: fallbackID) {
                 // The failed attempt may have left capture running on the target display
                 // (first-frame timeout). Without this stop, the start below throws
                 // "already capturing", is swallowed, and the stream stays on that display
@@ -2658,6 +2786,31 @@ final class HostSessionCoordinator: ObservableObject {
                     _ = sendDisplayStateMessages(layout: layout, sessionID: sessionID, reason: "display_switch_fallback", overrideDisplay: fallbackDisplay)
                 }
             }
+            #else
+            if let fallbackID = currentDisplayID,
+               let fallbackDisplay = layout.display(withID: fallbackID) {
+                await captureEngine.stopCapture()
+                try? await encoderPipeline.configure(
+                    for: fallbackDisplay,
+                    qualityPreset: qualityPreset,
+                    codec: negotiatedEncoderCodec,
+                    dynamicRange: negotiatedDynamicRange
+                )
+                try? await encoderPipeline.startEncoding()
+                try? await captureEngine.startCapture(
+                    displayID: fallbackID,
+                    qualityPreset: qualityPreset,
+                    allowsHighResolution: captureAllowsHighResolution,
+                    dynamicRange: captureDynamicRange
+                )
+                encoderPipeline.forceKeyframe()
+                startAdaptiveStreamingControl(for: qualityPreset)
+                markActiveStreamDisplay(fallbackDisplay)
+                if let sessionID = activeSessionID {
+                    _ = sendDisplayStateMessages(layout: layout, sessionID: sessionID, reason: "display_switch_fallback", overrideDisplay: fallbackDisplay)
+                }
+            }
+            #endif
             await publishHostStatusUpdate()
 
             let failed = DisplaySwitchResultMessage(
@@ -2745,6 +2898,7 @@ final class HostSessionCoordinator: ObservableObject {
 #if os(macOS)
 import AppKit
 import ApplicationServices
+import ScreenCaptureKit
 
 // MARK: - App Streaming (window target)
 //
@@ -3142,11 +3296,7 @@ extension HostSessionCoordinator {
         defer { isWindowStreamTransitioning = false }
         var window = rawWindow
         let originalKey = "\(request.sessionID)-\(window.ownerPID)-\(window.windowID)"
-        let original = originalAppWindowBounds[originalKey] ?? window.bounds
-        if originalAppWindowBounds.count >= 128, originalAppWindowBounds[originalKey] == nil {
-            originalAppWindowBounds.removeAll()
-        }
-        originalAppWindowBounds[originalKey] = original
+        let original = recordOriginalWindowBounds(key: originalKey, fallback: window.bounds)
         var sizingNotice: String?
         if runtimePolicy.supportsWindowResizing && (request.sizingMode != nil || request.clientViewportAspect != nil) {
             let display = HostApplicationRegistry.displayBounds(containing:
@@ -3208,7 +3358,15 @@ extension HostSessionCoordinator {
         }
         guard !Task.isCancelled, activeSessionID == request.sessionID, !lockStateProvider().blocksRemoteInput else { return }
         let scale = applicationRegistry.windowScaleFactor(bounds: window.bounds)
-        let descriptor = Self.windowDescriptor(windowID: window.windowID, name: name, bounds: window.bounds, scale: scale)
+        let exactPixelSize = await Self.contentRectPixelSize(windowID: window.windowID, fallbackBounds: window.bounds, fallbackScale: scale)
+        let descriptor = Self.windowDescriptor(
+            windowID: window.windowID,
+            name: name,
+            bounds: window.bounds,
+            scale: exactPixelSize.scale,
+            pixelWidth: exactPixelSize.width,
+            pixelHeight: exactPixelSize.height
+        )
         // Preserve the quality negotiated for this session. The adaptive controller
         // can lower bitrate/FPS under congestion, and the performance controller can
         // downgrade for power or thermals; a fixed Balanced cap here only discarded
@@ -3235,6 +3393,7 @@ extension HostSessionCoordinator {
             )
             activeApplicationName = name
             startWindowTracking(sessionID: request.sessionID, senderDeviceID: request.senderDeviceID)
+            startCursorShapeTracking(sessionID: request.sessionID, displayID: descriptor.id)
             await publishHostStatusUpdate()
             sendTargetResult(request: request, resolved: .window(String(window.windowID)), status: .completed,
                              reason: sizingNotice, descriptor: descriptor, startTime: startTime)
@@ -3280,69 +3439,144 @@ extension HostSessionCoordinator {
 
     // MARK: Window tracking (movement + loss)
 
+    private func recordOriginalWindowBounds(key: String, fallback: DesktopRect) -> DesktopRect {
+        if let existing = originalAppWindowBounds[key] {
+            if let idx = originalAppWindowBoundsOrder.firstIndex(of: key) {
+                originalAppWindowBoundsOrder.remove(at: idx)
+            }
+            originalAppWindowBoundsOrder.append(key)
+            return existing
+        }
+        while originalAppWindowBounds.count >= Self.maxOriginalAppWindowBoundsEntries,
+              !originalAppWindowBoundsOrder.isEmpty {
+            let oldest = originalAppWindowBoundsOrder.removeFirst()
+            originalAppWindowBounds.removeValue(forKey: oldest)
+        }
+        originalAppWindowBounds[key] = fallback
+        originalAppWindowBoundsOrder.append(key)
+        return fallback
+    }
+
     private func startWindowTracking(sessionID: UUID, senderDeviceID: UUID) {
         windowTrackingTask?.cancel()
-        // Inherits @MainActor from the enclosing coordinator, so member access is main-isolated.
-        windowTrackingTask = Task { [weak self] in
+        let registry = self.applicationRegistry
+        guard let initialTarget = activeWindowTarget else { return }
+        let targetWindowID = initialTarget.windowID
+
+        // Run the 200 ms poll off @MainActor so steady-state window streaming never
+        // wakes the main thread 5×/s; hop back only when geometry changes or target is lost.
+        windowTrackingTask = Task.detached(priority: .utility) { [weak self] in
             var misses = 0
             var settling: WindowGeometrySample?
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                guard let self else { return }
-                guard let target = self.activeWindowTarget, self.activeSessionID == sessionID else { return }
-                if let info = self.applicationRegistry.windowInfo(windowID: target.windowID) {
-                    misses = 0
-                    let scale = self.applicationRegistry.windowScaleFactor(bounds: info.bounds)
-                    // Tolerate a couple of pixels of rounding so a trivial size
-                    // change (AppKit re-layout, 1px drag settle) doesn't pay for
-                    // a full capture+encoder restart. Real resizes exceed it.
-                    let sizeChanged = abs(info.bounds.size.width - target.descriptor.frame.size.width) > 2
-                        || abs(info.bounds.size.height - target.descriptor.frame.size.height) > 2
-                    let scaleChanged = abs(scale - target.descriptor.scaleFactor) > 0.01
-                    // Movement only needs a cheap geometry update. A resize or moving to a
-                    // differently-scaled screen requires a fresh encoder/capture configuration
-                    // so the video aspect and the input mapper stay in lockstep.
-                    if sizeChanged || scaleChanged {
-                        // Dragging a window edge changes the frame on every poll, and each
-                        // reconfigure tears capture and encode down and builds them back up.
-                        // Wait for the geometry to hold still for one tick, so a drag costs
-                        // one restart at the end instead of one every 200 ms throughout.
-                        let sample = WindowGeometrySample(size: info.bounds.size, scale: scale)
-                        let settled = Self.hasSettled(previous: settling, current: sample)
-                        settling = sample
-                        guard settled else { continue }
-                        settling = nil
-                        await self.reconfigureWindowStream(
-                            target: target,
-                            bounds: info.bounds,
-                            scale: scale,
-                            sessionID: sessionID,
-                            senderDeviceID: senderDeviceID
-                        )
-                    } else {
-                        settling = nil
-                        if info.bounds.origin != target.descriptor.frame.origin {
-                            var updated = target
-                            updated.descriptor.frame = DesktopRect(origin: info.bounds.origin, size: updated.descriptor.frame.size)
-                            self.activeWindowTarget = updated
-                            self.updateWindowInputGeometry(descriptor: updated.descriptor)
+                do {
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                let info = registry.windowInfo(windowID: targetWindowID)
+                let scale = info.map { registry.windowScaleFactor(bounds: $0.bounds) } ?? 1.0
+                let prevMisses = misses
+                let prevSettling = settling
+
+                let outcome = await MainActor.run { () -> (shouldExit: Bool, misses: Int, settling: WindowGeometrySample?) in
+                    guard let target = self.activeWindowTarget,
+                          target.windowID == targetWindowID,
+                          self.activeSessionID == sessionID else {
+                        return (true, 0, nil)
+                    }
+                    if let info {
+                        let sizeChanged = abs(info.bounds.size.width - target.descriptor.frame.size.width) > 2
+                            || abs(info.bounds.size.height - target.descriptor.frame.size.height) > 2
+                        let scaleChanged = abs(scale - target.descriptor.scaleFactor) > 0.01
+                        if sizeChanged || scaleChanged {
+                            let sample = WindowGeometrySample(size: info.bounds.size, scale: scale)
+                            let settled = Self.hasSettled(previous: prevSettling, current: sample)
+                            guard settled else { return (false, 0, sample) }
+                            Task { @MainActor [weak self] in
+                                await self?.reconfigureWindowStream(
+                                    target: target,
+                                    bounds: info.bounds,
+                                    scale: scale,
+                                    sessionID: sessionID,
+                                    senderDeviceID: senderDeviceID
+                                )
+                            }
+                            return (false, 0, nil)
+                        } else {
+                            if info.bounds.origin != target.descriptor.frame.origin {
+                                var updated = target
+                                updated.descriptor.frame = DesktopRect(origin: info.bounds.origin, size: updated.descriptor.frame.size)
+                                self.activeWindowTarget = updated
+                                self.updateWindowInputGeometry(descriptor: updated.descriptor)
+                            }
+                            return (false, 0, nil)
                         }
+                    } else {
+                        let nextMisses = prevMisses + 1
+                        if nextMisses >= 2 {
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                self.notifyTargetLost(sessionID: sessionID, senderDeviceID: senderDeviceID,
+                                                      target: .window(String(target.windowID)),
+                                                      reason: "The application window is no longer available.")
+                                await self.stopWindowStreamPipeline()
+                                self.clearWindowStreaming()
+                            }
+                            return (true, nextMisses, nil)
+                        }
+                        return (false, nextMisses, prevSettling)
                     }
-                } else {
-                    // Require two consecutive misses (~400 ms) before declaring loss so a
-                    // transient absence (Space switch, brief occlusion) isn't a false positive.
-                    misses += 1
-                    if misses >= 2 {
-                        self.notifyTargetLost(sessionID: sessionID, senderDeviceID: senderDeviceID,
-                                              target: .window(String(target.windowID)),
-                                              reason: "The application window is no longer available.")
-                        await self.stopWindowStreamPipeline()
-                        self.clearWindowStreaming()
-                        return
-                    }
+                }
+                misses = outcome.misses
+                settling = outcome.settling
+                if outcome.shouldExit { return }
+            }
+        }
+    }
+
+    // MARK: Cursor shape tracking
+
+    private func startCursorShapeTracking(sessionID: UUID, displayID: String) {
+        cursorTrackingTask?.cancel()
+        lastEmittedCursorShape = nil
+        guard negotiatedCapabilities.supportsCursorShape else { return }
+        cursorTrackingTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: 120_000_000)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled, self.activeSessionID == sessionID else { return }
+                let shape = Self.currentSystemCursorShape().rawValue
+                guard shape != self.lastEmittedCursorShape else { continue }
+                self.lastEmittedCursorShape = shape
+                let cgPoint = CGEvent(source: nil)?.location ?? .zero
+                let msg = CursorStateMessage(
+                    displayID: self.activeWindowTarget?.descriptor.id ?? displayID,
+                    position: DesktopPoint(x: cgPoint.x, y: cgPoint.y),
+                    isVisible: true,
+                    cursorShape: shape
+                )
+                if let envelope = try? DataChannelEnvelope.cursorState(msg) {
+                    try? self.webRTCSessionManager.sendDataMessage(envelope)
                 }
             }
         }
+    }
+
+    private static func currentSystemCursorShape() -> CursorShape {
+        guard let current = NSCursor.currentSystem else { return .arrow }
+        if current == NSCursor.iBeam { return .ibeam }
+        if current == NSCursor.pointingHand { return .pointingHand }
+        if current == NSCursor.resizeLeftRight { return .resizeLeftRight }
+        if current == NSCursor.resizeUpDown { return .resizeUpDown }
+        if current == NSCursor.closedHand { return .closedHand }
+        if current == NSCursor.openHand { return .openHand }
+        if current == NSCursor.crosshair { return .crosshair }
+        return .arrow
     }
 
     /// One poll of a streamed window's shape. Scale is compared with a tolerance because it is
@@ -3363,6 +3597,9 @@ extension HostSessionCoordinator {
         activeApplicationName = nil
         windowTrackingTask?.cancel()
         windowTrackingTask = nil
+        cursorTrackingTask?.cancel()
+        cursorTrackingTask = nil
+        lastEmittedCursorShape = nil
         streamWindowGeometry.set(nil)
         activeStreamDisplayRestartKey = nil
     }
@@ -3392,11 +3629,14 @@ extension HostSessionCoordinator {
         guard !Task.isCancelled, activeSessionID == sessionID else { return }
         isWindowStreamTransitioning = true
         defer { isWindowStreamTransitioning = false }
+        let exactPixelSize = await Self.contentRectPixelSize(windowID: target.windowID, fallbackBounds: bounds, fallbackScale: scale)
         let descriptor = Self.windowDescriptor(
             windowID: target.windowID,
             name: target.descriptor.name,
             bounds: bounds,
-            scale: scale
+            scale: exactPixelSize.scale,
+            pixelWidth: exactPixelSize.width,
+            pixelHeight: exactPixelSize.height
         )
         let transition = StreamTargetSwitchRequestMessage(
             sessionID: sessionID, target: .window(String(target.windowID)),
@@ -3404,11 +3644,45 @@ extension HostSessionCoordinator {
         sendTargetResult(request: transition, resolved: transition.target, status: .accepted,
                          reason: nil, descriptor: nil, startTime: Date())
         do {
-            try await restartStreamingPipelineForWindow(
-                descriptor: descriptor,
-                windowID: target.windowID,
-                qualityPreset: currentQualityPreset
+            // Try an in-place SCStream resize first when only pixel dimensions changed
+            // (same backing scale) to avoid tearing down capture during window drags.
+            let scaleUnchanged = abs(exactPixelSize.scale - target.descriptor.scaleFactor) <= 0.01
+            let preset = currentQualityPreset
+            let scaled = StreamScaling.scaledDimensions(
+                preset: preset,
+                nativeWidth: exactPixelSize.width,
+                nativeHeight: exactPixelSize.height,
+                allowsHighResolution: captureAllowsHighResolution,
+                minLongEdge: StreamScaling.windowPerformanceMinLongEdge
             )
+            let updatedInPlace: Bool
+            if scaleUnchanged, captureEngine.captureState == .running {
+                let didResizeCapture = await captureEngine.updateCaptureDimensions(width: scaled.width, height: scaled.height)
+                if didResizeCapture {
+                    try await encoderPipeline.reconfigure(
+                        for: descriptor,
+                        qualityPreset: preset,
+                        codec: negotiatedEncoderCodec,
+                        dynamicRange: .sdr,
+                        minLongEdge: StreamScaling.windowPerformanceMinLongEdge
+                    )
+                    try await encoderPipeline.startEncoding()
+                    encoderPipeline.forceKeyframe()
+                    updatedInPlace = true
+                } else {
+                    updatedInPlace = false
+                }
+            } else {
+                updatedInPlace = false
+            }
+
+            if !updatedInPlace {
+                try await restartStreamingPipelineForWindow(
+                    descriptor: descriptor,
+                    windowID: target.windowID,
+                    qualityPreset: preset
+                )
+            }
             guard !Task.isCancelled, activeSessionID == sessionID else {
                 await stopWindowStreamPipeline()
                 clearWindowStreaming()
@@ -3551,13 +3825,47 @@ extension HostSessionCoordinator {
         return CGRect(origin: position, size: size)
     }
 
-    private static func windowDescriptor(windowID: CGWindowID, name: String, bounds: DesktopRect, scale: Double) -> DisplayDescriptor {
-        DisplayDescriptor(
+    /// Queries `SCContentFilter.contentRect * pointPixelScale` on macOS 14+ so window
+    /// encoder dimensions match ScreenCaptureKit's exact capture surface without rounding drift.
+    private static func contentRectPixelSize(
+        windowID: CGWindowID,
+        fallbackBounds: DesktopRect,
+        fallbackScale: Double
+    ) async -> (width: Int, height: Int, scale: Double) {
+        if #available(macOS 14.0, *),
+           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+           let scWindow = content.windows.first(where: { $0.windowID == windowID }) {
+            let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+            let scale = Double(filter.pointPixelScale)
+            let width = Int((filter.contentRect.width * CGFloat(scale)).rounded())
+            let height = Int((filter.contentRect.height * CGFloat(scale)).rounded())
+            if width > 0, height > 0, scale > 0 {
+                return (width, height, scale)
+            }
+        }
+        return (
+            max(1, Int((fallbackBounds.size.width * fallbackScale).rounded())),
+            max(1, Int((fallbackBounds.size.height * fallbackScale).rounded())),
+            fallbackScale
+        )
+    }
+
+    private static func windowDescriptor(
+        windowID: CGWindowID,
+        name: String,
+        bounds: DesktopRect,
+        scale: Double,
+        pixelWidth: Int? = nil,
+        pixelHeight: Int? = nil
+    ) -> DisplayDescriptor {
+        let resolvedW = Double(pixelWidth ?? max(1, Int((bounds.size.width * scale).rounded())))
+        let resolvedH = Double(pixelHeight ?? max(1, Int((bounds.size.height * scale).rounded())))
+        return DisplayDescriptor(
             id: String(windowID),
             name: name,
             frame: bounds, // points, CG top-left global — same space as CGEvent + display frames
             visibleFrame: bounds,
-            pixelSize: DesktopSize(width: bounds.size.width * scale, height: bounds.size.height * scale),
+            pixelSize: DesktopSize(width: resolvedW, height: resolvedH),
             scaleFactor: scale,
             refreshRate: nil,
             rotation: 0,

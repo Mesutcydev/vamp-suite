@@ -28,8 +28,9 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
         "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29,
         "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35,
+        "\r": 36, "\n": 36,
         "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42,
-        ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, " ": 49,
+        ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "\t": 48, " ": 49,
         "`": 50
     ]
 
@@ -141,25 +142,29 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             }
             anchor = currentEvent.location
         }
-        let bounds: CGRect
+        let bounds: CGRect?
         if let rect, rect.size.width > 0, rect.size.height > 0 {
             bounds = CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
         } else {
-            bounds = Self.globalDisplayBounds()
+            bounds = nil
         }
         let seededAnchor: CGPoint
-        if rect != nil, !bounds.isInfinite, !bounds.isNull, !bounds.contains(anchor) {
+        if let bounds, !bounds.isInfinite, !bounds.isNull, !bounds.contains(anchor) {
             // Cursor is on another display after a switch; start relative moves from the active display's center.
             seededAnchor = CGPoint(x: bounds.midX, y: bounds.midY)
         } else {
             seededAnchor = anchor
         }
         var newPoint = CGPoint(x: seededAnchor.x + deltaX, y: seededAnchor.y + deltaY)
-        if !bounds.isInfinite, !bounds.isNull {
+        if let bounds, !bounds.isInfinite, !bounds.isNull {
             let maxX = max(bounds.minX, bounds.maxX - 1)
             let maxY = max(bounds.minY, bounds.maxY - 1)
             newPoint.x = min(max(newPoint.x, bounds.minX), maxX)
             newPoint.y = min(max(newPoint.y, bounds.minY), maxY)
+        } else {
+            // Clamp to the nearest actual active display rect instead of the L-shaped
+            // bounding union, which contains dead-space rectangles outside every screen.
+            newPoint = Self.clampToNearestActiveDisplay(newPoint)
         }
 
         // Store the clamped position as the new anchor for the next relative delta.
@@ -184,16 +189,34 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         event.post(tap: .cghidEventTap)
     }
 
-    /// Union of all active display bounds, in global (top-left origin) coordinates
-    /// that match `CGEvent` cursor positions.
-    private static func globalDisplayBounds() -> CGRect {
+    /// Clamps `point` into the nearest actual active display rect in global (top-left
+    /// origin) coordinates so multi-monitor L-shaped layouts never strand the cursor in
+    /// dead space outside every physical display.
+    private static func clampToNearestActiveDisplay(_ point: CGPoint) -> CGPoint {
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return .infinite }
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return point }
         var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return .infinite }
-        var union = CGRect.null
-        for id in ids { union = union.union(CGDisplayBounds(id)) }
-        return union.isNull ? .infinite : union
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return point }
+
+        var bestPoint = point
+        var bestDistanceSq = Double.infinity
+        for id in ids.prefix(Int(count)) {
+            let rect = CGDisplayBounds(id)
+            guard !rect.isNull, !rect.isEmpty else { continue }
+            if rect.contains(point) { return point }
+            let maxX = max(rect.minX, rect.maxX - 1)
+            let maxY = max(rect.minY, rect.maxY - 1)
+            let cx = min(max(point.x, rect.minX), maxX)
+            let cy = min(max(point.y, rect.minY), maxY)
+            let dx = point.x - cx
+            let dy = point.y - cy
+            let distSq = dx * dx + dy * dy
+            if distSq < bestDistanceSq {
+                bestDistanceSq = distSq
+                bestPoint = CGPoint(x: cx, y: cy)
+            }
+        }
+        return bestPoint
     }
 
     /// Release any held mouse buttons (drag in progress) so an end-of-session or a
@@ -369,12 +392,15 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         // Nothing whole to emit yet — the remainder is carried to the next event.
         guard intY != 0 || intX != 0 else { return }
 
+        let clampedY = Int32(clamping: Int64(max(Double(Int32.min), min(Double(Int32.max), intY))))
+        let clampedX = Int32(clamping: Int64(max(Double(Int32.min), min(Double(Int32.max), intX))))
+
         guard let event = CGEvent(
             scrollWheelEvent2Source: eventSource,
             units: units,
             wheelCount: 2,
-            wheel1: Int32(intY),
-            wheel2: Int32(intX),
+            wheel1: clampedY,
+            wheel2: clampedX,
             wheel3: 0
         ) else {
             throw InputInjectionError.platformBridgeFailed("Failed to create scroll event")
@@ -447,25 +473,29 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         for character in text {
             let utf16 = Array(String(character).utf16)
             let physicalKey = Self.physicalKey(for: character)
+            let keyCode = physicalKey?.keyCode ?? 0
+            let flags = cgEventFlags(from: physicalKey?.modifiers ?? [])
             guard let downEvent = CGEvent(
                 keyboardEventSource: eventSource,
-                virtualKey: physicalKey?.keyCode ?? 0,
+                virtualKey: keyCode,
                 keyDown: true
             ) else {
                 throw InputInjectionError.platformBridgeFailed("Failed to create text input event")
             }
-            downEvent.flags = cgEventFlags(from: physicalKey?.modifiers ?? [])
+            downEvent.flags = flags
             downEvent.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+            _ = withStateLock { heldKeys.insert(keyCode) }
             downEvent.post(tap: .cghidEventTap)
-
-            guard let upEvent = CGEvent(
+            if let upEvent = CGEvent(
                 keyboardEventSource: eventSource,
-                virtualKey: physicalKey?.keyCode ?? 0,
+                virtualKey: keyCode,
                 keyDown: false
-            ) else { continue }
-            upEvent.flags = cgEventFlags(from: physicalKey?.modifiers ?? [])
-            upEvent.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-            upEvent.post(tap: .cghidEventTap)
+            ) {
+                upEvent.flags = flags
+                upEvent.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+                upEvent.post(tap: .cghidEventTap)
+            }
+            _ = withStateLock { heldKeys.remove(keyCode) }
         }
     }
 

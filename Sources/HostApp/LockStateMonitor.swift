@@ -74,17 +74,46 @@ final class LockStateMonitor: ObservableObject {
     #if VAMP_APP_STORE
     private nonisolated(unsafe) var _cachedState: HostLockState = .lockedOrLoginWindow
     private var availability = StoreHostSessionAvailability()
-    private var workspaceObservers: [NSObjectProtocol] = []
-    private var refreshTask: Task<Void, Never>?
+    private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var refreshTask: Task<Void, Never>?
+    private var isSessionActive = false
     #else
     private nonisolated(unsafe) var _cachedState: HostLockState = .unlockedActiveSession
-    private var lockObserver: NSObjectProtocol?
-    private var unlockObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var lockObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var unlockObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var unlockRetryTask: Task<Void, Never>?
     #endif
     private let _stateLock = NSLock()
     private let logger = Logger(subsystem: "com.remotedesktop.host", category: "LockStateMonitor")
 
+    deinit {
+        #if VAMP_APP_STORE
+        refreshTask?.cancel()
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach(center.removeObserver)
+        #else
+        unlockRetryTask?.cancel()
+        let dnc = DistributedNotificationCenter.default()
+        if let obs = lockObserver { dnc.removeObserver(obs) }
+        if let obs = unlockObserver { dnc.removeObserver(obs) }
+        #endif
+    }
+
     // MARK: - Lifecycle
+
+    /// Signals whether a client session is actively attached so Store builds only
+    /// run background session-snapshot polling during active sessions or wake settles.
+    func setSessionActive(_ active: Bool) {
+        #if VAMP_APP_STORE
+        isSessionActive = active
+        if active {
+            startStorePolling(bounded: false)
+        } else {
+            refreshTask?.cancel()
+            refreshTask = nil
+        }
+        #endif
+    }
 
     #if VAMP_APP_STORE
     /// Store builds use documented NSWorkspace notifications and CGSession keys.
@@ -107,16 +136,31 @@ final class LockStateMonitor: ObservableObject {
                     guard let self else { return }
                     self.availability.handle(event)
                     self.refresh()
+                    if event == .screensWake || event == .systemWake {
+                        self.startStorePolling(bounded: !self.isSessionActive)
+                    }
                 }
             })
         }
         refresh()
+        if isSessionActive {
+            startStorePolling(bounded: false)
+        }
+    }
+
+    private func startStorePolling(bounded: Bool) {
+        refreshTask?.cancel()
         // Public session/display snapshots can settle after a wake notification.
-        // Retry without treating the wake itself as proof of an available session.
+        // Outside an active session, poll only a short bounded window after wake.
         refreshTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
+            var remaining = bounded ? 6 : Int.max
+            while !Task.isCancelled && remaining > 0 {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 self?.refresh()
+                if bounded { remaining -= 1 }
+            }
+            if bounded {
+                self?.refreshTask = nil
             }
         }
     }
@@ -170,6 +214,8 @@ final class LockStateMonitor: ObservableObject {
     }
 
     func stopMonitoring() {
+        unlockRetryTask?.cancel()
+        unlockRetryTask = nil
         let dnc = DistributedNotificationCenter.default()
         if let obs = lockObserver   { dnc.removeObserver(obs) }
         if let obs = unlockObserver { dnc.removeObserver(obs) }
@@ -181,6 +227,10 @@ final class LockStateMonitor: ObservableObject {
     // MARK: - Event Handlers
 
     private func handleScreenLocked() {
+        // Cancel any in-flight unlock retry so a stale unlock check can't reopen input
+        // after a subsequent lock event.
+        unlockRetryTask?.cancel()
+        unlockRetryTask = nil
         // Always confirm with CGSession to avoid false positives from third-party
         // apps that happen to post similarly-named notifications.
         let confirmed = cgSessionIsLocked()
@@ -193,16 +243,21 @@ final class LockStateMonitor: ObservableObject {
         // Any process can post this notification name, and trusting it reopens the input gate
         // while the Mac is still locked. Confirm with CGSession like the lock handler does, and
         // retry for a few seconds because WindowServer can lag the notification.
-        Task { @MainActor [weak self] in
+        unlockRetryTask?.cancel()
+        unlockRetryTask = Task { @MainActor [weak self] in
             for delay in [0.0, 0.5, 1.5, 3.0] {
-                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                guard let self else { return }
+                if delay > 0 {
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                }
+                guard let self, !Task.isCancelled else { return }
                 if !self.cgSessionIsLocked() {
                     self.apply(.unlockedActiveSession)
+                    self.unlockRetryTask = nil
                     self.logger.info("Screen unlocked notification confirmed")
                     return
                 }
             }
+            self?.unlockRetryTask = nil
             self?.logger.warning("Ignored an unlock notification that CGSession did not confirm")
         }
     }
@@ -210,10 +265,10 @@ final class LockStateMonitor: ObservableObject {
     // MARK: - Helpers
 
     /// Reads `CGSSessionScreenIsLocked` from the current CGSession dictionary.
-    /// Returns false if the session dict is unavailable (treated as unlocked).
+    /// Fails closed (returns `true`) if the session dictionary is unavailable.
     private func cgSessionIsLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
-            return false
+            return true
         }
         return dict["CGSSessionScreenIsLocked"] as? Bool ?? false
     }

@@ -1,6 +1,7 @@
 import Diagnostics
 import Foundation
 import InputControl
+import Permissions
 import SharedModels
 import SharedProtocol
 import TransportWebRTC
@@ -16,6 +17,7 @@ final class HostInputCommandRouter: @unchecked Sendable {
     private let webRTCSessionManager: any WebRTCSessionManaging
     private let eventLogStore: any EventLogStoreProtocol
     private let modeProvider: HostSessionModeController
+    private let runtimePolicy: MacHostRuntimePolicy
     private let logger = Logger(subsystem: "com.remotedesktop.host", category: "InputRouter")
 
     private let lock = NSLock()
@@ -78,6 +80,8 @@ final class HostInputCommandRouter: @unchecked Sendable {
     var onUnlockPassword: (@Sendable (String) async -> Void)?
     /// Called when the client pushes its clipboard text to the host.
     var onClipboardSync: (@Sendable (String) -> Void)?
+    /// Called after a `ClipboardSyncMessage` is accepted or rejected so the host can emit a `ClipboardAckMessage`.
+    var onClipboardSyncAck: (@Sendable (ClipboardAckMessage) -> Void)?
     /// Called when the client requests the host push its current clipboard.
     var onClipboardRequest: (@Sendable () -> Void)?
     /// Terminal Mode hooks — the environment wires these to `HostTerminalService`.
@@ -169,12 +173,14 @@ final class HostInputCommandRouter: @unchecked Sendable {
         inputService: any InputInjectionServiceProtocol,
         webRTCSessionManager: any WebRTCSessionManaging,
         eventLogStore: any EventLogStoreProtocol,
-        modeProvider: HostSessionModeController
+        modeProvider: HostSessionModeController,
+        runtimePolicy: MacHostRuntimePolicy = .current
     ) {
         self.inputService = inputService
         self.webRTCSessionManager = webRTCSessionManager
         self.eventLogStore = eventLogStore
         self.modeProvider = modeProvider
+        self.runtimePolicy = runtimePolicy
     }
 
     // MARK: - Observable State
@@ -737,32 +743,37 @@ final class HostInputCommandRouter: @unchecked Sendable {
             return
         }
 
-        // Rate limit: max 5 attempts in a rolling 30-second window. A permanent
-        // per-session lockout stranded legitimate users after one mistyped password
-        // or a loginwindow delivery failure and required a full reconnect to recover.
+        // Rate limit: max 5 attempts in a rolling 30-second window. Already-rejected
+        // attempts must NOT refresh `_lastUnlockAttemptAt`, otherwise a client retrying
+        // during the cooldown would extend the 30-second lockout indefinitely.
         let now = Date()
-        let attempt = withLock { () -> Int in
+        let attemptResult = withLock { () -> (attempt: Int, allowed: Bool, hourlyCount: Int) in
             if let lastAttempt = _lastUnlockAttemptAt,
                now.timeIntervalSince(lastAttempt) >= 30 {
                 _unlockAttempts = 0
+                _lastUnlockAttemptAt = nil
+            }
+            if _unlockAttempts >= 5 {
+                return (_unlockAttempts + 1, false, _unlockHistory.count)
+            }
+            _unlockHistory.removeAll { now.timeIntervalSince($0) > 3600 }
+            if _unlockHistory.count >= Self.maxUnlockAttemptsPerHour {
+                return (_unlockAttempts + 1, false, _unlockHistory.count + 1)
             }
             _lastUnlockAttemptAt = now
             _unlockAttempts += 1
-            return _unlockAttempts
-        }
-        guard attempt <= 5 else {
-            logger.warning("Remote unlock attempt \(attempt) exceeds 30-second limit — ignored")
-            return
-        }
-        let attemptsThisHour = withLock { () -> Int in
-            _unlockHistory.removeAll { now.timeIntervalSince($0) > 3600 }
             _unlockHistory.append(now)
-            return _unlockHistory.count
+            return (_unlockAttempts, true, _unlockHistory.count)
         }
-        guard attemptsThisHour <= Self.maxUnlockAttemptsPerHour else {
-            logger.warning("Remote unlock exceeded \(Self.maxUnlockAttemptsPerHour) attempts in an hour — ignored")
+        guard attemptResult.allowed else {
+            if attemptResult.hourlyCount > Self.maxUnlockAttemptsPerHour {
+                logger.warning("Remote unlock exceeded \(Self.maxUnlockAttemptsPerHour) attempts in an hour — ignored")
+            } else {
+                logger.warning("Remote unlock attempt \(attemptResult.attempt) exceeds 30-second limit — ignored")
+            }
             return
         }
+        let attempt = attemptResult.attempt
 
         guard let message = try? envelope.decodeUnlockPassword(),
               message.sessionID == activeSessionID,
@@ -787,14 +798,27 @@ final class HostInputCommandRouter: @unchecked Sendable {
               message.sessionID == activeSessionID,
               message.source == "client",
               !message.text.isEmpty else { return }
-        // Writing the Mac's pasteboard is a remote change: refuse it at the lock screen and
-        // in view-only mode, exactly as input is refused. (This also keeps the View Only
-        // App Store edition from accepting clipboard writes.)
-        guard !lockStateProvider().blocksRemoteInput, !modeProvider.currentMode.blocksRemoteInput else {
+        // Writing the Mac's pasteboard is a remote change: refuse it at the lock screen,
+        // in view-only mode, and in sandboxed distributions.
+        guard !lockStateProvider().blocksRemoteInput,
+              !modeProvider.currentMode.blocksRemoteInput,
+              !runtimePolicy.isSandboxedDistribution else {
             rejectCommand(reason: "Clipboard write blocked: Mac is locked or view only")
+            onClipboardSyncAck?(ClipboardAckMessage(
+                sessionID: message.sessionID,
+                source: "host",
+                accepted: false,
+                reason: "Clipboard write blocked: Mac is locked or view only"
+            ))
             return
         }
         onClipboardSync?(message.text)
+        onClipboardSyncAck?(ClipboardAckMessage(
+            sessionID: message.sessionID,
+            source: "host",
+            accepted: true,
+            byteCount: message.text.utf8.count
+        ))
     }
 
     private func handleClipboardRequestEnvelope(_ envelope: DataChannelEnvelope) async {
@@ -803,9 +827,12 @@ final class HostInputCommandRouter: @unchecked Sendable {
         guard let message = try? envelope.decodeClipboardRequest(),
               envelope.sessionID == message.sessionID,
               message.sessionID == activeSessionID else { return }
-        // Don't hand out what is on the pasteboard while the Mac is locked.
-        guard !lockStateProvider().blocksRemoteInput else {
-            rejectCommand(reason: "Clipboard read blocked: Mac is locked")
+        // Don't hand out what is on the pasteboard while the Mac is locked, in view-only mode,
+        // or in sandboxed View Only distributions.
+        guard !lockStateProvider().blocksRemoteInput,
+              !modeProvider.currentMode.blocksRemoteInput,
+              !runtimePolicy.isSandboxedDistribution else {
+            rejectCommand(reason: "Clipboard read blocked: Mac is locked or view only")
             return
         }
         guard shouldAllowClipboardRequest() else {
@@ -997,7 +1024,8 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handleFileTransferEnvelope(_ envelope: DataChannelEnvelope) async {
-        guard !modeProvider.currentMode.blocksRemoteInput else {
+        guard !modeProvider.currentMode.blocksRemoteInput,
+              !runtimePolicy.isSandboxedDistribution else {
             rejectCommand(reason: "File transfer rejected in View Only mode")
             return
         }
@@ -1159,6 +1187,14 @@ final class HostInputCommandRouter: @unchecked Sendable {
             rejectCommand(reason: "Stream target switch decode failed")
             return
         }
+        // In View Only or sandboxed distributions, disallow launching apps or resizing windows.
+        if modeProvider.currentMode.blocksRemoteInput || runtimePolicy.isSandboxedDistribution {
+            if message.target.kind != .display,
+               (message.launchIfNeeded || message.clientViewportAspect != nil || message.viewportWidth != nil || message.viewportHeight != nil) {
+                rejectCommand(reason: "App launch and window resize blocked by View Only policy")
+                return
+            }
+        }
         // Launching/activating apps + retargeting capture must not run on a locked Mac.
         let currentLockState = lockStateProvider()
         if currentLockState.blocksRemoteInput {
@@ -1218,6 +1254,11 @@ final class HostInputCommandRouter: @unchecked Sendable {
         }
         guard validateControlEnvelopeAuth(envelope) else {
             rejectCommand(reason: "Application close authentication required")
+            return
+        }
+        guard !modeProvider.currentMode.blocksRemoteInput,
+              !runtimePolicy.isSandboxedDistribution else {
+            rejectCommand(reason: "Application close blocked by View Only policy")
             return
         }
         let currentLockState = lockStateProvider()

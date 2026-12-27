@@ -75,12 +75,22 @@ public protocol CaptureEngineProtocol {
         allowsHighResolution: Bool,
         dynamicRange: StreamDynamicRange
     ) async throws
+    func startCapture(
+        displayID: String,
+        qualityPreset: StreamQualityPreset,
+        allowsHighResolution: Bool,
+        dynamicRange: StreamDynamicRange,
+        capturesAudio: Bool
+    ) async throws
     /// Capture a single application window (App Streaming). The downstream pipeline is
     /// identical to display capture; only the content filter and surface size differ.
     /// Engines that cannot do window capture get the throwing default below.
     func startCapture(windowID: String, qualityPreset: StreamQualityPreset, allowsHighResolution: Bool) async throws
     /// Reconfigures the active SCStream frame interval without restarting capture.
     func updateFrameRateLimit(_ framesPerSecond: Int) async throws
+    /// Attempts an in-place SCStream configuration resize without tearing down capture.
+    /// Returns `true` if updated in-place, `false` if caller should restart capture.
+    func updateCaptureDimensions(width: Int, height: Int) async -> Bool
     /// Controls whether subsequent capture sessions include the host cursor.
     func setShowsCursor(_ showsCursor: Bool)
     func stopCapture() async
@@ -106,11 +116,29 @@ public extension CaptureEngineProtocol {
         try await startCapture(
             displayID: displayID,
             qualityPreset: qualityPreset,
+            allowsHighResolution: allowsHighResolution,
+            dynamicRange: dynamicRange,
+            capturesAudio: true
+        )
+    }
+
+    func startCapture(
+        displayID: String,
+        qualityPreset: StreamQualityPreset,
+        allowsHighResolution: Bool,
+        dynamicRange: StreamDynamicRange,
+        capturesAudio: Bool
+    ) async throws {
+        try await startCapture(
+            displayID: displayID,
+            qualityPreset: qualityPreset,
             allowsHighResolution: allowsHighResolution
         )
     }
 
     func updateFrameRateLimit(_ framesPerSecond: Int) async throws {}
+
+    func updateCaptureDimensions(width: Int, height: Int) async -> Bool { false }
 
     func setShowsCursor(_ showsCursor: Bool) {}
 

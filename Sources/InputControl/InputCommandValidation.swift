@@ -21,8 +21,10 @@ public enum InputCommandValidation {
     /// Maximum magnitude of a single *relative* pointer delta (px per event).
     /// Bounds how far one event can warp the cursor; coalesced moves stay well under this.
     private static let maxRelativeDelta: Double = 4_000
-    /// Maximum allowed text input length (characters).
+    /// Maximum allowed text input length (characters / encoded byte bounds).
     private static let maxTextLength: Int = 2_000
+    private static let maxTextUTF8Bytes: Int = 8_000
+    private static let maxTextUTF16Units: Int = 4_000
 
     // MARK: - Dangerous Key Combinations
 
@@ -37,6 +39,8 @@ public enum InputCommandValidation {
 
     /// Key codes blocked with Cmd+Shift.
     private static let dangerousCmdShiftKeyCodes: Set<UInt16> = [
+        12,   // Cmd+Shift+Q — Log out user
+        13,   // Cmd+Shift+W — Close all windows
         51,   // Cmd+Shift+Delete — Empty Trash
     ]
 
@@ -57,10 +61,8 @@ public enum InputCommandValidation {
     ]
 
     /// Key codes blocked with Control regardless of other modifiers.
-    private static let dangerousControlKeyCodes: Set<UInt16> = [
-        2,    // Ctrl+D — often interpreted as EOF/logout in terminal apps
-        32    // Ctrl+U — line kill in terminal apps
-    ]
+    /// Ctrl+D (EOF) and Ctrl+U (line kill) are allowed for terminal editing.
+    private static let dangerousControlKeyCodes: Set<UInt16> = []
 
     /// Maximum scroll delta per event to prevent scroll injection attacks.
     private static let maxScrollDelta: Double = 10_000
@@ -124,6 +126,9 @@ public enum InputCommandValidation {
             }
             if text.text.count > maxTextLength {
                 return .invalidContent("Text too long (\(text.text.count) chars)")
+            }
+            if text.text.utf8.count > maxTextUTF8Bytes || text.text.utf16.count > maxTextUTF16Units {
+                return .invalidContent("Text payload too large (\(text.text.utf8.count) UTF-8 bytes)")
             }
             // Block control characters (except newline/tab) to prevent injection
             let controlRange = Unicode.Scalar(0)...Unicode.Scalar(8)

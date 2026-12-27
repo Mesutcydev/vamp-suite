@@ -91,18 +91,21 @@ final class HostAppEnvironment: ObservableObject {
     var fileTransferStore: HostFileTransferStore
     var fileTransferManager: HostFileTransferManager
     var outgoingFileTransferController: HostOutgoingFileTransferController
+    let frameLatencyTracker: FrameLatencyTracker
+    let supportBundleExporter: SupportBundleExporter
     #if os(macOS)
     let audioPipeline: HostAudioCapturePipeline
-    let workspaceService: HostWorkspaceService
-    let terminalService: HostTerminalService
-    let agentSemanticService: HostAgentSemanticService
-    let browserControlService: HostBrowserControlService
-    let sessionRegistry: HostSessionRegistry
-    let sessionJournal: HostSessionJournal
+    let workspaceService: HostWorkspaceService?
+    let terminalService: HostTerminalService?
+    let agentSemanticService: HostAgentSemanticService?
+    let browserControlService: HostBrowserControlService?
+    let sessionRegistry: HostSessionRegistry?
+    let sessionJournal: HostSessionJournal?
     #endif
 
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "com.remotedesktop.host.pathmonitor")
+    private var lastObservedTailscaleIP: String?
     /// Both the app delegate and the SwiftUI scene request startup so the host
     /// can run without a visible window. Their tasks can overlap while the
     /// first listener bind is suspended. Serialize that transition; otherwise
@@ -149,12 +152,12 @@ final class HostAppEnvironment: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     #if os(macOS)
     private let launchAtLoginManager = HostLaunchAtLoginManager()
-    private var sleepObserver: NSObjectProtocol?
-    private var wakeObserver: NSObjectProtocol?
-    private var streamingAssertionID: IOPMAssertionID = 0
+    nonisolated(unsafe) private var sleepObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var wakeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var streamingAssertionID: IOPMAssertionID = 0
     /// Held while `keepAwakeEnabled` is on — independent of the streaming assertion so the two
     /// never clobber each other's ID.
-    private var keepAwakeAssertionID: IOPMAssertionID = 0
+    nonisolated(unsafe) private var keepAwakeAssertionID: IOPMAssertionID = 0
     private var wasRunningBeforeSleep = false
     /// Held for the host's whole lifetime to keep macOS App Nap from suspending the process
     /// while it sits idle in the background. App Nap is separate from sleep: a napped host
@@ -163,7 +166,7 @@ final class HostAppEnvironment: ObservableObject {
     /// "unreachable over Tailscale after a while, fixed by any inbound connection" bug.
     /// `.userInitiatedAllowingIdleSystemSleep` blocks App Nap but still lets the Mac sleep
     /// normally (forcing the Mac awake is the separate Keep-Mac-Awake assertion).
-    private var appNapActivity: NSObjectProtocol?
+    nonisolated(unsafe) private var appNapActivity: NSObjectProtocol?
     #endif
     /// Retains the bridge between capture engine and encoder so the weak
     /// reference inside ScreenCaptureEngine doesn't nil out.
@@ -242,7 +245,8 @@ final class HostAppEnvironment: ObservableObject {
             lowPowerModeEnabled: storedLowPower
         )
         self.fileTransferSettings = HostFileTransferSettingsStore(
-            supportsDefaultDownloadsLocation: !runtimePolicy.isSandboxedDistribution
+            supportsDefaultDownloadsLocation: !runtimePolicy.isSandboxedDistribution,
+            enforceDisabled: runtimePolicy.isSandboxedDistribution || runtimePolicy.enforcedSessionMode?.blocksRemoteInput == true
         )
         self.fileTransferStore = HostFileTransferStore()
         self.fileTransferManager = HostFileTransferManager(
@@ -253,48 +257,59 @@ final class HostAppEnvironment: ObservableObject {
             webRTCSessionManager: webRTCSessionManager,
             hostIdentity: canonicalHostIdentity
         )
+        self.frameLatencyTracker = FrameLatencyTracker()
+        self.supportBundleExporter = SupportBundleExporter()
         #if os(macOS)
         let pipeline = HostAudioCapturePipeline()
         self.audioPipeline = pipeline
-        let workspaceService = HostWorkspaceService(hostID: canonicalHostIdentity.id)
-        self.workspaceService = workspaceService
-        self.terminalService = HostTerminalService(workspaceService: workspaceService)
-        self.agentSemanticService = HostAgentSemanticService(workspaceService: workspaceService)
-        self.browserControlService = HostBrowserControlService()
-        // Durable session registry (step B): the Mac is authoritative about
-        // which sessions and PTYs exist — running, detached, or reaped —
-        // even across app restarts.
-        let registryProductName: String
-        switch productMode {
-        case .full:
-            registryProductName = "Vamp Host"
-        case .terminalOnly:
-            registryProductName = "Terminal Host"
-        case .mini:
-            #if VAMP_APP_STORE
-            // Vamp Sync replaces Vamp Host in the same App Store sandbox.
-            registryProductName = "Vamp Host"
-            #else
-            registryProductName = "Vamp Mini Host"
-            #endif
+        // Skip instantiating terminal, browser, session registry, and journal services
+        // in sandboxed Store builds (VampSyncAppStore) where they are never permitted.
+        if !runtimePolicy.isSandboxedDistribution && runtimePolicy.supportsTerminalSessions {
+            let workspaceService = HostWorkspaceService(hostID: canonicalHostIdentity.id)
+            let terminalService = HostTerminalService(workspaceService: workspaceService)
+            let agentSemanticService = HostAgentSemanticService(workspaceService: workspaceService)
+            terminalService.agentSemanticService = agentSemanticService
+            self.workspaceService = workspaceService
+            self.terminalService = terminalService
+            self.agentSemanticService = agentSemanticService
+            self.browserControlService = runtimePolicy.supportsBrowserControl ? HostBrowserControlService() : nil
+            // Durable session registry (step B): the Mac is authoritative about
+            // which sessions and PTYs exist — running, detached, or reaped —
+            // even across app restarts.
+            let registryProductName: String
+            switch productMode {
+            case .full:
+                registryProductName = "Vamp Host"
+            case .terminalOnly:
+                registryProductName = "Terminal Host"
+            case .mini:
+                registryProductName = "Vamp Mini Host"
+            }
+            let sessionRegistry = HostSessionRegistry(
+                rootURL: HostSessionRegistry.standardRootURL(productName: registryProductName)
+            )
+            sessionRegistry.load()
+            self.sessionRegistry = sessionRegistry
+            terminalService.registry = sessionRegistry
+            // Durable semantic journal (step C): bounded, sequence-numbered
+            // history of task-plan, agent, and terminal-lifecycle events per
+            // session so a reconnecting client can replay exactly the delta it
+            // missed. Raw terminal bytes are NOT journaled.
+            let sessionJournal = HostSessionJournal(
+                rootURL: sessionRegistryRootURL(registryProductName: registryProductName)
+            )
+            sessionJournal.load()
+            self.sessionJournal = sessionJournal
+            terminalService.journal = sessionJournal
+            agentSemanticService.journal = sessionJournal
+        } else {
+            self.workspaceService = nil
+            self.terminalService = nil
+            self.agentSemanticService = nil
+            self.browserControlService = nil
+            self.sessionRegistry = nil
+            self.sessionJournal = nil
         }
-        let sessionRegistry = HostSessionRegistry(
-            rootURL: HostSessionRegistry.standardRootURL(productName: registryProductName)
-        )
-        sessionRegistry.load()
-        self.sessionRegistry = sessionRegistry
-        self.terminalService.registry = sessionRegistry
-        // Durable semantic journal (step C): bounded, sequence-numbered
-        // history of task-plan, agent, and terminal-lifecycle events per
-        // session so a reconnecting client can replay exactly the delta it
-        // missed. Raw terminal bytes are NOT journaled.
-        let sessionJournal = HostSessionJournal(
-            rootURL: sessionRegistryRootURL(registryProductName: registryProductName)
-        )
-        sessionJournal.load()
-        self.sessionJournal = sessionJournal
-        self.terminalService.journal = sessionJournal
-        self.agentSemanticService.journal = sessionJournal
         #endif
         self.manualLowPowerModeEnabled = storedLowPower
         self.terminalModeEnabled = storedTerminalMode
@@ -314,7 +329,8 @@ final class HostAppEnvironment: ObservableObject {
             inputService: inputInjectionService,
             webRTCSessionManager: webRTCSessionManager,
             eventLogStore: eventLogStore,
-            modeProvider: self.sessionModeController
+            modeProvider: self.sessionModeController,
+            runtimePolicy: runtimePolicy
         )
         self.inputCommandRouter.setTerminalModeEnabled(storedTerminalMode)
         self.discoveryAdvertiserViewModel = DiscoveryAdvertiserViewModel(
@@ -360,7 +376,12 @@ final class HostAppEnvironment: ObservableObject {
             }
         )
 
-        self.inputCommandRouter.onFileTransferMessage = { [fileTransferManager = self.fileTransferManager, outgoingFileTransferController = self.outgoingFileTransferController, webRTCSessionManager = self.webRTCSessionManager] message in
+        self.inputCommandRouter.onFileTransferMessage = { [weak self, fileTransferManager = self.fileTransferManager, outgoingFileTransferController = self.outgoingFileTransferController, webRTCSessionManager = self.webRTCSessionManager] message in
+            guard let self,
+                  !self.sessionModeController.currentMode.blocksRemoteInput,
+                  !self.runtimePolicy.isSandboxedDistribution else {
+                return
+            }
             await fileTransferManager.handle(message) { envelope in
                 try? webRTCSessionManager.sendDataMessage(envelope)
             }
@@ -425,10 +446,23 @@ final class HostAppEnvironment: ObservableObject {
             }
             #endif
         }
+        self.inputCommandRouter.onClipboardSyncAck = { [eventLogStore] ack in
+            Task {
+                await eventLogStore.append(EventLogItem(
+                    severity: ack.accepted ? .info : .warning,
+                    category: "Clipboard",
+                    message: ack.accepted
+                        ? "Clipboard sync accepted (\(ack.byteCount ?? 0) bytes)"
+                        : "Clipboard sync rejected: \(ack.reason ?? "blocked")"
+                ))
+            }
+        }
         self.inputCommandRouter.onClipboardRequest = { [weak self] in
             #if os(macOS)
             Task { @MainActor [weak self] in
                 guard let self,
+                      !self.sessionModeController.currentMode.blocksRemoteInput,
+                      !self.runtimePolicy.isSandboxedDistribution,
                       let sessionID = self.sessionCoordinator.activeSessionID,
                       let text = NSPasteboard.general.string(forType: .string),
                       !text.isEmpty else { return }
@@ -442,209 +476,202 @@ final class HostAppEnvironment: ObservableObject {
         // Terminal Mode spawns an interactive login shell and remains behind the
         // operator-controlled Terminal Mode setting.
         #if os(macOS)
-        // Terminal Mode: the service writes output envelopes through the
-        // WebRTC data channel; the router routes incoming open/input/resize/
-        // close envelopes back into the service.
-        self.terminalService.sendEnvelope = { [weak webRTCSessionManager = self.webRTCSessionManager] envelope in
-            try? webRTCSessionManager?.sendDataMessage(envelope)
-        }
-        self.agentSemanticService.sendEnvelope = { [weak webRTCSessionManager = self.webRTCSessionManager] envelope in
-            try? webRTCSessionManager?.sendDataMessage(envelope)
-        }
-        self.inputCommandRouter.onTerminalOpen = { [terminalService = self.terminalService] message in
-            // The router has already authenticated, routed, and feature-gated
-            // this packet. HostTerminalService is queue-isolated, so invoke it
-            // directly instead of bouncing through the main actor. A main-actor
-            // hop here could strand the client in "Opening shell…" while the
-            // retry loop kept sending duplicate terminalOpen packets.
-            terminalService.handleOpen(message)
-        }
-        self.inputCommandRouter.onTerminalInput = { [weak terminalService = self.terminalService] message in
-            terminalService?.handleInput(message)
-        }
-        self.inputCommandRouter.onTerminalResize = { [weak terminalService = self.terminalService] message in
-            terminalService?.handleResize(message)
-        }
-        self.inputCommandRouter.onTerminalClose = { [weak terminalService = self.terminalService] message in
-            terminalService?.handleClose(message)
-        }
-        self.inputCommandRouter.onAgentPrompt = { [weak agentSemanticService = self.agentSemanticService] message in
-            agentSemanticService?.handlePrompt(message)
-        }
-        // Resumable-session sync (step D): answer a reconnecting client with
-        // the authoritative snapshot plus a bounded replay of the journaled
-        // semantic events it missed while away.
-        self.inputCommandRouter.onSessionSyncRequest = { [weak self, webRTCSessionManager = self.webRTCSessionManager] message in
-            guard let self else { return }
-            let record = self.sessionRegistry.sessionRecord(message.sessionID)
-            let terminals = (record?.terminals ?? []).map { terminal in
-                SessionSnapshotMessage.TerminalSnapshot(
-                    terminalID: terminal.terminalID,
-                    workspaceID: terminal.workspaceID,
-                    workspacePath: terminal.workspacePath,
-                    cols: terminal.cols,
-                    rows: terminal.rows,
-                    state: terminal.state.rawValue,
-                    lastSequence: terminal.lastSequence
-                )
+        if let terminalService = self.terminalService,
+           let agentSemanticService = self.agentSemanticService,
+           let sessionRegistry = self.sessionRegistry,
+           let sessionJournal = self.sessionJournal,
+           let workspaceService = self.workspaceService {
+            // Terminal Mode: the service writes output envelopes through the
+            // WebRTC data channel; the router routes incoming open/input/resize/
+            // close envelopes back into the service.
+            terminalService.sendEnvelope = { [weak webRTCSessionManager = self.webRTCSessionManager] envelope in
+                try? webRTCSessionManager?.sendDataMessage(envelope)
             }
-            let snapshot = SessionSnapshotMessage(
-                sessionID: message.sessionID,
-                sessionState: record?.state.rawValue ?? "reaped",
-                lastJournalSequence: self.sessionJournal.lastSequence(sessionID: message.sessionID),
-                terminals: terminals
-            )
-            if let envelope = try? DataChannelEnvelope.sessionSnapshot(snapshot) {
-                try? webRTCSessionManager.sendDataMessage(envelope)
+            agentSemanticService.sendEnvelope = { [weak webRTCSessionManager = self.webRTCSessionManager] envelope in
+                try? webRTCSessionManager?.sendDataMessage(envelope)
             }
-            let events = self.sessionJournal.events(sessionID: message.sessionID, after: message.afterSequence)
-            for event in events {
-                let syncEvent = SessionSyncEventMessage(
+            self.inputCommandRouter.onTerminalOpen = { [terminalService] message in
+                terminalService.handleOpen(message)
+            }
+            self.inputCommandRouter.onTerminalInput = { [weak terminalService] message in
+                terminalService?.handleInput(message)
+            }
+            self.inputCommandRouter.onTerminalResize = { [weak terminalService] message in
+                terminalService?.handleResize(message)
+            }
+            self.inputCommandRouter.onTerminalClose = { [weak terminalService] message in
+                terminalService?.handleClose(message)
+            }
+            self.inputCommandRouter.onAgentPrompt = { [weak agentSemanticService] message in
+                agentSemanticService?.handlePrompt(message)
+            }
+            // Resumable-session sync (step D): answer a reconnecting client with
+            // the authoritative snapshot plus a bounded replay of the journaled
+            // semantic events it missed while away.
+            self.inputCommandRouter.onSessionSyncRequest = { [weak self, webRTCSessionManager = self.webRTCSessionManager] message in
+                guard let self else { return }
+                let record = sessionRegistry.sessionRecord(message.sessionID)
+                let terminals = (record?.terminals ?? []).map { terminal in
+                    SessionSnapshotMessage.TerminalSnapshot(
+                        terminalID: terminal.terminalID,
+                        workspaceID: terminal.workspaceID,
+                        workspacePath: terminal.workspacePath,
+                        cols: terminal.cols,
+                        rows: terminal.rows,
+                        state: terminal.state.rawValue,
+                        lastSequence: terminal.lastSequence
+                    )
+                }
+                let snapshot = SessionSnapshotMessage(
                     sessionID: message.sessionID,
-                    journalSequence: event.sequence,
-                    kind: event.type.rawValue,
-                    payload: event.payload
+                    sessionState: record?.state.rawValue ?? "reaped",
+                    lastJournalSequence: sessionJournal.lastSequence(sessionID: message.sessionID),
+                    terminals: terminals
                 )
-                if let envelope = try? DataChannelEnvelope.sessionSyncEvent(syncEvent) {
+                if let envelope = try? DataChannelEnvelope.sessionSnapshot(snapshot) {
                     try? webRTCSessionManager.sendDataMessage(envelope)
                 }
-            }
-        }
-        self.inputCommandRouter.onWorkspaceListRequest = { [weak self] message in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.sessionCoordinator.activeSessionID == message.sessionID else { return }
-                let workspaceService = self.workspaceService
-                // Browsing roots are cheap and must be usable immediately.
-                // Project discovery can traverse several developer folders,
-                // so never make the launch sheet wait on that scan.
-                let initialResponse = WorkspaceListResponseMessage(
-                    sessionID: message.sessionID,
-                    requestID: message.requestID,
-                    hostID: workspaceService.hostID,
-                    workspaces: [],
-                    roots: workspaceService.availableBrowseRoots()
-                )
-                if let envelope = try? DataChannelEnvelope.workspaceListResponse(initialResponse) {
-                    try? self.webRTCSessionManager.sendDataMessage(envelope)
-                }
-                workspaceService.listWorkspaces(refresh: message.refresh) { [weak self] workspaces, roots, errorMessage in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.sessionCoordinator.activeSessionID == message.sessionID else { return }
-                        let response = WorkspaceListResponseMessage(
-                            sessionID: message.sessionID,
-                            requestID: message.requestID,
-                            hostID: workspaceService.hostID,
-                            workspaces: workspaces,
-                            roots: roots,
-                            errorMessage: errorMessage
-                        )
-                        guard let envelope = try? DataChannelEnvelope.workspaceListResponse(response) else { return }
-                        try? self.webRTCSessionManager.sendDataMessage(envelope)
+                let page = sessionJournal.eventsPage(sessionID: message.sessionID, after: message.afterSequence)
+                for event in page.events {
+                    let syncEvent = SessionSyncEventMessage(
+                        sessionID: message.sessionID,
+                        journalSequence: event.sequence,
+                        kind: event.type.rawValue,
+                        payload: event.payload
+                    )
+                    if let envelope = try? DataChannelEnvelope.sessionSyncEvent(syncEvent) {
+                        try? webRTCSessionManager.sendDataMessage(envelope)
                     }
                 }
             }
-        }
-        self.inputCommandRouter.onWorkspaceDirectoryRequest = { [weak self] message in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.sessionCoordinator.activeSessionID == message.sessionID else { return }
-                self.logger.notice("Listing requested workspace directory")
-                let workspaceService = self.workspaceService
-                workspaceService.listDirectory(path: message.path) { [weak self] canonicalPath, entries, errorMessage in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.sessionCoordinator.activeSessionID == message.sessionID else { return }
-                        let response = WorkspaceDirectoryResponseMessage(
-                            sessionID: message.sessionID,
-                            requestID: message.requestID,
-                            path: canonicalPath,
-                            entries: entries,
-                            errorMessage: errorMessage
-                        )
-                        guard let envelope = try? DataChannelEnvelope.workspaceDirectoryResponse(response) else { return }
-                        do {
-                            try self.webRTCSessionManager.sendDataMessage(envelope)
-                            self.logger.notice("Sent workspace directory response")
-                        } catch {
-                            self.logger.error("Workspace directory response failed: \(error.localizedDescription, privacy: .public)")
+            self.inputCommandRouter.onWorkspaceListRequest = { [weak self] message in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.sessionCoordinator.activeSessionID == message.sessionID else { return }
+                    let initialResponse = WorkspaceListResponseMessage(
+                        sessionID: message.sessionID,
+                        requestID: message.requestID,
+                        hostID: workspaceService.hostID,
+                        workspaces: [],
+                        roots: workspaceService.availableBrowseRoots()
+                    )
+                    if let envelope = try? DataChannelEnvelope.workspaceListResponse(initialResponse) {
+                        try? self.webRTCSessionManager.sendDataMessage(envelope)
+                    }
+                    workspaceService.listWorkspaces(refresh: message.refresh) { [weak self] workspaces, roots, errorMessage in
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.sessionCoordinator.activeSessionID == message.sessionID else { return }
+                            let response = WorkspaceListResponseMessage(
+                                sessionID: message.sessionID,
+                                requestID: message.requestID,
+                                hostID: workspaceService.hostID,
+                                workspaces: workspaces,
+                                roots: roots,
+                                errorMessage: errorMessage
+                            )
+                            guard let envelope = try? DataChannelEnvelope.workspaceListResponse(response) else { return }
+                            try? self.webRTCSessionManager.sendDataMessage(envelope)
                         }
                     }
                 }
             }
-        }
-        self.inputCommandRouter.onWorkspaceAccessRequest = { [weak self] message in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.sessionCoordinator.activeSessionID == message.sessionID else { return }
-                self.chooseAdditionalWorkspaceFolder { [weak self] approved in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.sessionCoordinator.activeSessionID == message.sessionID else { return }
-                        let response = WorkspaceAccessResponseMessage(
-                            sessionID: message.sessionID,
-                            requestID: message.requestID,
-                            approved: approved,
-                            errorMessage: approved ? nil : "Folder selection was cancelled on the Mac."
-                        )
-                        guard let envelope = try? DataChannelEnvelope.workspaceAccessResponse(response) else { return }
-                        try? self.webRTCSessionManager.sendDataMessage(envelope)
+            self.inputCommandRouter.onWorkspaceDirectoryRequest = { [weak self] message in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.sessionCoordinator.activeSessionID == message.sessionID else { return }
+                    self.logger.notice("Listing requested workspace directory")
+                    workspaceService.listDirectory(path: message.path) { [weak self] canonicalPath, entries, errorMessage in
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.sessionCoordinator.activeSessionID == message.sessionID else { return }
+                            let response = WorkspaceDirectoryResponseMessage(
+                                sessionID: message.sessionID,
+                                requestID: message.requestID,
+                                path: canonicalPath,
+                                entries: entries,
+                                errorMessage: errorMessage
+                            )
+                            guard let envelope = try? DataChannelEnvelope.workspaceDirectoryResponse(response) else { return }
+                            do {
+                                try self.webRTCSessionManager.sendDataMessage(envelope)
+                                self.logger.notice("Sent workspace directory response")
+                            } catch {
+                                self.logger.error("Workspace directory response failed: \(error.localizedDescription, privacy: .public)")
+                            }
+                        }
                     }
                 }
             }
-        }
-        self.inputCommandRouter.onSessionStarted = { [weak terminalService = self.terminalService] sessionID in
-            terminalService?.transportAttached(sessionID: sessionID)
-        }
-        // Transport loss must NEVER tear remote shells down: mark the session
-        // detached so its PTYs keep running and a reconnect can reattach.
-        // Explicit ends (per-tab close, Terminal Mode off, host quit) reach
-        // the service through sessionDidEnd/handleClose instead.
-        self.inputCommandRouter.onSessionTransportEnded = { [weak terminalService = self.terminalService] sessionID in
-            terminalService?.transportDetached(sessionID: sessionID)
-        }
-        // Revoking a device is an explicit end: its shells and agent runs must not outlive its access.
-        self.sessionCoordinator.onSessionRevoked = { [weak terminalService = self.terminalService,
-                                                       weak agentSemanticService = self.agentSemanticService] sessionID in
-            terminalService?.sessionDidEnd(sessionID: sessionID, reason: "device-revoked")
-            agentSemanticService?.sessionDidEnd(sessionID: sessionID)
-        }
+            self.inputCommandRouter.onWorkspaceAccessRequest = { [weak self] message in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.sessionCoordinator.activeSessionID == message.sessionID else { return }
+                    self.chooseAdditionalWorkspaceFolder { [weak self] approved in
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.sessionCoordinator.activeSessionID == message.sessionID else { return }
+                            let response = WorkspaceAccessResponseMessage(
+                                sessionID: message.sessionID,
+                                requestID: message.requestID,
+                                approved: approved,
+                                errorMessage: approved ? nil : "Folder selection was cancelled on the Mac."
+                            )
+                            guard let envelope = try? DataChannelEnvelope.workspaceAccessResponse(response) else { return }
+                            try? self.webRTCSessionManager.sendDataMessage(envelope)
+                        }
+                    }
+                }
+            }
+            self.inputCommandRouter.onSessionStarted = { [weak terminalService] sessionID in
+                terminalService?.transportAttached(sessionID: sessionID)
+            }
+            // Transport loss must NEVER tear remote shells down: mark the session
+            // detached so its PTYs keep running and a reconnect can reattach.
+            self.inputCommandRouter.onSessionTransportEnded = { [weak terminalService] sessionID in
+                terminalService?.transportDetached(sessionID: sessionID)
+            }
+            // Revoking a device is an explicit end: its shells and agent runs must not outlive its access.
+            self.sessionCoordinator.onSessionRevoked = { [weak terminalService, weak agentSemanticService] sessionID in
+                terminalService?.sessionDidEnd(sessionID: sessionID, reason: "device-revoked")
+                agentSemanticService?.sessionDidEnd(sessionID: sessionID)
+            }
 
-        #if os(macOS)
-        self.browserControlService.terminalModeProvider = { [weak router = self.inputCommandRouter] in
-            router?.terminalModeEnabled ?? false
-        }
-        self.browserControlService.workspaceService = self.workspaceService
-        self.browserControlService.requestWorkspaceAccess = { [weak self] completion in
-            Task { @MainActor [weak self] in
-                guard let self else { completion(false); return }
-                self.chooseAdditionalWorkspaceFolder(completion: completion)
+            if let browserControlService = self.browserControlService {
+                browserControlService.terminalModeProvider = { [weak router = self.inputCommandRouter] in
+                    router?.terminalModeEnabled ?? false
+                }
+                browserControlService.workspaceService = workspaceService
+                browserControlService.requestWorkspaceAccess = { [weak self] completion in
+                    Task { @MainActor [weak self] in
+                        guard let self else { completion(false); return }
+                        self.chooseAdditionalWorkspaceFolder(completion: completion)
+                    }
+                }
+                browserControlService.readClipboard = { [weak lockMonitor = self.lockStateMonitor] in
+                    if lockMonitor?.currentLockState.blocksRemoteInput == true { return nil }
+                    if Thread.isMainThread {
+                        return NSPasteboard.general.string(forType: .string)
+                    }
+                    return DispatchQueue.main.sync {
+                        NSPasteboard.general.string(forType: .string)
+                    }
+                }
+                browserControlService.writeClipboard = { [weak lockMonitor = self.lockStateMonitor] text in
+                    if lockMonitor?.currentLockState.blocksRemoteInput == true { return }
+                    DispatchQueue.main.async {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                }
+                browserControlService.onStatusChange = { [weak self] status in
+                    Task { @MainActor [weak self] in
+                        self?.browserControlStatus = status
+                    }
+                }
+                self.browserControlStatus = browserControlService.currentStatus()
             }
         }
-        self.browserControlService.readClipboard = { [weak lockMonitor = self.lockStateMonitor] in
-            if lockMonitor?.currentLockState.blocksRemoteInput == true { return nil }
-            if Thread.isMainThread {
-                return NSPasteboard.general.string(forType: .string)
-            }
-            return DispatchQueue.main.sync {
-                NSPasteboard.general.string(forType: .string)
-            }
-        }
-        self.browserControlService.writeClipboard = { [weak lockMonitor = self.lockStateMonitor] text in
-            if lockMonitor?.currentLockState.blocksRemoteInput == true { return }
-            DispatchQueue.main.async {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-        }
-        self.browserControlService.onStatusChange = { [weak self] status in
-            Task { @MainActor [weak self] in
-                self?.browserControlStatus = status
-            }
-        }
-        self.browserControlStatus = self.browserControlService.currentStatus()
-        #endif
         #endif
 
         if let bonjourSignaling = self.signalingService as? BonjourSignalingService,
@@ -709,7 +736,7 @@ final class HostAppEnvironment: ObservableObject {
             publicKeyFingerprint: fingerprint
         )
         let services = PlaceholderHostServices()
-        let eventLogStore = InMemoryEventLogStore()
+        let eventLogStore: any EventLogStoreProtocol = PersistentEventLogStore()
         let recordingService = SessionRecordingService()
         let runtimePolicy = currentRuntimePolicy(for: mode)
         #if os(macOS)
@@ -935,8 +962,9 @@ final class HostAppEnvironment: ObservableObject {
         let tailscaleInfo = await Task.detached(priority: .utility) {
             getTailscaleConnectionInfo()
         }.value
+        lastObservedTailscaleIP = tailscaleInfo?.ipAddress
         if runtimeStarted, runtimePolicy.supportsBrowserControl {
-            browserControlService.start(tailscaleHost: tailscaleInfo?.ipAddress)
+            browserControlService?.start(tailscaleHost: tailscaleInfo?.ipAddress)
         }
         if clamshellVirtualDisplayEnabled {
             clamshellVirtualDisplay.activate()
@@ -944,14 +972,58 @@ final class HostAppEnvironment: ObservableObject {
         #endif
     }
 
+    /// Exports a redacted diagnostic support bundle containing recent logs,
+    /// transport/peer metadata, and frame latency metrics.
+    func exportSupportBundle(to directory: URL) async throws -> URL {
+        let enc = encoderPipeline.encoderDiagnostics
+        let stream = streamingCoordinator.streamDiagnostics
+        let peer = SupportBundlePeerMetadata(
+            displayName: sessionCoordinator.connectedClientName,
+            role: "host",
+            appVersion: hostIdentity.appVersion,
+            osVersion: hostIdentity.osVersion,
+            transportMode: lastObservedTailscaleIP != nil ? "tailscale+lan" : "lan",
+            extra: [
+                "codec": enc.configuredCodec?.rawValue ?? "none",
+                "framesSent": String(stream.framesSent),
+                "encodeErrors": String(enc.encodeErrors),
+                "signalingPort": String(RemoteDesktopConstants.defaultSignalingPort),
+                "tlsPort": String(RemoteDesktopConstants.defaultTLSSignalingPort),
+                "dataPort": String(RemoteDesktopConstants.defaultDataPort)
+            ]
+        )
+        return try await supportBundleExporter.export(
+            sessionID: sessionCoordinator.activeSessionID,
+            peer: peer,
+            latencyTracker: frameLatencyTracker,
+            eventLogStore: eventLogStore,
+            destinationDirectory: directory
+        )
+    }
+
+    /// Detaches persistent PTY sessions and stops listeners before system sleep
+    /// WITHOUT calling `sessionDidEnd`, preserving shells across sleep/wake.
+    func detachForSleep() async {
+        runtimeStarted = false
+        #if os(macOS)
+        clamshellVirtualDisplay.deactivate()
+        if let activeSessionID = sessionCoordinator.activeSessionID {
+            terminalService?.transportDetached(sessionID: activeSessionID)
+        }
+        sessionJournal?.flushAll()
+        #endif
+        await sessionCoordinator.stopSession()
+        await discoveryAdvertiserViewModel.stop()
+    }
+
     func stopRuntime() async {
         runtimeStarted = false
         #if os(macOS)
         clamshellVirtualDisplay.deactivate()
-        terminalService.sessionDidEnd(notifyClient: true, reason: "host-quit")
-        agentSemanticService.sessionDidEnd()
-        sessionJournal.flushAll()
-        browserControlService.stopSync()
+        terminalService?.sessionDidEnd(notifyClient: true, reason: "host-quit")
+        agentSemanticService?.sessionDidEnd()
+        sessionJournal?.flushAll()
+        browserControlService?.stopSync()
         #endif
         await sessionCoordinator.stopSession()
         await discoveryAdvertiserViewModel.stop()
@@ -962,29 +1034,28 @@ final class HostAppEnvironment: ObservableObject {
     /// buffered journal events are flushed before macOS exits the process.
     func prepareForTerminationSync() {
         runtimeStarted = false
-        terminalService.sessionDidEnd(notifyClient: false, reason: "host-quit")
-        agentSemanticService.sessionDidEnd()
-        sessionJournal.flushAll()
-        browserControlService.stopSync()
+        terminalService?.sessionDidEnd(notifyClient: false, reason: "host-quit")
+        agentSemanticService?.sessionDidEnd()
+        sessionJournal?.flushAll()
+        browserControlService?.stopSync()
     }
     #endif
 
     #if os(macOS)
     func rotateBrowserPairingCode() {
-        // The host service serializes the rotation with listener/client state.
-        // Reflect the returned snapshot immediately so the QR card and the
-        // manually displayed code cannot briefly disagree after a tap.
+        guard let browserControlService else { return }
         browserControlStatus = browserControlService.rotatePairingCode()
     }
 
     func retryBrowserControl() {
-        guard runtimePolicy.supportsBrowserControl else { return }
+        guard runtimePolicy.supportsBrowserControl, let browserControlService else { return }
         Task { [weak self] in
             let tailscaleHost = await Task.detached(priority: .utility) {
                 getTailscaleConnectionInfo()?.ipAddress
             }.value
             guard let self, self.runtimePolicy.supportsBrowserControl else { return }
-            self.browserControlService.start(tailscaleHost: tailscaleHost)
+            self.lastObservedTailscaleIP = tailscaleHost
+            browserControlService.start(tailscaleHost: tailscaleHost)
         }
     }
 
@@ -997,6 +1068,10 @@ final class HostAppEnvironment: ObservableObject {
     }
 
     func chooseAdditionalWorkspaceFolder(completion: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        guard let workspaceService = self.workspaceService else {
+            completion(false)
+            return
+        }
         guard !workspaceFolderSelectionInProgress else {
             completion(false)
             return
@@ -1017,7 +1092,7 @@ final class HostAppEnvironment: ObservableObject {
                     completion(false)
                     return
                 }
-                completion(self.workspaceService.addApprovedRoot(url))
+                completion(workspaceService.addApprovedRoot(url))
             }
         }
     }
@@ -1184,9 +1259,9 @@ final class HostAppEnvironment: ObservableObject {
         #if os(macOS)
         // Turning the feature off mid-session must kill any live shell (WebRTC + Safari browser).
         if !isEnabled {
-            terminalService.sessionDidEnd(notifyClient: true, reason: "terminal-disabled")
-            agentSemanticService.sessionDidEnd()
-            browserControlService.revokeSessionsForTerminalModeDisabled()
+            terminalService?.sessionDidEnd(notifyClient: true, reason: "terminal-disabled")
+            agentSemanticService?.sessionDidEnd()
+            browserControlService?.revokeSessionsForTerminalModeDisabled()
         }
         #endif
         Task {
@@ -1293,7 +1368,7 @@ final class HostAppEnvironment: ObservableObject {
                 guard let self else { return }
                 self.wasRunningBeforeSleep = (self.sessionCoordinator.phase != .idle)
                 if self.wasRunningBeforeSleep {
-                    await self.stopRuntime()
+                    await self.detachForSleep()
                 }
                 self.releaseStreamingAssertion()
             }
@@ -1376,6 +1451,15 @@ final class HostAppEnvironment: ObservableObject {
                     getTailscaleConnectionInfo()
                 }.value
                 await self.discoveryAdvertiserViewModel.updateTailscaleIdentity(hostname: info?.dnsName, ip: info?.ipAddress)
+                #if os(macOS)
+                let newIP = info?.ipAddress
+                if newIP != self.lastObservedTailscaleIP {
+                    self.lastObservedTailscaleIP = newIP
+                    if self.runtimeStarted, self.runtimePolicy.supportsBrowserControl {
+                        self.browserControlService?.start(tailscaleHost: newIP)
+                    }
+                }
+                #endif
             }
         }
         pathMonitor.start(queue: pathMonitorQueue)
@@ -1383,6 +1467,13 @@ final class HostAppEnvironment: ObservableObject {
 
     deinit {
         pathMonitor.cancel()
+        #if os(macOS)
+        let nc = NSWorkspace.shared.notificationCenter
+        if let sleepObserver { nc.removeObserver(sleepObserver) }
+        if let wakeObserver { nc.removeObserver(wakeObserver) }
+        if let appNapActivity {
+            ProcessInfo.processInfo.endActivity(appNapActivity)
+        }
         // Always release power assertions on teardown — otherwise a streaming session or the
         // keep-awake toggle that was active at quit can hold the Mac awake indefinitely after exit.
         if streamingAssertionID != 0 {
@@ -1391,6 +1482,7 @@ final class HostAppEnvironment: ObservableObject {
         if keepAwakeAssertionID != 0 {
             IOPMAssertionRelease(keepAwakeAssertionID)
         }
+        #endif
     }
 }
 

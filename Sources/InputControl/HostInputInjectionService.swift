@@ -96,7 +96,13 @@ public final class HostInputInjectionService: InputInjectionServiceProtocol, @un
         )
 
         try bridge.postKeyEvent(keyCode: keyCode, action: .down, modifiers: combinedModifiers)
-        try bridge.postKeyEvent(keyCode: keyCode, action: .up, modifiers: combinedModifiers)
+        do {
+            try bridge.postKeyEvent(keyCode: keyCode, action: .up, modifiers: combinedModifiers)
+        } catch {
+            try? bridge.postKeyEvent(keyCode: keyCode, action: .up, modifiers: [])
+            bridge.releaseHeldKeys()
+            throw error
+        }
     }
 
     private func triggerHostSleep() throws {

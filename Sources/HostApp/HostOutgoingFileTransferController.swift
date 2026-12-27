@@ -34,7 +34,10 @@ final class HostOutgoingFileTransferController: ObservableObject {
         var status: Status
 
         var progress: Double {
-            guard totalBytes > 0 else { return status == .completed("") ? 1 : 0 }
+            guard totalBytes > 0 else {
+                if case .completed = status { return 1 }
+                return 0
+            }
             return min(1, Double(transferredBytes) / Double(totalBytes))
         }
     }
@@ -164,9 +167,17 @@ final class HostOutgoingFileTransferController: ObservableObject {
     }
 
     private func runSendFile(url: URL, sessionID: UUID) async {
+        let transferID = UUID()
+        currentTransferID = transferID
+        activeTransfer = TransferState(
+            id: transferID,
+            fileName: url.lastPathComponent,
+            transferredBytes: 0,
+            totalBytes: 0,
+            status: .preparing
+        )
         do {
-            let metadata = try await loadMetadata(for: url)
-            currentTransferID = metadata.transferID
+            let metadata = try await loadMetadata(for: url, transferID: transferID)
             activeTransfer = TransferState(
                 id: metadata.transferID,
                 fileName: metadata.fileName,
@@ -316,12 +327,16 @@ final class HostOutgoingFileTransferController: ObservableObject {
 
     private func scheduleAcceptTimeout() {
         acceptTimeoutTask?.cancel()
+        guard let expectedTransferID = currentTransferID else { return }
         acceptTimeoutTask = Task { [weak self] in
             guard let self else { return }
             let timeout = UInt64(self.acceptTimeoutSeconds * 1_000_000_000)
             try? await Task.sleep(nanoseconds: timeout)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let continuation = self.acceptContinuation else { return }
+                guard !Task.isCancelled,
+                      self.currentTransferID == expectedTransferID,
+                      let continuation = self.acceptContinuation else { return }
                 continuation.resume(returning: .failed("The client Mac did not respond to the transfer request in time."))
                 self.acceptContinuation = nil
                 self.acceptTimeoutTask = nil
@@ -331,12 +346,16 @@ final class HostOutgoingFileTransferController: ObservableObject {
 
     private func scheduleProgressTimeout() {
         progressTimeoutTask?.cancel()
+        guard let expectedTransferID = currentTransferID else { return }
         progressTimeoutTask = Task { [weak self] in
             guard let self else { return }
             let timeout = UInt64(self.progressTimeoutSeconds * 1_000_000_000)
             try? await Task.sleep(nanoseconds: timeout)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let continuation = self.progressContinuation else { return }
+                guard !Task.isCancelled,
+                      self.currentTransferID == expectedTransferID,
+                      let continuation = self.progressContinuation else { return }
                 continuation.resume(returning: nil)
                 self.progressContinuation = nil
                 self.progressTimeoutTask = nil
@@ -346,12 +365,16 @@ final class HostOutgoingFileTransferController: ObservableObject {
 
     private func scheduleCompletionTimeout() {
         completionTimeoutTask?.cancel()
+        guard let expectedTransferID = currentTransferID else { return }
         completionTimeoutTask = Task { [weak self] in
             guard let self else { return }
             let timeout = UInt64(self.completionTimeoutSeconds * 1_000_000_000)
             try? await Task.sleep(nanoseconds: timeout)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let continuation = self.completionContinuation else { return }
+                guard !Task.isCancelled,
+                      self.currentTransferID == expectedTransferID,
+                      let continuation = self.completionContinuation else { return }
                 continuation.resume(returning: .failed("The client Mac did not confirm the transfer in time."))
                 self.completionContinuation = nil
                 self.completionTimeoutTask = nil
@@ -398,7 +421,7 @@ final class HostOutgoingFileTransferController: ObservableObject {
 
     private var configurationChunkSize: Int { 24 * 1024 }
 
-    private func loadMetadata(for url: URL) async throws -> PreparedFileMetadata {
+    private func loadMetadata(for url: URL, transferID: UUID = UUID()) async throws -> PreparedFileMetadata {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .nameKey])
         guard let fileSize = values.fileSize.map(Int64.init) else {
             throw NSError(domain: "HostOutgoingFileTransfer", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not read file size"])
@@ -413,7 +436,7 @@ final class HostOutgoingFileTransferController: ObservableObject {
         let totalChunks = fileSize == 0 ? 0 : Int((fileSize + Int64(configurationChunkSize) - 1) / Int64(configurationChunkSize))
 
         return PreparedFileMetadata(
-            transferID: UUID(),
+            transferID: transferID,
             fileName: fileName,
             fileSize: fileSize,
             mimeType: values.contentType?.preferredMIMEType,

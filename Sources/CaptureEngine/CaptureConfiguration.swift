@@ -72,7 +72,9 @@ extension CaptureConfiguration {
     }
 
     public var summaryDescription: String {
-        "\(width)×\(height) @\(Int(1.0 / minimumFrameInterval.seconds))fps, \(presetsUsed.rawValue), depth=\(queueDepth)"
+        let interval = minimumFrameInterval.seconds
+        let fpsText = (interval.isFinite && interval > 0) ? "\(Int((1.0 / interval).rounded()))fps" : "auto-fps"
+        return "\(width)×\(height) @\(fpsText), \(presetsUsed.rawValue), depth=\(queueDepth)"
     }
 
     // MARK: - Preset Tuning

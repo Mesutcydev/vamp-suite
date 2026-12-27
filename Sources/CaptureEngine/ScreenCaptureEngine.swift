@@ -40,6 +40,8 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
     private var stream: SCStream?
     private var streamConfiguration: SCStreamConfiguration?
     private var streamOutput: StreamOutputHandler?
+    private var baseMinimumFrameInterval: CMTime = CMTime(value: 1, timescale: 30)
+    private var isIdleThrottled = false
     private var _captureState: CaptureState = .stopped
     private var _diagnostics = CaptureDiagnostics()
     private weak var _frameReceiver: (any CaptureFrameReceiver)?
@@ -130,6 +132,22 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         allowsHighResolution: Bool,
         dynamicRange: StreamDynamicRange
     ) async throws {
+        try await startCapture(
+            displayID: displayID,
+            qualityPreset: qualityPreset,
+            allowsHighResolution: allowsHighResolution,
+            dynamicRange: dynamicRange,
+            capturesAudio: true
+        )
+    }
+
+    public func startCapture(
+        displayID: String,
+        qualityPreset: StreamQualityPreset,
+        allowsHighResolution: Bool,
+        dynamicRange: StreamDynamicRange,
+        capturesAudio: Bool
+    ) async throws {
         let currentState = withLock { _captureState }
         guard currentState == .stopped || currentState == .failed || currentState == .permissionBlocked else {
             throw CaptureEngineError.alreadyCapturing
@@ -150,11 +168,7 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             } catch {
-                let nsError = error as NSError
-                // -3801: explicit TCC denial. Other SCK errors (e.g. -3852 on macOS 14+
-                // sandboxed builds where the permission dialog was dismissed) also indicate
-                // the app cannot capture — treat them all as permission denied.
-                if nsError.domain == "com.apple.ScreenCaptureKit" {
+                if Self.isPermissionDeniedError(error) {
                     transitionState(.permissionBlocked)
                     throw CaptureEngineError.permissionDenied
                 }
@@ -198,11 +212,14 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
                 config: config,
                 streamID: displayID,
                 dynamicRange: dynamicRange,
-                capturesAudio: true
+                capturesAudio: capturesAudio
             )
             logger.info("Capture started for display \(displayID, privacy: .public)")
 
         } catch let error as CaptureEngineError {
+            if withLock({ _captureState == .starting }) {
+                transitionState(.failed)
+            }
             throw error
         } catch {
             transitionState(.failed)
@@ -234,8 +251,7 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             } catch {
-                let nsError = error as NSError
-                if nsError.domain == "com.apple.ScreenCaptureKit" {
+                if Self.isPermissionDeniedError(error) {
                     transitionState(.permissionBlocked)
                     throw CaptureEngineError.permissionDenied
                 }
@@ -281,6 +297,9 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
             )
             logger.info("Capture started for window \(windowID, privacy: .public)")
         } catch let error as CaptureEngineError {
+            if withLock({ _captureState == .starting }) {
+                transitionState(.failed)
+            }
             throw error
         } catch {
             transitionState(.failed)
@@ -348,7 +367,11 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         }
 
         installStream(scStream, handler: handler)
-        lock.withLock { streamConfiguration = streamConfig }
+        lock.withLock {
+            streamConfiguration = streamConfig
+            baseMinimumFrameInterval = config.minimumFrameInterval
+            isIdleThrottled = false
+        }
 
         do {
             try await scStream.startCapture()
@@ -381,11 +404,17 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         guard framesPerSecond > 0 else {
             throw CaptureEngineError.configurationFailed("Frame rate must be positive.")
         }
-        let snapshot = lock.withLock { (stream, streamConfiguration) }
-        guard let activeStream = snapshot.0, let configuration = snapshot.1 else {
+        let snapshot: (SCStream, SCStreamConfiguration)? = lock.withLock {
+            guard let activeStream = stream, let configuration = streamConfiguration else { return nil }
+            let newInterval = CMTime(value: 1, timescale: CMTimeScale(framesPerSecond))
+            baseMinimumFrameInterval = newInterval
+            isIdleThrottled = false
+            configuration.minimumFrameInterval = newInterval
+            return (activeStream, configuration)
+        }
+        guard let (activeStream, configuration) = snapshot else {
             throw CaptureEngineError.configurationFailed("No active stream to reconfigure.")
         }
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(framesPerSecond))
         do {
             try await activeStream.updateConfiguration(configuration)
             logger.info("Capture frame-rate limit updated to \(framesPerSecond) fps")
@@ -394,16 +423,67 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         }
     }
 
+    /// Attempts an in-place SCStream configuration resize so window drags/resizes
+    /// don't pay full SCStream teardown and startup latency.
+    public func updateCaptureDimensions(width: Int, height: Int) async -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let snapshot: (SCStream, SCStreamConfiguration)? = lock.withLock {
+            guard _captureState == .running,
+                  let activeStream = stream,
+                  let configuration = streamConfiguration else { return nil }
+            configuration.width = width
+            configuration.height = height
+            return (activeStream, configuration)
+        }
+        guard let (activeStream, configuration) = snapshot else { return false }
+        do {
+            try await activeStream.updateConfiguration(configuration)
+            logger.info("Updated SCStream dimensions in-place to \(width)×\(height)")
+            return true
+        } catch {
+            logger.warning("In-place SCStream resize failed (\(error.localizedDescription, privacy: .public)); caller will restart")
+            return false
+        }
+    }
+
     // MARK: - Internal Callbacks
 
     func handleFrame(_ sampleBuffer: CMSampleBuffer, displayID: String) {
-        lock.lock()
-        _diagnostics.capturedFrames += 1
-        _diagnostics.lastFrameTimestamp = Date()
-        let receiver = _frameReceiver
-        lock.unlock()
-
+        let shouldRestoreFPS = lock.withLock { () -> (SCStream, SCStreamConfiguration)? in
+            _diagnostics.capturedFrames += 1
+            _diagnostics.lastFrameTimestamp = Date()
+            guard isIdleThrottled, let activeStream = stream, let configuration = streamConfiguration else {
+                return nil
+            }
+            isIdleThrottled = false
+            configuration.minimumFrameInterval = baseMinimumFrameInterval
+            return (activeStream, configuration)
+        }
+        if let (activeStream, configuration) = shouldRestoreFPS {
+            Task { try? await activeStream.updateConfiguration(configuration) }
+        }
+        let receiver = lock.withLock { _frameReceiver }
         receiver?.didCaptureFrame(sampleBuffer, displayID: displayID)
+    }
+
+    func handleIdleFrame() {
+        let throttleSnapshot: (SCStream, SCStreamConfiguration)? = lock.withLock {
+            guard !isIdleThrottled, _captureState == .running,
+                  let activeStream = stream, let configuration = streamConfiguration else {
+                return nil
+            }
+            // Gently throttle to 5 fps while ScreenCaptureKit explicitly reports idle content.
+            isIdleThrottled = true
+            let idleInterval = CMTime(value: 1, timescale: 5)
+            if baseMinimumFrameInterval.seconds < idleInterval.seconds {
+                configuration.minimumFrameInterval = idleInterval
+                return (activeStream, configuration)
+            }
+            return nil
+        }
+        if let (activeStream, configuration) = throttleSnapshot {
+            Task { try? await activeStream.updateConfiguration(configuration) }
+        }
     }
 
     /// A valid screen buffer whose frame-status attachment could not be read.
@@ -411,8 +491,14 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
     /// builds omit the status key, and a silent drop made the whole pipeline
     /// look dead (macOS 27.3 beta 3, 2026-12-04).
     func handleUnclassifiedFrame(_ sampleBuffer: CMSampleBuffer, displayID: String) {
-        if !unclassifiedFrameLogged {
-            unclassifiedFrameLogged = true
+        let shouldLog = lock.withLock { () -> Bool in
+            if !unclassifiedFrameLogged {
+                unclassifiedFrameLogged = true
+                return true
+            }
+            return false
+        }
+        if shouldLog {
             logger.warning("Screen buffer without readable frame status — forwarding as complete")
         }
         handleFrame(sampleBuffer, displayID: displayID)
@@ -470,13 +556,39 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         lock.unlock()
     }
 
-    func handleStreamError(_ error: Error) {
+    func handleStreamError(_ error: Error, from sourceStream: SCStream) {
+        let isCurrent = lock.withLock { () -> Bool in
+            guard stream === sourceStream else { return false }
+            _diagnostics.streamRestarts += 1
+            return true
+        }
+        guard isCurrent else {
+            logger.debug("Ignoring error from retired SCStream: \(error.localizedDescription, privacy: .public)")
+            return
+        }
         logger.error("Stream error: \(error.localizedDescription, privacy: .public)")
-        transitionState(.failed)
+        if Self.isPermissionDeniedError(error) {
+            transitionState(.permissionBlocked)
+        } else {
+            transitionState(.failed)
+        }
+    }
 
-        lock.lock()
-        _diagnostics.streamRestarts += 1
-        lock.unlock()
+    private static func isPermissionDeniedError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == SCStreamErrorDomain {
+            if let code = SCStreamError.Code(rawValue: nsError.code) {
+                switch code {
+                case .userDeclined:
+                    return true
+                default:
+                    // Other SCK domain failures can also indicate TCC/entitlement block in sandboxed builds.
+                    return nsError.code == -3801 || nsError.code == -3852
+                }
+            }
+            return nsError.code == -3801 || nsError.code == -3852
+        }
+        return false
     }
 
     // MARK: - Private
@@ -496,7 +608,10 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
     /// isn't retained (it's a one-shot nudge, not a held assertion).
     private func wakeDisplay() {
         var id: IOPMAssertionID = 0
-        IOPMAssertionDeclareUserActivity("Vamp capture starting" as CFString, kIOPMUserActiveLocal, &id)
+        let status = IOPMAssertionDeclareUserActivity("Vamp capture starting" as CFString, kIOPMUserActiveLocal, &id)
+        if status == kIOReturnSuccess, id != 0 {
+            IOPMAssertionRelease(id)
+        }
     }
 
     private func withLock<T>(_ body: () -> T) -> T {
@@ -569,11 +684,13 @@ private final class StreamOutputHandler: NSObject, SCStreamOutput, SCStreamDeleg
 
         if status == .complete {
             engine?.handleFrame(sampleBuffer, displayID: displayID)
+        } else if status == .idle {
+            engine?.handleIdleFrame()
         }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        engine?.handleStreamError(error)
+        engine?.handleStreamError(error, from: stream)
     }
 }
 #endif

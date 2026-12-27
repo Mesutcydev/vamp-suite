@@ -22,10 +22,18 @@ public struct WindowInfo: Sendable, Hashable {
 /// shallow scan of the standard application directories (never a full-filesystem walk);
 /// windows and their bounds from CoreGraphics.
 public final class HostApplicationRegistry {
+    private struct CachedIcon {
+        var encoded: String
+        var modificationDate: Date?
+        var lastAccess: UInt64
+    }
+
     private let lock = NSLock()
-    /// bundleID → base64 PNG. Icons rarely change, so encode once and reuse — the app list
-    /// is re-requested on every reconnect/refresh and re-encoding every icon each time is waste.
-    private var iconCache: [String: String] = [:]
+    /// Bounded bundleID → encoded PNG cache. Icons rarely change, so encode once and reuse;
+    /// invalidate automatically when the app bundle's modification date changes.
+    private var iconCache: [String: CachedIcon] = [:]
+    private var iconCacheAccessClock: UInt64 = 0
+    private static let maxIconCacheEntries = 128
 
     /// Edge, in pixels, of the square PNG tile published for every application in the browser.
     ///
@@ -76,7 +84,7 @@ public final class HostApplicationRegistry {
                 name: name,
                 isRunning: true,
                 isActive: app.processIdentifier == frontmostPID,
-                iconPNGBase64: includeIcons ? iconBase64(bundleID: bundleID) { app.icon } : nil,
+                iconPNGBase64: includeIcons ? iconBase64(bundleID: bundleID, bundleURL: app.bundleURL) { app.icon } : nil,
                 windowIDs: windowIDs,
                 windowTitles: titles.filter { windowIDs.contains($0.key) }
             )
@@ -106,7 +114,7 @@ public final class HostApplicationRegistry {
                     isActive: false,
                     // Use the same small cached representation as running apps. This keeps the
                     // All Apps section recognizable without adding a second icon protocol.
-                    iconPNGBase64: includeIcons ? iconBase64(bundleID: bundleID) {
+                    iconPNGBase64: includeIcons ? iconBase64(bundleID: bundleID, bundleURL: url) {
                         NSWorkspace.shared.icon(forFile: url.path)
                     } : nil,
                     windowIDs: []
@@ -124,7 +132,7 @@ public final class HostApplicationRegistry {
                     ?? "Finder",
                 isRunning: false,
                 isActive: false,
-                iconPNGBase64: includeIcons ? iconBase64(bundleID: bundleID) {
+                iconPNGBase64: includeIcons ? iconBase64(bundleID: bundleID, bundleURL: finderURL) {
                     NSWorkspace.shared.icon(forFile: finderURL.path)
                 } : nil,
                 windowIDs: []
@@ -262,10 +270,46 @@ public final class HostApplicationRegistry {
 
     // MARK: - Icon cache
 
-    private func iconBase64(bundleID: String, icon: () -> NSImage?) -> String? {
-        if let cached = lock.withLock({ iconCache[bundleID] }) { return cached }
+    /// Clears cached icon(s) after an app update or manual refresh.
+    public func invalidateIconCache(for bundleID: String? = nil) {
+        lock.withLock {
+            if let bundleID {
+                iconCache.removeValue(forKey: bundleID)
+            } else {
+                iconCache.removeAll()
+            }
+        }
+    }
+
+    private func iconBase64(bundleID: String, bundleURL: URL? = nil, icon: () -> NSImage?) -> String? {
+        let modDate = bundleURL.flatMap { url -> Date? in
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        }
+        let cached: String? = lock.withLock {
+            guard var entry = iconCache[bundleID] else { return nil }
+            if let modDate, entry.modificationDate != modDate {
+                iconCache.removeValue(forKey: bundleID)
+                return nil
+            }
+            iconCacheAccessClock &+= 1
+            entry.lastAccess = iconCacheAccessClock
+            iconCache[bundleID] = entry
+            return entry.encoded
+        }
+        if let cached { return cached }
         guard let encoded = Self.encodeIcon(icon()) else { return nil }
-        lock.withLock { iconCache[bundleID] = encoded }
+        lock.withLock {
+            iconCacheAccessClock &+= 1
+            iconCache[bundleID] = CachedIcon(
+                encoded: encoded,
+                modificationDate: modDate,
+                lastAccess: iconCacheAccessClock
+            )
+            if iconCache.count > Self.maxIconCacheEntries,
+               let oldestKey = iconCache.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
+                iconCache.removeValue(forKey: oldestKey)
+            }
+        }
         return encoded
     }
 

@@ -17,6 +17,7 @@ final class CaptureStreamingViewModel: ObservableObject {
     private let eventLogStore: any EventLogStoreProtocol
     private var stateObserverTask: Task<Void, Never>?
     private var diagnosticsTimer: Task<Void, Never>?
+    private var manualStreamRestarts = 0
 
     init(
         captureEngine: any CaptureEngineProtocol,
@@ -82,7 +83,8 @@ final class CaptureStreamingViewModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s
                 guard let self else { return }
-                let latest = captureEngine.diagnostics
+                var latest = captureEngine.diagnostics
+                latest.streamRestarts += self.manualStreamRestarts
                 if self.diagnostics != latest { self.diagnostics = latest }  // @Published fires even on equal values
             }
         }
@@ -123,7 +125,10 @@ final class CaptureStreamingViewModel: ObservableObject {
     func restartCapture() async {
         await stopCapture()
         await startCapture()
-        diagnostics.streamRestarts += 1
+        manualStreamRestarts += 1
+        var updated = captureEngine.diagnostics
+        updated.streamRestarts += manualStreamRestarts
+        diagnostics = updated
         await eventLogStore.append(EventLogItem(
             severity: .info,
             category: "Capture",

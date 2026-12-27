@@ -82,6 +82,10 @@ public enum DataChannelMessageKind: String, Codable, Hashable, Sendable {
     case streamTargetSwitch
     /// App Streaming quit: client → host request, host → client result.
     case applicationClose
+    /// Host → client: confirms receipt/application of a clipboard sync payload.
+    case clipboardAck
+    /// Virtual Seamless Display profile change: client → host request, host → client result.
+    case virtualDisplayProfile
 
     /// One source of truth for the control-channel authentication contract.
     /// Any kind that can inject input, change host state, read/write host data,
@@ -90,7 +94,8 @@ public enum DataChannelMessageKind: String, Codable, Hashable, Sendable {
         switch self {
         case .inputCommand, .shortcutCommand, .chatMessage, .qualityAdjust, .fileTransfer,
              .displaySwitch, .setActiveDisplays, .requestKeyframe,
-             .unlockPassword, .clipboardSync, .clipboardRequest,
+             .unlockPassword, .clipboardSync, .clipboardRequest, .clipboardAck,
+             .virtualDisplayProfile,
              .terminalOpen, .terminalReady, .terminalInput, .terminalOutput,
              .terminalResize, .terminalClose, .workspaceListRequest,
              .workspaceListResponse, .workspaceDirectoryRequest,
@@ -509,6 +514,30 @@ extension DataChannelEnvelope {
             payload: try makeEncoder().encode(message)
         )
     }
+
+    public static func clipboardAck(_ message: ClipboardAckMessage) throws -> DataChannelEnvelope {
+        DataChannelEnvelope(
+            kind: .clipboardAck,
+            sessionID: message.sessionID,
+            payload: try makeEncoder().encode(message)
+        )
+    }
+
+    public static func virtualDisplayProfileRequest(_ message: VirtualDisplayProfileRequest) throws -> DataChannelEnvelope {
+        DataChannelEnvelope(
+            kind: .virtualDisplayProfile,
+            sessionID: message.sessionID,
+            payload: try makeEncoder().encode(message)
+        )
+    }
+
+    public static func virtualDisplayProfileResult(_ message: VirtualDisplayProfileResult) throws -> DataChannelEnvelope {
+        DataChannelEnvelope(
+            kind: .virtualDisplayProfile,
+            sessionID: message.sessionID,
+            payload: try makeEncoder().encode(message)
+        )
+    }
 }
 
 // MARK: - Decoding Helpers
@@ -516,6 +545,18 @@ extension DataChannelEnvelope {
 extension DataChannelEnvelope {
     /// Per-call decoder — JSONDecoder is not thread-safe and must not be shared.
     private static func makeDecoder() -> JSONDecoder { JSONDecoder() }
+
+    public func decodeClipboardAck() throws -> ClipboardAckMessage {
+        try Self.makeDecoder().decode(ClipboardAckMessage.self, from: payload)
+    }
+
+    public func decodeVirtualDisplayProfileRequest() throws -> VirtualDisplayProfileRequest {
+        try Self.makeDecoder().decode(VirtualDisplayProfileRequest.self, from: payload)
+    }
+
+    public func decodeVirtualDisplayProfileResult() throws -> VirtualDisplayProfileResult {
+        try Self.makeDecoder().decode(VirtualDisplayProfileResult.self, from: payload)
+    }
 
     public func decodeInputCommand() throws -> InputCommandMessage {
         try Self.makeDecoder().decode(InputCommandMessage.self, from: payload)

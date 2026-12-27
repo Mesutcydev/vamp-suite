@@ -115,7 +115,7 @@ public struct HostWidgetSnapshot: Codable, Equatable, Sendable {
         HostWidgetSnapshot(
             phase: .ready,
             statusTitle: "ready",
-            hostName: "Vamp Host",
+            hostName: "Vamp Sync",
             primaryAddress: "192.168.1.148:9471",
             addressLabel: "lan",
             connectedClient: nil,

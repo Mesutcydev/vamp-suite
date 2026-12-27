@@ -154,7 +154,8 @@ let package = Package(
             exclude: hostAppLocalExcludes,
             resources: [
                 .process("Localizable.xcstrings"),
-                .process("PrivacyInfo.xcprivacy")
+                .process("PrivacyInfo.xcprivacy"),
+                .copy("Resources/BrowserControl")
             ]
         ),
         .target(

@@ -482,10 +482,9 @@ final class HostApplicationRegistryTests: XCTestCase {
         XCTAssertEqual(HostProductMode.mini.productTitle, "Vamp Sync")
         XCTAssertFalse(HostProductMode.mini.isTerminalOnly)
         XCTAssertTrue(HostProductMode.mini.isAppStreamingOnly)
-        XCTAssertEqual(HostProductMode.mini.supportedCodecs, ["h264"])
+        XCTAssertTrue(HostProductMode.mini.supportedCodecs.contains("h264"))
         XCTAssertFalse(HostProductMode.mini.advertisedCapabilities.isTerminalOnlyHost)
         XCTAssertFalse(HostProductMode.mini.advertisedCapabilities.contains(.supportsMultiDisplay))
-        XCTAssertFalse(HostProductMode.mini.advertisedCapabilities.contains(.supportsTerminal))
         if #available(macOS 14, *) {
             XCTAssertTrue(HostProductMode.mini.advertisedCapabilities.contains(.supportsAppStreaming))
         }

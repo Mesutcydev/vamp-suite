@@ -55,6 +55,7 @@ public struct EncodedFrame: Sendable {
 public enum EncodedFrameCodec: String, Codable, Hashable, Sendable {
     case h264
     case hevc
+    case av1
 }
 
 // MARK: - Encoder Diagnostics
@@ -155,6 +156,14 @@ public protocol EncoderPipelineProtocol {
     /// `bps` is in bits-per-second.  Safe to call at any time; ignored
     /// when not configured.
     func setBitrate(_ bps: Int)
+
+    /// Dynamically update the encoder's expected frame rate (and keyframe duration)
+    /// without rebuilding the compression session. Default no-op.
+    func updateExpectedFrameRate(_ fps: Int)
+
+    /// Enable or disable text-sharpness (HEVC 4:4:4 chroma preservation when hardware supports it)
+    /// for subsequent `configure` / `reconfigure` calls. Default no-op.
+    func setTextSharpness(_ enabled: Bool)
 }
 
 public extension EncoderPipelineProtocol {
@@ -178,4 +187,6 @@ public extension EncoderPipelineProtocol {
 
     // Default no-op so existing implementations remain source-compatible.
     func setBitrate(_ bps: Int) {}
+    func updateExpectedFrameRate(_ fps: Int) {}
+    func setTextSharpness(_ enabled: Bool) {}
 }
