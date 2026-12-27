@@ -174,18 +174,34 @@ public enum ConnectionSecurity {
     /// Simple per-IP connection rate limiter.
     /// Tracks connection attempts and rejects if too many arrive too fast.
     public final class ConnectionRateLimiter: @unchecked Sendable {
+        public static let defaultMaxTrackedIPs = 4096
+
         private var attempts: [String: [Date]] = [:]
         private let lock = NSLock()
         private let maxAttempts: Int
         private let windowSeconds: TimeInterval
+        private let maxTrackedIPs: Int
         private let logger = Logger(subsystem: "com.remotedesktop.security", category: "RateLimit")
 
         /// - Parameters:
         ///   - maxAttempts: Maximum connections per IP within the window.
         ///   - windowSeconds: Time window in seconds.
-        public init(maxAttempts: Int = 5, windowSeconds: TimeInterval = 60) {
+        ///   - maxTrackedIPs: Hard upper bound on distinct tracked IP entries (oldest evicted first).
+        public init(
+            maxAttempts: Int = 5,
+            windowSeconds: TimeInterval = 60,
+            maxTrackedIPs: Int = defaultMaxTrackedIPs
+        ) {
             self.maxAttempts = maxAttempts
             self.windowSeconds = windowSeconds
+            self.maxTrackedIPs = max(1, maxTrackedIPs)
+        }
+
+        /// Number of distinct remote IPs currently tracked in the table.
+        public var trackedIPCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return attempts.count
         }
 
         /// Check if a connection from this IP should be allowed.
@@ -198,23 +214,38 @@ public enum ConnectionSecurity {
             let cutoff = now.addingTimeInterval(-windowSeconds)
 
             // Entries for addresses that never came back used to accumulate forever (and a
-            // source that rotates IPv6 addresses made that unbounded). Sweep before growing.
-            if attempts.count >= 1024 {
+            // source that rotates IPv6 addresses made that unbounded). Sweep expired entries
+            // proactively, and enforce a hard cap with oldest-entry eviction if active IPs
+            // reach `maxTrackedIPs`.
+            if attempts.count >= 1024 || (attempts[ip] == nil && attempts.count >= maxTrackedIPs) {
                 for (address, dates) in attempts where dates.allSatisfy({ $0 <= cutoff }) {
                     attempts.removeValue(forKey: address)
                 }
             }
 
-            // Clean old entries
-            attempts[ip] = (attempts[ip] ?? []).filter { $0 > cutoff }
+            if attempts[ip] == nil && attempts.count >= maxTrackedIPs {
+                let overflow = (attempts.count - maxTrackedIPs) + 1
+                let oldestKeys = attempts
+                    .sorted { ($0.value.last ?? .distantPast) < ($1.value.last ?? .distantPast) }
+                    .prefix(overflow)
+                    .map(\.key)
+                for key in oldestKeys {
+                    attempts.removeValue(forKey: key)
+                }
+            }
 
-            let count = attempts[ip]?.count ?? 0
-            if count >= maxAttempts {
-                logger.warning("Rate limited connection from \(ip): \(count) attempts in \(Int(self.windowSeconds))s")
+            // Clean old entries for this IP
+            let recent = (attempts[ip] ?? []).filter { $0 > cutoff }
+
+            if recent.count >= maxAttempts {
+                attempts[ip] = recent
+                logger.warning("Rate limited connection from \(ip): \(recent.count) attempts in \(Int(self.windowSeconds))s")
                 return false
             }
 
-            attempts[ip, default: []].append(now)
+            var updated = recent
+            updated.append(now)
+            attempts[ip] = updated
             return true
         }
 

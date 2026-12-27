@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 import SharedProtocol
+import os
 
 /// ECIES-style sealing for the session token carried inside the signaling offer.
 ///
@@ -161,6 +162,58 @@ public enum SessionTokenSealing {
               let keyAgreementKey = try? P256.KeyAgreement.PublicKey(x963Representation: bundle.keyAgreementPublicKey)
         else { return nil }
         return (keyAgreementKey, fingerprint(ofSigningPublicKey: bundle.signingPublicKey))
+    }
+
+    // MARK: - Legacy Plaintext Token Telemetry
+
+    /// Thread-safe snapshot of how many times legacy unsealed plaintext session
+    /// token fallback has been exercised in this process.
+    public struct LegacyPlaintextTokenTelemetry: Sendable, Equatable {
+        public let fallbackCount: UInt64
+        public let lastFallbackAt: Date?
+
+        public init(fallbackCount: UInt64, lastFallbackAt: Date?) {
+            self.fallbackCount = fallbackCount
+            self.lastFallbackAt = lastFallbackAt
+        }
+    }
+
+    private struct LegacyTelemetryState: Sendable {
+        var fallbackCount: UInt64 = 0
+        var lastFallbackAt: Date?
+    }
+
+    private static let legacyTelemetryLock = OSAllocatedUnfairLock(initialState: LegacyTelemetryState())
+    private static let logger = Logger(subsystem: "com.remotedesktop.transport", category: "SessionTokenSealing")
+
+    /// Records a legacy plaintext session token fallback hit, emits a warning log
+    /// (without ever logging token bytes), and returns the updated monotonic count.
+    @discardableResult
+    public static func recordLegacyPlaintextTokenFallback(peerDescription: String? = nil) -> UInt64 {
+        let count = legacyTelemetryLock.withLock { state -> UInt64 in
+            state.fallbackCount &+= 1
+            state.lastFallbackAt = Date()
+            return state.fallbackCount
+        }
+        let peer = peerDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = (peer?.isEmpty == false) ? peer! : "unknown-peer"
+        logger.warning("Legacy plaintext session token fallback used (count=\(count), peer=\(label, privacy: .public)); update client to signed key exchange")
+        return count
+    }
+
+    public static var legacyPlaintextTokenTelemetry: LegacyPlaintextTokenTelemetry {
+        legacyTelemetryLock.withLock {
+            LegacyPlaintextTokenTelemetry(
+                fallbackCount: $0.fallbackCount,
+                lastFallbackAt: $0.lastFallbackAt
+            )
+        }
+    }
+
+    public static func resetLegacyPlaintextTokenTelemetry() {
+        legacyTelemetryLock.withLock {
+            $0 = LegacyTelemetryState()
+        }
     }
 
     private static func deriveAESKey(from shared: SharedSecret) -> SymmetricKey {

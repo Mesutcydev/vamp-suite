@@ -14,6 +14,13 @@ public final class WebRTCSessionManager: @unchecked Sendable {
     fileprivate let maxInboundControlMessageBytes = DataChannelEnvelope.maxWirePayloadBytes
     private var controlChannelAuthTokenHex: String?
     private var outboundControlAuthCounter: UInt64 = 0
+    private var inboundControlAuthCounter: UInt64 = 0
+    private var _inboundControlAuthRejections: UInt64 = 0
+    private var _lastInboundControlAuthRejectionReason: ControlChannelAuthRejectionReason?
+    private var _onControlChannelAuthRejection: (@Sendable (DataChannelMessageKind, ControlChannelAuthRejectionReason) -> Void)?
+    private var _usesControlChannelAuthV2 = false
+    private var _usesBinaryHotPathFraming = false
+    private var _videoDeliveryModeOverride: VideoTransportDeliveryMode?
     fileprivate let lock = NSLock()
     private let controlSendLock = NSLock()
     fileprivate let logger = Logger(subsystem: "com.remotedesktop.transport", category: "WebRTCSession")
@@ -181,6 +188,11 @@ public final class WebRTCSessionManager: @unchecked Sendable {
         _hasLoggedFirstVideoBytes = false
         _videoFragmentationEnabled = false
         _videoFECEnabled = false
+        _videoDeliveryModeOverride = nil
+        outboundControlAuthCounter = 0
+        inboundControlAuthCounter = 0
+        _inboundControlAuthRejections = 0
+        _lastInboundControlAuthRejectionReason = nil
         _lastSentVideoSequence = [:]
         _displaysAwaitingKeyframe = []
         _needsKeyframeRepair = false
@@ -226,11 +238,20 @@ public final class WebRTCSessionManager: @unchecked Sendable {
         _dataChannelState = .closed
         controlChannelAuthTokenHex = nil
         outboundControlAuthCounter = 0
+        inboundControlAuthCounter = 0
+        _inboundControlAuthRejections = 0
+        _lastInboundControlAuthRejectionReason = nil
+        _videoDeliveryModeOverride = nil
         _latestVideoFrame = nil
         _latestBootstrapVideoFrame = nil
         _hasLoggedFirstVideoBytes = false
         _videoFragmentationEnabled = false
         _videoFECEnabled = false
+        _videoDeliveryModeOverride = nil
+        outboundControlAuthCounter = 0
+        inboundControlAuthCounter = 0
+        _inboundControlAuthRejections = 0
+        _lastInboundControlAuthRejectionReason = nil
         _lastSentVideoSequence = [:]
         _displaysAwaitingKeyframe = []
         _needsKeyframeRepair = false
@@ -258,9 +279,13 @@ public final class WebRTCSessionManager: @unchecked Sendable {
     }
 
     fileprivate func isCurrentPeerConnection(_ pc: any PeerConnectionProtocol) -> Bool {
+        isCurrentPeerConnectionID(ObjectIdentifier(pc))
+    }
+
+    fileprivate func isCurrentPeerConnectionID(_ id: ObjectIdentifier) -> Bool {
         withLock {
             guard let current = _peerConnection else { return false }
-            return ObjectIdentifier(current) == ObjectIdentifier(pc)
+            return ObjectIdentifier(current) == id
         }
     }
 
@@ -367,6 +392,14 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
             }
         }
 
+        if let hotPathTransport = peerConnection as? BinaryHotPathTransporting {
+            let peerID = ObjectIdentifier(peerConnection)
+            hotPathTransport.setBinaryHotPathHandler { [weak self] tag, data in
+                guard let self, self.isCurrentPeerConnectionID(peerID) else { return }
+                self.handleInboundBinaryHotPathFrame(tag: tag, data: data)
+            }
+        }
+
         storePreparedState(
             id: id,
             role: role,
@@ -444,6 +477,7 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
         let snapshot = snapshotAndResetSession()
 
         snapshot.forwardingTask?.cancel()
+        (snapshot.peerConnection as? BinaryHotPathTransporting)?.setBinaryHotPathHandler(nil)
         snapshot.controlChannel?.close()
         snapshot.videoChannel?.close()
         snapshot.peerConnection?.close()
@@ -463,7 +497,9 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
     }
 
     public func sendDataMessage(_ message: DataChannelEnvelope) throws {
-        let dc = withLock { _controlChannel }
+        let (dc, pc, binaryEnabled, authV2Enabled, role) = withLock {
+            (_controlChannel, _peerConnection, _usesBinaryHotPathFraming, _usesControlChannelAuthV2, _role)
+        }
         guard let dc, dc.readyState == .open else {
             throw WebRTCSessionError.dataChannelUnavailable
         }
@@ -473,6 +509,49 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
         // queues, so holding this lock across it is cheap.
         controlSendLock.lock()
         defer { controlSendLock.unlock() }
+
+        let outboundDirection: ControlChannelAuthDirection = (role == .host) ? .hostToClient : .clientToHost
+
+        // Negotiated Vamp Wire v2 binary hot-path framing (0x04 audio, 0x05 input, 0x06 file chunk).
+        // Defaults to false so v1 peers continue receiving JSON envelopes seamlessly.
+        if binaryEnabled, let hotPathTransport = pc as? BinaryHotPathTransporting {
+            if message.kind == .audioFrame,
+               let audio = try? message.decodeAudioFrame(),
+               let encoded = try? BinaryHotPathCodec.encodeAudioFrame(audio, sessionID: message.sessionID) {
+                guard hotPathTransport.sendBinaryHotPathFrame(tag: .audio, payload: encoded) else {
+                    throw WebRTCSessionError.dataChannelUnavailable
+                }
+                return
+            }
+
+            if message.kind == .fileTransfer,
+               let transfer = try? message.decodeFileTransfer(),
+               case .chunk(let chunk) = transfer {
+                let token = withLock { controlChannelAuthTokenHex }
+                let counter: UInt64?
+                if token != nil {
+                    counter = withLock { () -> UInt64 in
+                        outboundControlAuthCounter += 1
+                        return outboundControlAuthCounter
+                    }
+                } else {
+                    counter = nil
+                }
+                let encoded = try BinaryHotPathCodec.encodeFileChunk(
+                    chunk,
+                    sessionID: message.sessionID,
+                    timestamp: message.timestamp,
+                    sessionTokenHex: token,
+                    counter: counter,
+                    direction: outboundDirection
+                )
+                guard hotPathTransport.sendBinaryHotPathFrame(tag: .fileChunk, payload: encoded) else {
+                    throw WebRTCSessionError.dataChannelUnavailable
+                }
+                return
+            }
+        }
+
         var outbound = message
         if let token = withLock({ controlChannelAuthTokenHex }),
            message.kind.requiresControlChannelAuthentication {
@@ -480,11 +559,32 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
                 outboundControlAuthCounter += 1
                 return outboundControlAuthCounter
             }
-            guard let authenticated = outbound.authenticated(using: token, counter: counter) else {
+            let authenticated: DataChannelEnvelope?
+            if authV2Enabled {
+                authenticated = outbound.authenticatedV2(
+                    using: token,
+                    counter: counter,
+                    direction: outboundDirection
+                )
+            } else {
+                authenticated = outbound.authenticated(using: token, counter: counter)
+            }
+            guard let authenticated else {
                 throw WebRTCSessionError.invalidState("Failed to authenticate control envelope")
             }
             outbound = authenticated
         }
+
+        if binaryEnabled,
+           outbound.kind == .inputCommand,
+           let hotPathTransport = pc as? BinaryHotPathTransporting {
+            let encoded = try BinaryHotPathCodec.encodeInputEnvelope(outbound)
+            guard hotPathTransport.sendBinaryHotPathFrame(tag: .input, payload: encoded) else {
+                throw WebRTCSessionError.dataChannelUnavailable
+            }
+            return
+        }
+
         let data = try outbound.wireEncode()
         let sent = dc.send(data)
         if !sent {
@@ -495,13 +595,202 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
 
     public func configureControlChannelAuth(sessionTokenHex: String?) {
         withLock {
+            let tokenChanged = controlChannelAuthTokenHex != sessionTokenHex
             controlChannelAuthTokenHex = sessionTokenHex
-            outboundControlAuthCounter = 0
+            if sessionTokenHex == nil || tokenChanged {
+                outboundControlAuthCounter = 0
+                inboundControlAuthCounter = 0
+                _inboundControlAuthRejections = 0
+                _lastInboundControlAuthRejectionReason = nil
+            }
         }
         (peerConnectionProvider as? LANTransportSecurityConfigurable)?
             .configureTransportSecurity(sessionTokenHex: sessionTokenHex)
         (withLock { _peerConnection } as? LANTransportSecurityConfigurable)?
             .configureTransportSecurity(sessionTokenHex: sessionTokenHex)
+    }
+
+    /// True when centralized inbound/outbound control-channel MAC verification is active.
+    public var isControlChannelAuthActive: Bool {
+        withLock { controlChannelAuthTokenHex != nil }
+    }
+
+    /// Number of inbound control envelopes dropped by centralized verification in this session.
+    public var inboundControlAuthRejectionCount: UInt64 {
+        withLock { _inboundControlAuthRejections }
+    }
+
+    /// Most recent centralized inbound control-channel rejection reason.
+    public var lastInboundControlAuthRejectionReason: ControlChannelAuthRejectionReason? {
+        withLock { _lastInboundControlAuthRejectionReason }
+    }
+
+    /// Optional observer invoked whenever centralized inbound control-channel verification drops
+    /// an envelope (for diagnostics, support bundles, or UI alerts).
+    public var onControlChannelAuthRejection: (@Sendable (DataChannelMessageKind, ControlChannelAuthRejectionReason) -> Void)? {
+        get { withLock { _onControlChannelAuthRejection } }
+        set { withLock { _onControlChannelAuthRejection = newValue } }
+    }
+
+    /// Opt-in toggle for emitting v2 direction-tagged, length-prefixed control-channel MACs.
+    /// Defaults to `false` until negotiated with a v2-capable peer; inbound verification always
+    /// accepts both v2 (with strict direction binding) and v1 envelopes.
+    public var usesControlChannelAuthV2: Bool {
+        get { withLock { _usesControlChannelAuthV2 } }
+        set { withLock { _usesControlChannelAuthV2 = newValue } }
+    }
+
+    /// Negotiated Vamp Wire v2 binary hot-path framing toggle (`0x04` audio, `0x05` input,
+    /// `0x06` file chunk). Defaults to `false` for seamless v1 JSON fallback.
+    public var usesBinaryHotPathFraming: Bool {
+        get { withLock { _usesBinaryHotPathFraming } }
+        set { withLock { _usesBinaryHotPathFraming = newValue } }
+    }
+
+    fileprivate func recordControlAuthRejection(
+        kind: DataChannelMessageKind,
+        reason: ControlChannelAuthRejectionReason
+    ) {
+        let (count, callback) = withLock { () -> (UInt64, (@Sendable (DataChannelMessageKind, ControlChannelAuthRejectionReason) -> Void)?) in
+            _inboundControlAuthRejections &+= 1
+            _lastInboundControlAuthRejectionReason = reason
+            return (_inboundControlAuthRejections, _onControlChannelAuthRejection)
+        }
+        logger.warning(
+            "Centralized control-channel auth rejected inbound \(kind.rawValue, privacy: .public): \(reason.rawValue, privacy: .public) (total=\(count))"
+        )
+        callback?(kind, reason)
+    }
+
+    /// Centralized inbound verification for all `requiresControlChannelAuthentication` envelopes.
+    /// Enforces timestamp freshness, HMAC-SHA256 (v2 direction-bound or v1 fallback), and strictly
+    /// monotonic counter progression BEFORE any subscriber (`ClientFileTransferManager`,
+    /// `AppStreamViewModel`, `DisplaySwitch`, `HostInputCommandRouter`, etc.) receives the envelope.
+    fileprivate func validateInboundControlEnvelope(_ envelope: DataChannelEnvelope) -> Bool {
+        guard envelope.kind.requiresControlChannelAuthentication else {
+            return true
+        }
+        let (token, role) = withLock { (controlChannelAuthTokenHex, _role) }
+        guard let token else {
+            // Unauthenticated mock transport in unit tests — no session auth key configured.
+            return true
+        }
+        guard envelope.hasAcceptableTimestamp else {
+            recordControlAuthRejection(kind: envelope.kind, reason: .staleOrFutureTimestamp)
+            return false
+        }
+        let expectedDirection: ControlChannelAuthDirection? = role.map {
+            $0 == .host ? .clientToHost : .hostToClient
+        }
+        guard envelope.hasValidAuthentication(
+            sessionTokenHex: token,
+            expectedDirection: expectedDirection
+        ) else {
+            recordControlAuthRejection(kind: envelope.kind, reason: .invalidMAC)
+            return false
+        }
+        guard let counter = envelope.authCounter else {
+            recordControlAuthRejection(kind: envelope.kind, reason: .nonMonotonicCounter)
+            return false
+        }
+        let counterFailure = withLock { () -> ControlChannelAuthRejectionReason? in
+            guard counter > inboundControlAuthCounter else {
+                return .nonMonotonicCounter
+            }
+            guard counter - inboundControlAuthCounter <= DataChannelEnvelope.maxCounterGap else {
+                return .counterGapExceeded
+            }
+            inboundControlAuthCounter = counter
+            return nil
+        }
+        if let counterFailure {
+            recordControlAuthRejection(kind: envelope.kind, reason: counterFailure)
+            return false
+        }
+        return true
+    }
+
+    fileprivate func handleInboundBinaryHotPathFrame(tag: BinaryHotPathTag, data: Data) {
+        if data.count > maxInboundControlMessageBytes {
+            logger.warning("Dropped oversized binary hot-path frame (\(tag.channelLabel, privacy: .public)): \(data.count) bytes")
+            return
+        }
+        do {
+            switch tag {
+            case .audio:
+                let decoded = try BinaryHotPathCodec.decodeAudioFrame(data)
+                let envelope = try DataChannelEnvelope.audioFrame(
+                    decoded.message,
+                    sessionID: decoded.sessionID ?? (withLock { _sessionID } ?? UUID())
+                )
+                yieldControlEnvelope(envelope)
+
+            case .input:
+                let envelope = try BinaryHotPathCodec.decodeInputEnvelope(data)
+                guard validateInboundControlEnvelope(envelope) else { return }
+                yieldControlEnvelope(envelope)
+
+            case .fileChunk:
+                let frame = try BinaryHotPathCodec.decodeFileChunk(data)
+                let (token, role) = withLock { (controlChannelAuthTokenHex, _role) }
+                if let token {
+                    let probe = DataChannelEnvelope(kind: .fileTransfer, timestamp: frame.timestamp, payload: Data())
+                    guard probe.hasAcceptableTimestamp else {
+                        recordControlAuthRejection(kind: .fileTransfer, reason: .staleOrFutureTimestamp)
+                        return
+                    }
+                    let expectedDirection: ControlChannelAuthDirection? = role.map {
+                        $0 == .host ? .clientToHost : .hostToClient
+                    }
+                    guard BinaryHotPathCodec.verifyFileChunkAuthentication(
+                        frame,
+                        sessionTokenHex: token,
+                        expectedDirection: expectedDirection
+                    ) else {
+                        recordControlAuthRejection(kind: .fileTransfer, reason: .invalidMAC)
+                        return
+                    }
+                    guard let counter = frame.authCounter else {
+                        recordControlAuthRejection(kind: .fileTransfer, reason: .nonMonotonicCounter)
+                        return
+                    }
+                    let counterFailure = withLock { () -> ControlChannelAuthRejectionReason? in
+                        guard counter > inboundControlAuthCounter else {
+                            return .nonMonotonicCounter
+                        }
+                        guard counter - inboundControlAuthCounter <= DataChannelEnvelope.maxCounterGap else {
+                            return .counterGapExceeded
+                        }
+                        inboundControlAuthCounter = counter
+                        return nil
+                    }
+                    if let counterFailure {
+                        recordControlAuthRejection(kind: .fileTransfer, reason: counterFailure)
+                        return
+                    }
+                }
+                let sid = frame.sessionID ?? frame.chunk.sessionID
+                var envelope = try DataChannelEnvelope.fileTransfer(.chunk(frame.chunk), sessionID: sid)
+                envelope.timestamp = frame.timestamp
+                // Preserve valid envelope-level auth metadata after binary verification so any
+                // defense-in-depth downstream verifier (e.g. HostInputCommandRouter) succeeds
+                // with the exact same verified counter and timestamp.
+                if let token, let counter = frame.authCounter,
+                   let reauthenticated = envelope.authenticated(using: token, counter: counter) {
+                    envelope = reauthenticated
+                }
+                yieldControlEnvelope(envelope)
+            }
+        } catch {
+            logger.error("Failed to decode binary hot-path frame (\(tag.channelLabel, privacy: .public)): \(error.localizedDescription)")
+        }
+    }
+
+    fileprivate func yieldControlEnvelope(_ envelope: DataChannelEnvelope) {
+        lock.lock()
+        let continuations = Array(dataContinuations.values)
+        lock.unlock()
+        for c in continuations { c.yield(envelope) }
     }
 
     public func receiveDataMessages() -> AsyncStream<DataChannelEnvelope> {
@@ -570,8 +859,8 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
     // MARK: Video Frame Transport
 
     public func sendVideoFrame(_ frame: VideoFrameData) throws {
-        let (vc, fragmentationEnabled, fecEnabled) = withLock {
-            (_videoChannel, _videoFragmentationEnabled, _videoFECEnabled)
+        let (vc, pc, fragmentationEnabled, fecEnabled, deliveryModeOverride) = withLock {
+            (_videoChannel, _peerConnection, _videoFragmentationEnabled, _videoFECEnabled, _videoDeliveryModeOverride)
         }
         guard let vc, vc.readyState == .open else {
             throw WebRTCSessionError.dataChannelUnavailable
@@ -589,9 +878,37 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
                 throw WebRTCSessionError.invalidState("Video frame dropped; waiting for a keyframe")
             }
         }
-        let packets = fragmentationEnabled
-            ? frame.wirePackets(maxPacketBytes: maxVideoPacketBytes, fec: fecEnabled)
-            : [frame.wireEncode()]
+
+        let effectiveDeliveryMode: VideoTransportDeliveryMode? = deliveryModeOverride ?? {
+            guard let reporter = pc as? TransportReliabilityReporting else { return nil }
+            return reporter.isReliableOrderedTransport ? .reliableOrdered : .unreliableDatagram
+        }()
+
+        let packets: [Data]
+        if let effectiveDeliveryMode {
+            switch effectiveDeliveryMode {
+            case .reliableOrdered:
+                // Reliable ordered TCP already guarantees lossless in-order delivery:
+                // skip XOR FEC and 12 KB fragmentation to eliminate CPU/wire overhead.
+                packets = frame.wirePackets(
+                    maxPacketBytes: maxVideoPacketBytes,
+                    fec: false,
+                    deliveryMode: .reliableOrdered
+                )
+            case .unreliableDatagram:
+                packets = fragmentationEnabled
+                    ? frame.wirePackets(
+                        maxPacketBytes: VideoFrameData.defaultDatagramFragmentBytes,
+                        fec: fecEnabled,
+                        deliveryMode: .unreliableDatagram
+                    )
+                    : [frame.wireEncode()]
+            }
+        } else {
+            packets = fragmentationEnabled
+                ? frame.wirePackets(maxPacketBytes: maxVideoPacketBytes, fec: fecEnabled)
+                : [frame.wireEncode()]
+        }
         guard !packets.isEmpty else {
             throw WebRTCSessionError.invalidState("Video frame exceeds fragmentation limits")
         }
@@ -666,10 +983,24 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
     }
 
     public func configureVideoTransport(fragmentationEnabled: Bool, fecEnabled: Bool) {
+        configureVideoTransport(fragmentationEnabled: fragmentationEnabled, fecEnabled: fecEnabled, deliveryMode: nil)
+    }
+
+    public func configureVideoTransport(
+        fragmentationEnabled: Bool,
+        fecEnabled: Bool,
+        deliveryMode: VideoTransportDeliveryMode?
+    ) {
         withLock {
-            _videoFragmentationEnabled = fragmentationEnabled
-            // FEC needs fragmentation (parity covers multi-fragment frames).
-            _videoFECEnabled = fragmentationEnabled && fecEnabled
+            _videoDeliveryModeOverride = deliveryMode
+            if deliveryMode == .reliableOrdered {
+                _videoFragmentationEnabled = false
+                _videoFECEnabled = false
+            } else {
+                _videoFragmentationEnabled = fragmentationEnabled
+                // FEC needs fragmentation (parity covers multi-fragment frames).
+                _videoFECEnabled = fragmentationEnabled && fecEnabled
+            }
         }
     }
 
@@ -860,10 +1191,10 @@ private final class DataChannelDelegateAdapter: DataChannelDelegate, @unchecked 
         }
         do {
             let envelope = try DataChannelEnvelope.wireDecode(data)
-            manager.lock.lock()
-            let continuations = Array(manager.dataContinuations.values)
-            manager.lock.unlock()
-            for c in continuations { c.yield(envelope) }
+            guard manager.validateInboundControlEnvelope(envelope) else {
+                return
+            }
+            manager.yieldControlEnvelope(envelope)
         } catch {
             manager.logger.error("Failed to decode data channel message: \(error.localizedDescription)")
         }

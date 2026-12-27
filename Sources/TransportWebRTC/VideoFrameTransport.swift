@@ -359,7 +359,51 @@ struct VideoFrameParity: Sendable {
     }
 }
 
+/// Reliability characteristics of the underlying video transport.
+/// Over reliable ordered TCP (`LANPeerConnection`), 12 KB fragmentation and XOR FEC
+/// parity add CPU and wire overhead without rescuing packet loss (TCP already
+/// retransmits in order). Over unreliable datagrams (QUIC datagrams / WebRTC SCTP),
+/// bounded fragmentation and XOR FEC allow single-packet recovery without a stall.
+public enum VideoTransportDeliveryMode: String, Sendable, Hashable, Codable {
+    case reliableOrdered
+    case unreliableDatagram
+}
+
+/// Optional capability exposed by peer connections so `WebRTCSessionManager` can
+/// adapt video fragmentation and XOR FEC to whether the underlying transport is
+/// already reliable and ordered.
+public protocol TransportReliabilityReporting: AnyObject {
+    var isReliableOrderedTransport: Bool { get }
+}
+
 extension VideoFrameData {
+    /// Default datagram-friendly fragment ceiling (12 KB) for unreliable transports.
+    public static let defaultDatagramFragmentBytes = 12 * 1024
+
+    /// Produces wire packets adapted to `deliveryMode`.
+    /// - `.reliableOrdered`: disables XOR FEC and bypasses 12 KB fragmentation, emitting
+    ///   one contiguous `wireEncode()` packet (unless the frame exceeds `reliableMaxFrameBytes`,
+    ///   in which case bounded fragmentation without FEC keeps it under the wire guard).
+    /// - `.unreliableDatagram`: fragments at `maxPacketBytes` and appends XOR FEC parity
+    ///   when `fec == true`.
+    public func wirePackets(
+        maxPacketBytes: Int = VideoFrameData.defaultDatagramFragmentBytes,
+        fec: Bool = false,
+        deliveryMode: VideoTransportDeliveryMode,
+        reliableMaxFrameBytes: Int = 16_000_000
+    ) -> [Data] {
+        switch deliveryMode {
+        case .reliableOrdered:
+            let wire = wireEncode()
+            if wire.count <= reliableMaxFrameBytes {
+                return [wire]
+            }
+            return wirePackets(maxPacketBytes: max(maxPacketBytes, 256 * 1024), fec: false)
+        case .unreliableDatagram:
+            return wirePackets(maxPacketBytes: maxPacketBytes, fec: fec)
+        }
+    }
+
     /// Produces either the legacy whole-frame packet or bounded fragment packets.
     /// When `fec` is set and the frame spans more than one fragment, a trailing XOR
     /// parity packet is appended so the receiver can recover one lost fragment.

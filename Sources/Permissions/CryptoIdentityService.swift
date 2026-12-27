@@ -1,5 +1,8 @@
 import Foundation
 import CryptoKit
+#if os(macOS)
+import Darwin
+#endif
 
 /// Manages a persistent P-256 key pair for this device.
 ///
@@ -217,23 +220,75 @@ public final class CryptoIdentityService: @unchecked Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
             let data = Data(key.x963Representation)
-            if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-                try data.write(to: url, options: [.atomic])
-            } else if !FileManager.default.createFile(
-                atPath: url.path,
-                contents: data,
-                attributes: [.posixPermissions: 0o600]
-            ) {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try Self.writeAtomicallyWithPrivatePermissions(data, to: url)
             hardenKeyStorePermissions()
         } catch {
             // Last-resort fallback so we don't lose the identity entirely.
             saveToKeychain(key)
         }
+    }
+
+    /// Writes `data` to a sibling temporary file created strictly with mode `0o600`
+    /// (`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`) and atomically replaces `url` via `rename(2)`,
+    /// avoiding the brief `0644` window that `Data.write(options: .atomic)` exposes on updates.
+    static func writeAtomicallyWithPrivatePermissions(_ data: Data, to url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        let tempURL = dir.appendingPathComponent(".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
+        let tempPath = tempURL.path
+        let fd = Darwin.open(tempPath, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        var closed = false
+        var renamed = false
+        defer {
+            if !closed {
+                _ = Darwin.close(fd)
+            }
+            if !renamed {
+                _ = Darwin.unlink(tempPath)
+            }
+        }
+
+        if Darwin.fchmod(fd, mode_t(0o600)) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        try data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return }
+            var bytesWritten = 0
+            while bytesWritten < rawBuffer.count {
+                let result = Darwin.write(
+                    fd,
+                    baseAddress.advanced(by: bytesWritten),
+                    rawBuffer.count - bytesWritten
+                )
+                if result > 0 {
+                    bytesWritten += result
+                } else if result == -1 && errno == EINTR {
+                    continue
+                } else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+        }
+
+        if Darwin.fsync(fd) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        closed = true
+        if Darwin.close(fd) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        if Darwin.rename(tempPath, url.path) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        renamed = true
     }
     #endif
 }
