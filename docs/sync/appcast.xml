@@ -4,6 +4,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Vamp Sync</title>
         <item>
+            <title>4.0.6</title>
+            <pubDate>Sun, 27 Dec 2026 14:20:45 +0300</pubDate>
+            <link>https://thevamp.app/sync/</link>
+            <sparkle:version>103</sparkle:version>
+            <sparkle:shortVersionString>4.0.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.6-build-103/VampSync-macOS-4.0.6-build-103-notarized.dmg" length="12450160" type="application/octet-stream" sparkle:edSignature="pxHPdASpRarlXlGJa+s8qbki0isrgzZKql0t/kU/bDkA6HSlGvrgaJ5nXmfgcevykp1NDeNJOUkDsLm59zOaBA=="/>
+        </item>
+        <item>
             <title>4.0.0</title>
             <pubDate>Fri, 04 Dec 2026 20:36:06 +0300</pubDate>
             <link>https://thevamp.app/sync/</link>

@@ -4,6 +4,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Vamp Control macOS</title>
         <item>
+            <title>2.1.4</title>
+            <pubDate>Sun, 27 Dec 2026 14:23:29 +0300</pubDate>
+            <link>https://thevamp.app/control/</link>
+            <sparkle:version>84</sparkle:version>
+            <sparkle:shortVersionString>2.1.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.1.4-build-84/VampControl-macOS-2.1.4-build-84-notarized.dmg" length="15148924" type="application/octet-stream" sparkle:edSignature="Hjc2SzpXR6x84UTVBHrP5REIeGy0vE38YZXKsxiTjJlPqgT82h4IaMnAjkQSol9kdyxM4P4pqT607+2LUD/cDg=="></enclosure>
+        </item>
+        <item>
             <title>2.1.0</title>
             <pubDate>Sun, 13 Dec 2026 12:47:19 +0300</pubDate>
             <link>https://thevamp.app/control/</link>
