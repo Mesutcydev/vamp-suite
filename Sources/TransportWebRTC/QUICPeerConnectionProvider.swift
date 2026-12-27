@@ -1,4 +1,5 @@
 #if canImport(Network)
+import CryptoKit
 import Foundation
 import Network
 import Security
@@ -34,7 +35,7 @@ public struct QUICSessionDescriptor: Codable, Sendable, Hashable {
         sessionID: String,
         channels: [String],
         channelTags: [String: UInt8]? = nil,
-        supportsDatagrams: Bool = true,
+        supportsDatagrams: Bool = false,
         supportsZeroRTT: Bool = false,
         alpn: String = QUICPeerConnection.alpnProtocol,
         serverCertificateSHA256: String? = nil
@@ -81,7 +82,7 @@ public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTrans
     private var _remoteHost: String?
     private var _sessionTokenHex: String?
     private var _preferQUIC: Bool = false
-    private var _enableDatagrams: Bool = true
+    private var _enableDatagrams: Bool = false
     private var _allowZeroRTT: Bool = false
     private var _quicConnectTimeout: TimeInterval = 3.0
     private var _localIdentity: sec_identity_t?
@@ -198,7 +199,13 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     private static let maxPendingAcceptedGroups = 4
     private static let frameHeaderSize = 5
     private static let maxFramePayloadBytes = 16_777_216
+    /// Reserved internal wire tag for the per-connection QUIC transport authentication
+    /// handshake (`HMAC-SHA256(sessionToken, "vamp-quic-auth-v1:" + serverCertSHA256)`).
+    private static let transportAuthTag: UInt8 = 0xFE
+    private static let transportAuthProofSize = 32
+    private static let transportAuthAckPayload = Data([0x01])
     private static let reservedHotPathTags: Set<UInt8> = Set(BinaryHotPathTag.allCases.map(\.rawValue))
+        .union([transportAuthTag])
 
     private let lock = NSLock()
     private weak var delegate: (any PeerConnectionDelegate)?
@@ -220,6 +227,8 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     private var pendingGroups: [ObjectIdentifier: NWConnectionGroup] = [:]
     private var pendingGroupTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
     private var clientConnectTimeoutTimer: DispatchWorkItem?
+    private var clientAuthStream: NWConnection?
+    private var certificatePinMismatchDetected = false
     private var streamsByTag: [UInt8: NWConnection] = [:]
     private var datagramConnection: NWConnection?
     private var listenerPort: UInt16?
@@ -285,6 +294,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
 
     deinit {
         clientConnectTimeoutTimer?.cancel()
+        clientAuthStream?.cancel()
         listener?.cancel()
         pendingGroupTimers.values.forEach { $0.cancel() }
         pendingGroups.values.forEach { $0.cancel() }
@@ -352,7 +362,8 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         sessionTokenHex: String?,
         expectedServerCertSHA256: String?,
         allowZeroRTT: Bool = false,
-        isDatagram: Bool = false
+        isDatagram: Bool = false,
+        onPinMismatch: (@Sendable () -> Void)? = nil
     ) throws -> NWParameters {
         try validateSessionToken(sessionTokenHex)
         guard let expectedPin = expectedServerCertSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
@@ -370,7 +381,11 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         let verifyQueue = DispatchQueue(label: "com.remotedesktop.quic.verify", qos: .userInitiated)
         sec_protocol_options_set_verify_block(secOptions, { _, trust, complete in
             let actual = QUICEphemeralIdentity.leafCertificateSHA256Hex(from: trust)
-            complete(actual == expectedPin)
+            let matched = (actual == expectedPin)
+            if !matched {
+                onPinMismatch?()
+            }
+            complete(matched)
         }, verifyQueue)
 
         let params = NWParameters(quic: quicOptions)
@@ -381,9 +396,40 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
 
     private static func makeStreamOptions(isDatagram: Bool) -> NWProtocolQUIC.Options {
         let options = NWProtocolQUIC.Options(alpn: [alpnProtocol])
-        options.direction = .bidirectional
-        options.isDatagram = isDatagram
+        if isDatagram {
+            options.isDatagram = true
+        } else {
+            options.direction = .bidirectional
+            options.isDatagram = false
+        }
         return options
+    }
+
+    /// Computes the per-session client authentication proof bound to both the 32-byte
+    /// session token and the host's ephemeral QUIC TLS certificate SHA-256 fingerprint.
+    static func computeTransportAuthProof(
+        sessionTokenHex: String?,
+        serverCertificateSHA256: String?
+    ) -> Data? {
+        guard let sessionTokenHex,
+              let token = DataChannelEnvelope.tokenFromHex(sessionTokenHex),
+              token.count == 32,
+              let certPin = serverCertificateSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              certPin.count == 64 else {
+            return nil
+        }
+        let message = Data("vamp-quic-auth-v1:\(certPin)".utf8)
+        let mac = HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: token))
+        return Data(mac)
+    }
+
+    private static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        var diff: UInt8 = 0
+        for (a, b) in zip(lhs, rhs) {
+            diff |= (a ^ b)
+        }
+        return diff == 0
     }
 
     // MARK: - BinaryHotPathTransporting
@@ -450,21 +496,36 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     }
 
     public func createAnswer(constraints: MediaConstraints?) async throws -> SessionDescription {
-        let (quicPort, certSHA256) = try await startQUICListener()
-        let fallbackTCPPort = try? await startStandbyTCPFallbackListener(constraints: constraints)
+        let quicListenerInfo: (port: UInt16, certSHA256: String?)?
+        do {
+            let started = try await startQUICListener()
+            quicListenerInfo = (started.0, started.1)
+        } catch {
+            // For example on macOS 13–14 hosts where in-memory ephemeral PKCS#12 import
+            // isn't supported without touching the Keychain: fall back cleanly to v1 TCP.
+            logger.warning("QUIC listener unavailable (\(error.localizedDescription)); answering with v1 TCP transport")
+            quicListenerInfo = nil
+        }
+
+        guard let quicInfo = quicListenerInfo else {
+            let fallback = try await startStandbyTCPFallbackListener(constraints: constraints)
+            return fallback.answer
+        }
+
+        let fallbackTCPPort = (try? await startStandbyTCPFallbackListener(constraints: constraints))?.dataPort
         let (channelLabels, tagMap) = lock.withLock {
             (Array(channels.keys), Dictionary(uniqueKeysWithValues: channels.map { ($0.key, $0.value.channelTag) }))
         }
         let desc = QUICSessionDescriptor(
             dataPort: fallbackTCPPort,
-            quicPort: quicPort,
+            quicPort: quicInfo.port,
             transportProtocol: QUICSessionDescriptor.quicProtocolName,
             sessionID: UUID().uuidString,
             channels: channelLabels,
             channelTags: tagMap,
             supportsDatagrams: enableDatagrams,
             supportsZeroRTT: allowZeroRTT,
-            serverCertificateSHA256: certSHA256
+            serverCertificateSHA256: quicInfo.certSHA256
         )
         return SessionDescription(type: .answer, sdp: desc.encoded())
     }
@@ -544,6 +605,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         let pending = Array(pendingGroups.values)
         let timers = Array(pendingGroupTimers.values)
         let connectTimer = clientConnectTimeoutTimer
+        let authStream = clientAuthStream
         let streams = Array(streamsByTag.values)
         let dgram = datagramConnection
         let chs = Array(channels.values)
@@ -554,6 +616,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         pendingGroups.removeAll()
         pendingGroupTimers.removeAll()
         clientConnectTimeoutTimer = nil
+        clientAuthStream = nil
         streamsByTag.removeAll()
         datagramConnection = nil
         channels.removeAll()
@@ -568,6 +631,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         lock.unlock()
 
         connectTimer?.cancel()
+        authStream?.cancel()
         for timer in timers { timer.cancel() }
         for ch in chs { ch.transitionState(.closed) }
         for stream in streams { stream.cancel() }
@@ -582,9 +646,14 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
 
     // MARK: - Host Standby TCP Fallback Listener
 
-    private func startStandbyTCPFallbackListener(constraints: MediaConstraints?) async throws -> UInt16? {
+    private func startStandbyTCPFallbackListener(
+        constraints: MediaConstraints?
+    ) async throws -> (answer: SessionDescription, dataPort: UInt16?) {
         let (token, hotPathHandler, existingChannels) = lock.withLock {
-            (sessionTokenHex, binaryHotPathHandler, Array(channels.values))
+            // Sort deterministically by channelTag so LANPeerConnection assigns the exact
+            // same channel tags (e.g. control=0, video=1) advertised in QUICSessionDescriptor.
+            let sorted = channels.values.sorted { $0.channelTag < $1.channelTag }
+            return (sessionTokenHex, binaryHotPathHandler, sorted)
         }
         fallbackProvider.configureTransportSecurity(sessionTokenHex: token)
         let tcpDelegate = HostTCPFallbackDelegate(owner: self)
@@ -599,7 +668,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         for ch in existingChannels {
             let config: DataChannelConfiguration = ch.label == "video" ? .videoChannel : .controlChannel
             if let tcpChannel = tcpPeer.createDataChannel(config) {
-                let bridge = HostTCPFallbackChannelBridge(target: ch)
+                let bridge = HostTCPFallbackChannelBridge(owner: self, target: ch)
                 tcpChannel.setDelegate(bridge)
                 mappedChannels[ch.label] = tcpChannel
                 bridges[ch.label] = bridge
@@ -614,7 +683,11 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         }
 
         let answer = try await tcpPeer.createAnswer(constraints: constraints)
-        return LANSessionDescriptor.decoded(from: answer.sdp)?.dataPort
+        return (answer, LANSessionDescriptor.decoded(from: answer.sdp)?.dataPort)
+    }
+
+    fileprivate var allowsHostTCPFallbackBridge: Bool {
+        lock.withLock { !isClosed && !quicEstablished && (activeTCPFallback != nil || standbyHostTCPFallback != nil) }
     }
 
     fileprivate func promoteStandbyHostTCPFallback(state: PeerConnectionState) {
@@ -718,19 +791,30 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         fallbackDescriptor: QUICSessionDescriptor,
         reason: String
     ) {
-        let (shouldFallback, oldGroup, timer) = lock.withLock { () -> (Bool, NWConnectionGroup?, DispatchWorkItem?) in
+        let (shouldFallback, pinMismatch, oldGroup, oldAuthStream, timer) = lock.withLock {
+            () -> (Bool, Bool, NWConnectionGroup?, NWConnection?, DispatchWorkItem?) in
             guard !isClosed, !quicEstablished, activeTCPFallback == nil else {
-                return (false, nil, nil)
+                return (false, false, nil, nil, nil)
             }
+            let mismatch = certificatePinMismatchDetected
             let g = connectionGroup
             connectionGroup = nil
+            let a = clientAuthStream
+            clientAuthStream = nil
             let t = clientConnectTimeoutTimer
             clientConnectTimeoutTimer = nil
-            return (true, g, t)
+            return (true, mismatch, g, a, t)
         }
         timer?.cancel()
+        oldAuthStream?.cancel()
         oldGroup?.cancel()
         guard shouldFallback else { return }
+
+        if pinMismatch {
+            logger.error("QUIC server certificate pin mismatch (\(reason, privacy: .public)); failing closed without TCP fallback")
+            transitionState(.failed)
+            return
+        }
 
         guard let dataPort = fallbackDescriptor.dataPort else {
             logger.error("QUIC failed (\(reason, privacy: .public)) and answer provided no TCP fallback dataPort")
@@ -778,7 +862,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             sessionTokenHex: token,
             localIdentity: identity,
             allowZeroRTT: allowZeroRTT,
-            isDatagram: false
+            isDatagram: enableDatagrams
         )
         let l: NWListener
         if let fixedPort = fixedQUICPort, let nwPort = NWEndpoint.Port(rawValue: fixedPort) {
@@ -868,7 +952,10 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         }
 
         let (admitted, timeout) = lock.withLock { () -> (Bool, TimeInterval) in
-            guard !isClosed, pendingGroups.count < Self.maxPendingAcceptedGroups else {
+            guard !isClosed,
+                  !quicEstablished,
+                  activeTCPFallback == nil,
+                  pendingGroups.count < Self.maxPendingAcceptedGroups else {
                 return (false, 0)
             }
             pendingGroups[groupID] = group
@@ -883,41 +970,36 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
 
         // Network.framework requires a receive handler on NWConnectionGroup before `start(queue:)`
         // or the group stays silently in `.setup` and never transitions to `.ready`.
+        // Ignore datagrams until this specific group is authenticated and promoted.
         group.setReceiveHandler(maximumMessageSize: 65536, rejectOversizedMessages: false) { [weak self] _, content, _ in
             guard let self, let content else { return }
+            guard self.lock.withLock({ self.connectionGroup === group && self.quicEstablished }) else { return }
             self.handleDatagramPayload(content)
         }
         group.newConnectionHandler = { [weak self] stream in
-            self?.handleIncomingStream(stream, on: group)
+            guard let self else {
+                stream.cancel()
+                return
+            }
+            let (isPromoted, isPending) = self.lock.withLock {
+                (self.connectionGroup === group && self.quicEstablished, self.pendingGroups[groupID] === group)
+            }
+            if isPromoted {
+                self.handleIncomingStream(stream, on: group)
+            } else if isPending {
+                self.handlePendingAuthStream(stream, on: group)
+            } else {
+                stream.cancel()
+            }
         }
         group.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
-                let (promoted, timer, previousGroup, unusedTCP) = self.lock.withLock {
-                    () -> (Bool, DispatchWorkItem?, NWConnectionGroup?, (any PeerConnectionProtocol)?) in
-                    let timer = self.pendingGroupTimers.removeValue(forKey: groupID)
-                    guard !self.isClosed, self.activeTCPFallback == nil, self.pendingGroups.removeValue(forKey: groupID) != nil else {
-                        return (false, timer, nil, nil)
-                    }
-                    let previous = self.connectionGroup
-                    self.connectionGroup = group
-                    self.quicEstablished = true
-                    let tcp = self.standbyHostTCPFallback
-                    self.standbyHostTCPFallback = nil
-                    self.standbyHostTCPDelegate = nil
-                    self.fallbackChannelsByLabel.removeAll()
-                    self.fallbackChannelBridges.removeAll()
-                    return (true, timer, previous, tcp)
-                }
-                timer?.cancel()
-                guard promoted else {
-                    group.cancel()
-                    return
-                }
-                previousGroup?.cancel()
-                unusedTCP?.close()
-                self.onGroupEstablished(group, isClient: false)
+                // TLS 1.3 handshake completed, but the client is NOT authenticated yet.
+                // Stay in `pendingGroups` under `pendingHandshakeTimeout` until the client
+                // proves knowledge of `sessionTokenHex` via `transportAuthTag` (`0xFE`).
+                self.logger.debug("QUIC candidate TLS ready; awaiting client transport auth proof")
             case .failed(let error):
                 let (wasPending, isActive, timer) = self.lock.withLock { () -> (Bool, Bool, DispatchWorkItem?) in
                     let timer = self.pendingGroupTimers.removeValue(forKey: groupID)
@@ -953,6 +1035,123 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         group.start(queue: queue)
     }
 
+    private func rejectPendingCandidate(_ group: NWConnectionGroup, stream: NWConnection?, reason: String) {
+        let groupID = ObjectIdentifier(group)
+        let timer = lock.withLock { () -> DispatchWorkItem? in
+            pendingGroups.removeValue(forKey: groupID)
+            return pendingGroupTimers.removeValue(forKey: groupID)
+        }
+        timer?.cancel()
+        logger.warning("Rejecting unauthenticated QUIC candidate: \(reason, privacy: .public)")
+        stream?.cancel()
+        group.cancel()
+    }
+
+    private func handlePendingAuthStream(_ stream: NWConnection, on group: NWConnectionGroup) {
+        let queue = DispatchQueue(label: "com.remotedesktop.quic.auth", qos: .userInitiated)
+        stream.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.receivePendingAuthFrame(on: stream, group: group)
+            case .failed, .cancelled:
+                stream.cancel()
+            default:
+                break
+            }
+        }
+        stream.start(queue: queue)
+    }
+
+    private func receivePendingAuthFrame(on stream: NWConnection, group: NWConnectionGroup) {
+        stream.receive(minimumIncompleteLength: Self.frameHeaderSize, maximumLength: Self.frameHeaderSize) { [weak self] headerData, _, _, error in
+            guard let self else { return }
+            guard error == nil, let headerData, headerData.count == Self.frameHeaderSize else {
+                self.rejectPendingCandidate(group, stream: stream, reason: "missing transport auth header")
+                return
+            }
+            let tag = headerData[headerData.startIndex]
+            let lenBytes = headerData.subdata(in: (headerData.startIndex + 1)..<(headerData.startIndex + 5))
+            var lenBE: UInt32 = 0
+            _ = withUnsafeMutableBytes(of: &lenBE) { lenBytes.copyBytes(to: $0) }
+            let payloadLen = Int(UInt32(bigEndian: lenBE))
+            guard tag == Self.transportAuthTag, payloadLen == Self.transportAuthProofSize else {
+                self.rejectPendingCandidate(group, stream: stream, reason: "unexpected pre-auth frame tag=\(tag) len=\(payloadLen)")
+                return
+            }
+            stream.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { [weak self] payloadData, _, _, error in
+                guard let self else { return }
+                guard error == nil, let payloadData, payloadData.count == Self.transportAuthProofSize else {
+                    self.rejectPendingCandidate(group, stream: stream, reason: "truncated transport auth proof")
+                    return
+                }
+                let (token, certSHA256) = self.lock.withLock { (self.sessionTokenHex, self.localCertificateSHA256) }
+                guard let expectedProof = Self.computeTransportAuthProof(
+                    sessionTokenHex: token,
+                    serverCertificateSHA256: certSHA256
+                ), Self.constantTimeEqual(payloadData, expectedProof) else {
+                    self.rejectPendingCandidate(group, stream: stream, reason: "invalid transport auth proof")
+                    return
+                }
+                self.promoteAuthenticatedCandidate(group, authStream: stream)
+            }
+        }
+    }
+
+    private func promoteAuthenticatedCandidate(_ group: NWConnectionGroup, authStream: NWConnection) {
+        let groupID = ObjectIdentifier(group)
+        let (promoted, quicListener, otherPending, allTimers, unusedTCP) = lock.withLock {
+            () -> (Bool, NWListener?, [NWConnectionGroup], [DispatchWorkItem], (any PeerConnectionProtocol)?) in
+            guard !isClosed,
+                  !quicEstablished,
+                  activeTCPFallback == nil,
+                  pendingGroups.removeValue(forKey: groupID) != nil else {
+                return (false, nil, [], [], nil)
+            }
+            connectionGroup = group
+            quicEstablished = true
+            // Stop accepting any new connections once the authenticated client is established,
+            // preventing a second peer from hijacking or evicting the active session.
+            let l = listener
+            listener = nil
+            let others = Array(pendingGroups.values)
+            pendingGroups.removeAll()
+            let timers = Array(pendingGroupTimers.values)
+            pendingGroupTimers.removeAll()
+            let tcp = standbyHostTCPFallback
+            standbyHostTCPFallback = nil
+            standbyHostTCPDelegate = nil
+            fallbackChannelsByLabel.removeAll()
+            fallbackChannelBridges.removeAll()
+            return (true, l, others, timers, tcp)
+        }
+        guard promoted else {
+            authStream.cancel()
+            group.cancel()
+            return
+        }
+        allTimers.forEach { $0.cancel() }
+        otherPending.forEach { $0.cancel() }
+        quicListener?.cancel()
+        unusedTCP?.close()
+
+        // Acknowledge client authentication cleanly with FIN (never RESET_STREAM) so the
+        // client receives the ack before opening logical channels.
+        var ackFrame = Data(capacity: Self.frameHeaderSize + Self.transportAuthAckPayload.count)
+        ackFrame.append(Self.transportAuthTag)
+        var lenBE = UInt32(Self.transportAuthAckPayload.count).bigEndian
+        withUnsafeBytes(of: &lenBE) { ackFrame.append(contentsOf: $0) }
+        ackFrame.append(Self.transportAuthAckPayload)
+        authStream.send(
+            content: ackFrame,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { _ in }
+        )
+
+        onGroupEstablished(group, isClient: false)
+    }
+
     // MARK: - Client: QUIC Multiplex Group Connect
 
     private func connectQUICGroup(
@@ -965,21 +1164,31 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             triggerClientTCPFallbackIfAvailable(fallbackDescriptor: fallbackDescriptor, reason: "invalid QUIC port")
             return
         }
-        let token = lock.withLock { sessionTokenHex }
+        guard let expectedPin = expectedCertSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              expectedPin.count == 64,
+              expectedPin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            logger.error("QUIC answer missing valid 64-hex server certificate SHA-256 pin; failing closed")
+            transitionState(.failed)
+            return
+        }
+        let token = lock.withLock { () -> String? in
+            certificatePinMismatchDetected = false
+            return sessionTokenHex
+        }
         let params: NWParameters
         do {
             params = try Self.makeQUICClientParameters(
                 sessionTokenHex: token,
-                expectedServerCertSHA256: expectedCertSHA256,
+                expectedServerCertSHA256: expectedPin,
                 allowZeroRTT: allowZeroRTT,
-                isDatagram: false
+                isDatagram: enableDatagrams,
+                onPinMismatch: { [weak self] in
+                    self?.lock.withLock { self?.certificatePinMismatchDetected = true }
+                }
             )
         } catch {
             logger.error("QUIC client parameter setup failed: \(error.localizedDescription)")
-            triggerClientTCPFallbackIfAvailable(
-                fallbackDescriptor: fallbackDescriptor,
-                reason: error.localizedDescription
-            )
+            transitionState(.failed)
             return
         }
 
@@ -1005,34 +1214,59 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         // Required by Network.framework before `start(queue:)` so NWConnectionGroup initiates handshake.
         group.setReceiveHandler(maximumMessageSize: 65536, rejectOversizedMessages: false) { [weak self] _, content, _ in
             guard let self, let content else { return }
+            guard self.lock.withLock({ self.connectionGroup === group && self.quicEstablished }) else { return }
             self.handleDatagramPayload(content)
         }
         group.newConnectionHandler = { [weak self] stream in
-            self?.handleIncomingStream(stream, on: group)
+            guard let self else {
+                stream.cancel()
+                return
+            }
+            // The host's identity is already verified via TLS 1.3 leaf certificate SHA-256 pinning
+            // before `group` reaches `.ready`, so accept streams on this pinned group immediately
+            // (avoids racing with the host's first post-auth outbound stream before the ack completes).
+            guard self.lock.withLock({ !self.isClosed && self.connectionGroup === group }) else {
+                stream.cancel()
+                return
+            }
+            self.handleIncomingStream(stream, on: group)
         }
         group.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
-                let (shouldEstablish, timer) = self.lock.withLock { () -> (Bool, DispatchWorkItem?) in
-                    guard !self.isClosed, self.connectionGroup === group, self.activeTCPFallback == nil else {
-                        return (false, nil)
-                    }
-                    self.quicEstablished = true
-                    let t = self.clientConnectTimeoutTimer
-                    self.clientConnectTimeoutTimer = nil
-                    return (true, t)
+                let shouldAuthenticate = self.lock.withLock {
+                    !self.isClosed && self.connectionGroup === group && self.activeTCPFallback == nil && !self.quicEstablished
                 }
-                timer?.cancel()
-                guard shouldEstablish else {
+                guard shouldAuthenticate else {
                     group.cancel()
                     return
                 }
-                self.onGroupEstablished(group, isClient: true)
+                self.performClientTransportAuth(
+                    on: group,
+                    expectedCertSHA256: expectedPin,
+                    fallbackDescriptor: fallbackDescriptor
+                )
             case .failed(let error):
                 self.logger.error("QUIC client group failed: \(error.localizedDescription)")
-                let wasEstablished = self.lock.withLock { self.quicEstablished }
-                if !wasEstablished {
+                let (wasEstablished, pinMismatch, timer, authStream) = self.lock.withLock {
+                    () -> (Bool, Bool, DispatchWorkItem?, NWConnection?) in
+                    if self.certificatePinMismatchDetected {
+                        let t = self.clientConnectTimeoutTimer
+                        self.clientConnectTimeoutTimer = nil
+                        let a = self.clientAuthStream
+                        self.clientAuthStream = nil
+                        if self.connectionGroup === group { self.connectionGroup = nil }
+                        return (self.quicEstablished, true, t, a)
+                    }
+                    return (self.quicEstablished, false, nil, nil)
+                }
+                if pinMismatch {
+                    timer?.cancel()
+                    authStream?.cancel()
+                    self.logger.error("QUIC server certificate pin mismatch; failing closed without TCP fallback")
+                    self.transitionState(.failed)
+                } else if !wasEstablished {
                     self.triggerClientTCPFallbackIfAvailable(
                         fallbackDescriptor: fallbackDescriptor,
                         reason: error.localizedDescription
@@ -1050,6 +1284,113 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             }
         }
         group.start(queue: queue)
+    }
+
+    private func performClientTransportAuth(
+        on group: NWConnectionGroup,
+        expectedCertSHA256: String,
+        fallbackDescriptor: QUICSessionDescriptor
+    ) {
+        let token = lock.withLock { sessionTokenHex }
+        guard let proof = Self.computeTransportAuthProof(
+            sessionTokenHex: token,
+            serverCertificateSHA256: expectedCertSHA256
+        ), let authStream = NWConnection(from: group, using: Self.makeStreamOptions(isDatagram: false)) else {
+            transitionState(.failed)
+            return
+        }
+        lock.withLock {
+            clientAuthStream?.cancel()
+            clientAuthStream = authStream
+        }
+
+        var authFrame = Data(capacity: Self.frameHeaderSize + proof.count)
+        authFrame.append(Self.transportAuthTag)
+        var lenBE = UInt32(proof.count).bigEndian
+        withUnsafeBytes(of: &lenBE) { authFrame.append(contentsOf: $0) }
+        authFrame.append(proof)
+
+        let authQueue = DispatchQueue(label: "com.remotedesktop.quic.client.auth", qos: .userInteractive)
+        authStream.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                authStream.send(
+                    content: authFrame,
+                    contentContext: .finalMessage,
+                    isComplete: true,
+                    completion: .contentProcessed { [weak self] error in
+                        guard let self else { return }
+                        if let error {
+                            self.logger.error("QUIC client auth send failed: \(error.localizedDescription)")
+                            self.triggerClientTCPFallbackIfAvailable(
+                                fallbackDescriptor: fallbackDescriptor,
+                                reason: "QUIC transport auth send failed"
+                            )
+                        }
+                    }
+                )
+                let expectedAckSize = Self.frameHeaderSize + Self.transportAuthAckPayload.count
+                authStream.receive(minimumIncompleteLength: expectedAckSize, maximumLength: expectedAckSize) { [weak self] ackData, _, _, error in
+                    guard let self else { return }
+                    guard error == nil,
+                          let ackData,
+                          ackData.count == expectedAckSize,
+                          ackData[ackData.startIndex] == Self.transportAuthTag,
+                          ackData.suffix(Self.transportAuthAckPayload.count) == Self.transportAuthAckPayload else {
+                        authStream.cancel()
+                        self.logger.error("QUIC host rejected or dropped transport auth handshake")
+                        let (shouldFail, timer) = self.lock.withLock { () -> (Bool, DispatchWorkItem?) in
+                            guard !self.isClosed, self.connectionGroup === group, !self.quicEstablished else {
+                                return (false, nil)
+                            }
+                            let t = self.clientConnectTimeoutTimer
+                            self.clientConnectTimeoutTimer = nil
+                            self.clientAuthStream = nil
+                            self.connectionGroup = nil
+                            return (true, t)
+                        }
+                        timer?.cancel()
+                        group.cancel()
+                        if shouldFail {
+                            self.transitionState(.failed)
+                        }
+                        return
+                    }
+
+                    let (shouldEstablish, timer) = self.lock.withLock { () -> (Bool, DispatchWorkItem?) in
+                        guard !self.isClosed, self.connectionGroup === group, self.activeTCPFallback == nil else {
+                            return (false, nil)
+                        }
+                        self.quicEstablished = true
+                        let t = self.clientConnectTimeoutTimer
+                        self.clientConnectTimeoutTimer = nil
+                        if self.clientAuthStream === authStream {
+                            self.clientAuthStream = nil
+                        }
+                        return (true, t)
+                    }
+                    timer?.cancel()
+                    authStream.cancel()
+                    guard shouldEstablish else {
+                        group.cancel()
+                        return
+                    }
+                    self.onGroupEstablished(group, isClient: true)
+                }
+            case .failed(let error):
+                self.logger.error("QUIC client auth stream failed: \(error.localizedDescription)")
+                if self.lock.withLock({ !self.quicEstablished && self.connectionGroup === group }) {
+                    self.triggerClientTCPFallbackIfAvailable(
+                        fallbackDescriptor: fallbackDescriptor,
+                        reason: error.localizedDescription
+                    )
+                }
+            default:
+                break
+            }
+        }
+        authStream.start(queue: authQueue)
     }
 
     private func onGroupEstablished(_ group: NWConnectionGroup, isClient: Bool) {
@@ -1115,14 +1456,15 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         if preferDatagram, enableDatagrams,
            let dgramConn = lock.withLock({ datagramConnection }),
            dgramConn.state == .ready,
-           frame.count <= VideoFrameData.defaultDatagramFragmentBytes {
+           frame.count <= VideoFrameData.defaultDatagramFragmentBytes + Self.frameHeaderSize {
             dgramConn.send(content: frame, completion: .contentProcessed { error in
                 completion(error)
             })
             return true
         }
 
-        guard let stream = ensureStream(forTag: channelTag) else {
+        let streamKey = streamRoutingKey(forTag: channelTag)
+        guard let stream = ensureStream(forTag: streamKey) else {
             return false
         }
         stream.send(content: frame, completion: .contentProcessed { [weak self] error in
@@ -1132,6 +1474,18 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             completion(error)
         })
         return true
+    }
+
+    /// Maps control-authenticated hot-path tags (`0x05` input, `0x06` file chunks) onto the
+    /// same ordered QUIC stream as the `control` channel so WebRTCSessionManager's strictly
+    /// monotonic control-auth replay counter never reorders across streams.
+    /// Video (`0x01`) and audio (`0x04`) keep independent streams so media traffic never
+    /// head-of-line blocks control or input.
+    private func streamRoutingKey(forTag tag: UInt8) -> UInt8 {
+        if tag == BinaryHotPathTag.input.rawValue || tag == BinaryHotPathTag.fileChunk.rawValue {
+            return lock.withLock { channels["control"]?.channelTag ?? 0 }
+        }
+        return tag
     }
 
     private func ensureStream(forTag tag: UInt8) -> NWConnection? {
@@ -1239,10 +1593,12 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             }
             stream.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { [weak self] payloadData, _, isComplete, error in
                 guard let self else { return }
-                if let payloadData {
-                    self.dispatchFrame(tag: tag, payload: payloadData)
+                guard let payloadData, payloadData.count == payloadLen else {
+                    stream.cancel()
+                    return
                 }
-                if error != nil || (payloadData == nil && isComplete) {
+                self.dispatchFrame(tag: tag, payload: payloadData)
+                if error != nil || isComplete {
                     stream.cancel()
                     return
                 }
@@ -1400,17 +1756,21 @@ private final class HostTCPFallbackDelegate: PeerConnectionDelegate, @unchecked 
 
 @available(macOS 13.0, iOS 16.0, *)
 private final class HostTCPFallbackChannelBridge: DataChannelDelegate, @unchecked Sendable {
+    private weak var owner: QUICPeerConnection?
     private weak var target: QUICDataChannel?
 
-    init(target: QUICDataChannel) {
+    init(owner: QUICPeerConnection, target: QUICDataChannel) {
+        self.owner = owner
         self.target = target
     }
 
     func dataChannel(_ channel: any DataChannelProtocol, didChangeState state: DataChannelState) {
+        guard owner?.allowsHostTCPFallbackBridge == true else { return }
         target?.transitionState(state)
     }
 
     func dataChannel(_ channel: any DataChannelProtocol, didReceiveData data: Data) {
+        guard owner?.allowsHostTCPFallbackBridge == true else { return }
         target?.receiveData(data)
     }
 }

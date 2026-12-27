@@ -64,6 +64,13 @@ public struct QUICEphemeralIdentity: @unchecked Sendable {
         #if os(macOS)
         if #available(macOS 15.0, *) {
             options[kSecImportToMemoryOnly as String] = true
+        } else {
+            // Prior to macOS 15, SecPKCS12Import writes imported identities into the user's
+            // login Keychain (polluting it on every session and failing in sandboxed Store builds).
+            // Refuse here so QUICPeerConnection falls back cleanly to TLS-PSK TCP on macOS 13-14.
+            throw WebRTCSessionError.peerConnectionFailed(
+                "In-memory ephemeral QUIC TLS identity requires macOS 15 or newer"
+            )
         }
         #endif
 
