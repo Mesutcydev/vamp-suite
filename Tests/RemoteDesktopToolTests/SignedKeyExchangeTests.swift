@@ -303,9 +303,15 @@ final class ParkedConnectionKeyExchangeTests: XCTestCase {
         // The user compares fingerprints for longer than the parking timeout...
         try await Task.sleep(nanoseconds: 700_000_000)
 
-        // ...and the device is still connected when it finally sends its first real message.
+        // Strict H2 security invariant: an untrusted parked device sending `.hostBusy`
+        // MUST NOT promote or evict the live trusted peer.
         try await send(.hostBusy(HostBusyMessage(hostID: UUID())), from: newcomer, as: newcomerID)
-        try await waitUntil { setup.inbox.senders.last == newcomerID }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(setup.inbox.senders, [setup.liveID, setup.liveID])
+
+        // The live trusted device remains connected and continues reaching the host.
+        try await send(.hostBusy(HostBusyMessage(hostID: UUID())), from: setup.live, as: setup.liveID)
+        try await waitUntil { setup.inbox.senders == [setup.liveID, setup.liveID, setup.liveID] }
     }
 
     /// Two sockets from a peer nobody has approved: one sits in the live slot (it even sends a
