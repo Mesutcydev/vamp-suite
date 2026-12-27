@@ -185,6 +185,16 @@ func (s *session) acceptData(listener *net.TCPListener, ip net.IP, deadline time
 	for range 8 {
 		conn, err := listener.AcceptTCP()
 		if err != nil {
+			if s.ctx.Err() == nil && time.Now().Before(deadline) && isTransientAcceptError(err) {
+				timer := time.NewTimer(10 * time.Millisecond)
+				select {
+				case <-s.ctx.Done():
+					timer.Stop()
+					return nil, nil
+				case <-timer.C:
+					continue
+				}
+			}
 			break
 		}
 		if !ip.Equal(conn.RemoteAddr().(*net.TCPAddr).IP) {
@@ -297,7 +307,7 @@ func (s *session) run(reader io.Reader) {
 					return
 				}
 				lost := request{SenderID: s.peer.ID, Target: target{"window", strconv.FormatUint(uint64(window), 10)}}
-				if s.targetResult(lost, "failed", "Window closed, resized, or became unavailable.", wireTime()) != nil {
+				if s.targetResult(lost, "failed", "Window closed or became unavailable.", wireTime()) != nil {
 					return
 				}
 				continue
@@ -342,8 +352,18 @@ func (s *session) send(kind, sessionID string, payload any, auth bool) error {
 }
 
 func (s *session) sendFrame(frame encodedFrame) error {
+	w, h := frame.width, frame.height
+	if w == 0 || h == 0 {
+		w, h = s.capture.dimensions()
+	}
+	if s.window != 0 && frame.sourceWidth > 0 && frame.sourceHeight > 0 &&
+		(frame.sourceWidth != s.bounds.Width || frame.sourceHeight != s.bounds.Height) {
+		s.bounds.Width = frame.sourceWidth
+		s.bounds.Height = frame.sourceHeight
+		s.mark("capture.resized")
+	}
 	s.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	data := videoWire(frame, s.videoSequence+1, time.Since(s.started).Seconds(), s.capture.width, s.capture.height)
+	data := videoWire(frame, s.videoSequence+1, time.Since(s.started).Seconds(), w, h)
 	if err := sendPacket(s.link, videoTag, data, true); err != nil {
 		return err
 	}
@@ -398,7 +418,16 @@ func (s *session) configureCapture(window uint32) (encodedFrame, error) {
 		return encodedFrame{}, err
 	}
 	s.mark("capture.starting")
-	c, err := startCapture(s.ctx, s.h.ffmpeg, window, g, s.preset, s.h.desktop.active.Load)
+	var c *capture
+	if s.h.backend != nil {
+		c, err = s.h.backend.Start(s.ctx, window, g, s.preset, s.h.desktop.active.Load)
+	} else {
+		enc := s.h.encoder
+		if enc.name == "" {
+			enc = softwareEncoder()
+		}
+		c, err = startCaptureWithEncoder(s.ctx, s.h.ffmpeg, enc, window, g, s.preset, s.h.desktop.active.Load)
+	}
 	if err != nil {
 		s.mark("capture.start_failed")
 		return encodedFrame{}, err
@@ -443,8 +472,12 @@ func (s *session) desktopCapture() error {
 	layout := displayLayout(desktopID, "Linux Desktop", g)
 	config := fields{"displayID": desktopID, "displayName": "Linux Desktop", "pixelWidth": g.Width, "pixelHeight": g.Height,
 		"logicalWidth": g.Width, "logicalHeight": g.Height, "backingScaleFactor": 1, "originX": 0, "originY": 0,
-		"rotation": 0, "isMain": true, "isActive": true, "streamWidth": s.capture.width, "streamHeight": s.capture.height,
+		"rotation": 0, "isMain": true, "isActive": true,
 		"captureRect": layout["virtualBounds"]}
+	if s.capture != nil {
+		dstW, dstH := s.capture.dimensions()
+		config["streamWidth"], config["streamHeight"] = dstW, dstH
+	}
 	if err := s.send("displayConfigurationChanged", s.id, fields{"sessionID": s.id, "configuration": config, "layout": layout, "changedAt": wireTime()}, false); err != nil {
 		return err
 	}
@@ -542,10 +575,11 @@ func (s *session) handle(c control) error {
 			}), true)
 		}
 	case "requestKeyframe":
-		// The encoder emits an IDR with fresh headers once per second.
 		var req request
 		if json.Unmarshal(c.Payload, &req) == nil && sameID(req.SessionID, s.id) {
-			s.markOncePerSecond("video.keyframe_requested")
+			if s.capture != nil && s.capture.requestKeyframe() {
+				s.markOncePerSecond("video.keyframe_requested")
+			}
 		}
 	case "qualityAdjust":
 		// Existing clients recommend a preset but omit a nested session ID.

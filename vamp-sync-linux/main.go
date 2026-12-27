@@ -84,29 +84,52 @@ func (n networkScope) listen(port int) (*net.TCPListener, error) {
 	return net.ListenTCP("tcp4", &net.TCPAddr{IP: n.ip, Port: port})
 }
 
-type desktopGuard struct {
-	id, display, loginctl string
-	active                atomic.Bool
+type tcpAccepter interface {
+	AcceptTCP() (*net.TCPConn, error)
 }
 
-func (g *desktopGuard) check(parent context.Context) bool {
-	ctx, cancel := context.WithTimeout(parent, 450*time.Millisecond)
-	defer cancel()
-	output, err := exec.CommandContext(ctx, g.loginctl, "show-session", g.id,
-		"-p", "Active", "-p", "LockedHint", "-p", "Remote", "-p", "Type", "-p", "User", "-p", "Display").Output()
-	if err != nil {
+func isTransientAcceptError(err error) bool {
+	if err == nil || errors.Is(err, net.ErrClosed) {
 		return false
 	}
-	props := map[string]string{}
-	for _, line := range strings.Split(string(output), "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if ok {
-			props[key] = value
+	for _, errno := range []syscall.Errno{
+		syscall.EMFILE,
+		syscall.ENFILE,
+		syscall.ECONNABORTED,
+		syscall.EAGAIN,
+		syscall.EWOULDBLOCK,
+		syscall.EINTR,
+		syscall.ENOBUFS,
+		syscall.ENOMEM,
+		syscall.EPROTO,
+	} {
+		if errors.Is(err, errno) {
+			return true
 		}
 	}
-	return props["Active"] == "yes" && props["LockedHint"] == "no" && props["Remote"] == "no" &&
-		props["Type"] == "x11" && props["User"] == strconv.Itoa(os.Getuid()) &&
-		(props["Display"] == "" || strings.TrimSuffix(props["Display"], ".0") == strings.TrimSuffix(g.display, ".0"))
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var tempErr interface{ Temporary() bool }
+	if errors.As(err, &tempErr) && tempErr.Temporary() {
+		return true
+	}
+	return false
+}
+
+func acceptBackoff(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt > 6 {
+		attempt = 6
+	}
+	delay := 5 * time.Millisecond << attempt
+	if delay > 250*time.Millisecond {
+		return 250 * time.Millisecond
+	}
+	return delay
 }
 
 type pendingPair struct {
@@ -128,6 +151,8 @@ type host struct {
 	net       networkScope
 	desktop   *desktopGuard
 	ffmpeg    string
+	encoder   videoEncoder
+	backend   captureBackend
 	input     bool
 	mu        sync.Mutex
 	pending   *pendingPair
@@ -402,6 +427,38 @@ func (h *host) signaling(conn *net.TCPConn, isTLS bool, psk []byte) {
 	session.serve(conn.RemoteAddr().(*net.TCPAddr).IP, send)
 }
 
+func (h *host) acceptLoop(listener tcpAccepter, onConn func(*net.TCPConn)) {
+	attempt := 0
+	for {
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			if h.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if isTransientAcceptError(err) {
+				delay := acceptBackoff(attempt)
+				attempt++
+				h.debug.add(0, "signal.accept_transient")
+				fmt.Fprintf(h.logWriter(), "Transient accept error (retrying in %v): %v\n", delay, err)
+				timer := time.NewTimer(delay)
+				select {
+				case <-h.ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					continue
+				}
+			}
+			h.debug.add(0, "signal.accept_failed")
+			fmt.Fprintf(h.logWriter(), "Accept failed: %v\n", err)
+			h.cancel()
+			return
+		}
+		attempt = 0
+		onConn(conn)
+	}
+}
+
 func (h *host) listen(signaling, secure *net.TCPListener) error {
 	psk, err := hkdf.Key(sha256.New, []byte(h.id.peer.Fingerprint), []byte("com.remotedesktop.psk.salt.v1"), "connection-encryption", 32)
 	if err != nil {
@@ -413,22 +470,17 @@ func (h *host) listen(signaling, secure *net.TCPListener) error {
 	limit := make(chan struct{}, 8)
 	accept := func(listener *net.TCPListener, tls bool) {
 		defer workers.Done()
-		for {
-			conn, err := listener.AcceptTCP()
-			if err != nil {
-				h.cancel()
-				return
-			}
+		h.acceptLoop(listener, func(conn *net.TCPConn) {
 			if !h.net.allows(conn.RemoteAddr().(*net.TCPAddr).IP) {
 				conn.Close()
-				continue
+				return
 			}
 			remote := conn.RemoteAddr().(*net.TCPAddr).IP.String()
 			clientsMutex.Lock()
 			if clients[remote] >= 2 {
 				clientsMutex.Unlock()
 				conn.Close()
-				continue
+				return
 			}
 			select {
 			case limit <- struct{}{}:
@@ -452,7 +504,7 @@ func (h *host) listen(signaling, secure *net.TCPListener) error {
 				clientsMutex.Unlock()
 				conn.Close()
 			}
-		}
+		})
 	}
 	workers.Add(2)
 	go accept(signaling, false)
@@ -534,26 +586,45 @@ func run() error {
 	if *discovery && (scope.ip.IsLoopback() || scope.tailnet) {
 		return errors.New("Avahi discovery requires a LAN bind address")
 	}
-	if !localDisplay.MatchString(os.Getenv("DISPLAY")) || !sessionName.MatchString(os.Getenv("XDG_SESSION_ID")) {
+	if !sessionName.MatchString(os.Getenv("XDG_SESSION_ID")) {
+		return errors.New("start from a local login session with XDG_SESSION_ID set")
+	}
+	detectedBackend := detectSessionBackend(os.Getenv)
+	hasDisplay := localDisplay.MatchString(os.Getenv("DISPLAY"))
+	if detectedBackend == backendX11 && !hasDisplay {
 		return errors.New("start from a local X11 login session with DISPLAY and XDG_SESSION_ID set")
 	}
 	loginctl, err := exec.LookPath("loginctl")
 	if err != nil {
 		return err
 	}
-	guard := &desktopGuard{id: os.Getenv("XDG_SESSION_ID"), display: os.Getenv("DISPLAY"), loginctl: loginctl}
+	sessionType := "x11"
+	if detectedBackend == backendWayland {
+		sessionType = "wayland"
+	}
+	guard := &desktopGuard{id: os.Getenv("XDG_SESSION_ID"), display: os.Getenv("DISPLAY"), loginctl: loginctl, sessionType: sessionType}
 	guard.active.Store(guard.check(ctx))
+	if !guard.active.Load() && detectedBackend == backendWayland && hasDisplay {
+		guard.sessionType = "x11"
+		guard.active.Store(guard.check(ctx))
+	}
 	if !guard.active.Load() {
-		return errors.New("an active, unlocked local X11 logind session is required")
+		return errors.New("an active, unlocked local logind session is required")
 	}
-	d, err := openDesktop()
-	if err != nil {
-		return err
-	}
-	ready := d.unlocked() && (!*input || d.inputAvailable())
-	d.close()
-	if !ready {
-		return errors.New("X11 Screen Saver and, for remote input, XTEST must be available")
+	if hasDisplay {
+		d, err := openDesktop()
+		if err != nil {
+			if detectedBackend != backendWayland {
+				return err
+			}
+			hasDisplay = false
+		} else {
+			ready := d.unlocked() && (!*input || d.inputAvailable())
+			d.close()
+			if !ready && detectedBackend != backendWayland {
+				return errors.New("X11 Screen Saver and, for remote input, XTEST must be available")
+			}
+		}
 	}
 	var clipboardTool string
 	if *clipboard {
@@ -576,6 +647,11 @@ func run() error {
 		}
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return err
+	}
+	encoder := probeVideoEncoder(ctx, ffmpeg)
+	backend, fellBackToX11, err := selectCaptureBackend(os.Getenv, ffmpeg, encoder, nil, hasDisplay)
 	if err != nil {
 		return err
 	}
@@ -608,12 +684,16 @@ func run() error {
 		return err
 	}
 	defer tls.close()
-	h := &host{ctx: ctx, cancel: stop, id: id, store: store, tls: tls, net: scope, desktop: guard, ffmpeg: ffmpeg, input: *input, apps: apps, launcher: launcher, clipboard: clipboardTool,
+	h := &host{ctx: ctx, cancel: stop, id: id, store: store, tls: tls, net: scope, desktop: guard, ffmpeg: ffmpeg, encoder: encoder, backend: backend, input: *input, apps: apps, launcher: launcher, clipboard: clipboardTool,
 		debug: &debugger{start: time.Now(), input: *input, discovery: *discovery, clipboard: *clipboard}, replay: replayCache{ids: map[string]time.Time{}}}
 	if panelMode {
 		h.panel = &panelOutput{sink: os.Stdout}
 	}
 	h.debug.add(0, "host.ready")
+	h.debug.add(0, encoder.eventCode())
+	if fellBackToX11 {
+		h.debug.add(0, "capture.wayland_fallback_x11")
+	}
 	if *discovery {
 		publisher, err := exec.LookPath("avahi-publish-service")
 		if err != nil {
@@ -623,34 +703,24 @@ func run() error {
 			return err
 		}
 	}
-	go func() {
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				ok := guard.check(ctx)
-				if previous := guard.active.Swap(ok); ok != previous {
-					if ok {
-						h.debug.add(0, "desktop.available")
-					} else {
-						h.debug.add(0, "desktop.unavailable")
-						h.mu.Lock()
-						if h.live != nil {
-							h.live.cancel()
-						}
-						h.mu.Unlock()
-					}
-				}
-				h.snapshotForPanel()
+	go guard.watch(ctx, func(ok bool) {
+		if ok {
+			h.debug.add(0, "desktop.available")
+		} else {
+			h.debug.add(0, "desktop.unavailable")
+			h.mu.Lock()
+			if h.live != nil {
+				h.live.cancel()
 			}
+			h.mu.Unlock()
 		}
-	}()
+		h.snapshotForPanel()
+	}, func() {
+		h.debug.add(0, "desktop.dbus_unavailable")
+	})
 	h.snapshotForPanel()
-	fmt.Fprintf(h.logWriter(), "%s listening on %s:%d (signed signaling), :%d (TLS signaling)\nHost fingerprint: %s\nType diagnose to export a tester report. Type quit to stop.\n",
-		*name, *bind, plainPort, securePort, id.peer.Fingerprint)
+	fmt.Fprintf(h.logWriter(), "%s listening on %s:%d (signed signaling), :%d (TLS signaling)\nCapture backend: %s, video encoder: %s\nHost fingerprint: %s\nType diagnose to export a tester report. Type quit to stop.\n",
+		*name, *bind, plainPort, securePort, backend.Name(), encoder.name, id.peer.Fingerprint)
 	go h.console(os.Stdin)
 	return h.listen(plain, encrypted)
 }

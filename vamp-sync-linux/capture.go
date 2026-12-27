@@ -8,13 +8,20 @@ import (
 	"errors"
 	"io"
 	"os/exec"
-	"strconv"
+	"sync/atomic"
 	"time"
 )
 
+const (
+	defaultKeyframeCooldown = 500 * time.Millisecond
+	maxCapturePixels        = 4096 * 2304
+)
+
 type encodedFrame struct {
-	parameters, sample []byte
-	key                bool
+	parameters, sample        []byte
+	key                       bool
+	width, height             int
+	sourceWidth, sourceHeight int
 }
 
 var nalStart = []byte{0, 0, 1}
@@ -89,10 +96,54 @@ func readH264(reader io.Reader, deliver func(encodedFrame) error) error {
 }
 
 type capture struct {
-	stop          context.CancelFunc
-	frames        <-chan encodedFrame
-	done          <-chan struct{}
-	width, height int
+	stop             context.CancelFunc
+	frames           <-chan encodedFrame
+	done             <-chan struct{}
+	width, height    atomic.Int64
+	keyframeReq      chan struct{}
+	lastKeyframe     atomic.Int64
+	keyframeCooldown time.Duration
+	now              func() time.Time
+}
+
+func (c *capture) setDimensions(w, h int) {
+	c.width.Store(int64(w))
+	c.height.Store(int64(h))
+}
+
+func (c *capture) dimensions() (int, int) {
+	return int(c.width.Load()), int(c.height.Load())
+}
+
+// requestKeyframe triggers an on-demand IDR keyframe with SPS/PPS headers by
+// cleanly restarting the active encoder generation in place. Calls arriving
+// within keyframeCooldown of the previous accepted request are debounced.
+func (c *capture) requestKeyframe() bool {
+	if c == nil || c.keyframeReq == nil {
+		return false
+	}
+	nowFn := c.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	cooldown := c.keyframeCooldown
+	if cooldown <= 0 {
+		cooldown = defaultKeyframeCooldown
+	}
+	now := nowFn().UnixNano()
+	for {
+		prev := c.lastKeyframe.Load()
+		if prev != 0 && time.Duration(now-prev) < cooldown {
+			return false
+		}
+		if c.lastKeyframe.CompareAndSwap(prev, now) {
+			select {
+			case c.keyframeReq <- struct{}{}:
+			default:
+			}
+			return true
+		}
+	}
 }
 
 func dimensions(g geometry, preset string) (int, int) {
@@ -110,41 +161,192 @@ func dimensions(g geometry, preset string) (int, int) {
 	return max(2, int(float64(g.Width)*scale)/2*2), max(2, int(float64(g.Height)*scale)/2*2)
 }
 
-func startCapture(parent context.Context, ffmpeg string, window uint32, g geometry, preset string, active func() bool) (*capture, error) {
-	width, height := dimensions(g, preset)
-	// Bound raw allocation and X11 readback work. The native capture backend
-	// deliberately supports up to a 4K-class source in this version.
-	if width == 0 || g.Width*g.Height > 4096*2304 {
+func validCaptureGeometry(g geometry, preset string) (int, int, bool) {
+	if g.Width <= 0 || g.Height <= 0 || g.Width*g.Height > maxCapturePixels {
+		return 0, 0, false
+	}
+	w, h := dimensions(g, preset)
+	if w == 0 || h == 0 {
+		return 0, 0, false
+	}
+	return w, h, true
+}
+
+type captureGenerationResult struct {
+	resized   bool
+	newBounds geometry
+	keyframe  bool
+	emitted   bool
+	err       error
+}
+
+type captureGenerationFn func(
+	ctx context.Context,
+	enc videoEncoder,
+	g geometry,
+	dstW, dstH int,
+	keyframeReq <-chan struct{},
+	emit func(encodedFrame) error,
+) captureGenerationResult
+
+type captureLoopOptions struct {
+	encoder          videoEncoder
+	initial          geometry
+	preset           string
+	active           func() bool
+	keyframeCooldown time.Duration
+	now              func() time.Time
+	onFallback       func()
+	runGeneration    captureGenerationFn
+}
+
+func startCaptureLoop(parent context.Context, opts captureLoopOptions) (*capture, error) {
+	initW, initH, ok := validCaptureGeometry(opts.initial, opts.preset)
+	if !ok {
 		return nil, errX11
 	}
+	enc := opts.encoder
+	if enc.name == "" {
+		enc = softwareEncoder()
+	}
+	active := opts.active
+	if active == nil {
+		active = func() bool { return true }
+	}
+	cooldown := opts.keyframeCooldown
+	if cooldown <= 0 {
+		cooldown = defaultKeyframeCooldown
+	}
+
 	ctx, cancel := context.WithCancel(parent)
-	cmd := exec.CommandContext(ctx, ffmpeg,
-		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-f", "rawvideo", "-pixel_format", "bgr0", "-video_size", strconv.Itoa(g.Width)+"x"+strconv.Itoa(g.Height),
-		"-framerate", "24", "-i", "pipe:0", "-an",
-		"-vf", "scale="+strconv.Itoa(width)+":"+strconv.Itoa(height), "-pix_fmt", "yuv420p",
-		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-		"-threads", "2", "-g", "24", "-x264-params", "aud=1:repeat-headers=1",
-		"-f", "h264", "pipe:1")
+	frames := make(chan encodedFrame, 2)
+	done := make(chan struct{})
+	c := &capture{
+		stop:             cancel,
+		frames:           frames,
+		done:             done,
+		keyframeReq:      make(chan struct{}, 1),
+		keyframeCooldown: cooldown,
+		now:              opts.now,
+	}
+	c.setDimensions(initW, initH)
+
+	go func() {
+		defer close(done)
+		defer close(frames)
+		currentG := opts.initial
+		currentEnc := enc
+		triedFallback := false
+
+		for ctx.Err() == nil && active() {
+			dstW, dstH, ok := validCaptureGeometry(currentG, opts.preset)
+			if !ok {
+				return
+			}
+			c.setDimensions(dstW, dstH)
+
+			emit := func(frame encodedFrame) error {
+				frame.width, frame.height = dstW, dstH
+				frame.sourceWidth, frame.sourceHeight = currentG.Width, currentG.Height
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case frames <- frame:
+					return nil
+				}
+			}
+
+			res := opts.runGeneration(ctx, currentEnc, currentG, dstW, dstH, c.keyframeReq, emit)
+			if ctx.Err() != nil || !active() {
+				return
+			}
+			if res.resized {
+				if _, _, ok := validCaptureGeometry(res.newBounds, opts.preset); !ok {
+					return
+				}
+				currentG = res.newBounds
+				continue
+			}
+			if res.keyframe {
+				continue
+			}
+			if !res.emitted && currentEnc.kind != encoderX264 && !triedFallback {
+				triedFallback = true
+				currentEnc = softwareEncoder()
+				if opts.onFallback != nil {
+					opts.onFallback()
+				}
+				continue
+			}
+			return
+		}
+	}()
+
+	return c, nil
+}
+
+func startCapture(parent context.Context, ffmpeg string, window uint32, g geometry, preset string, active func() bool) (*capture, error) {
+	return startCaptureWithEncoder(parent, ffmpeg, softwareEncoder(), window, g, preset, active)
+}
+
+func startCaptureWithEncoder(parent context.Context, ffmpeg string, enc videoEncoder, window uint32, g geometry, preset string, active func() bool) (*capture, error) {
+	return startCaptureLoop(parent, captureLoopOptions{
+		encoder: enc,
+		initial: g,
+		preset:  preset,
+		active:  active,
+		runGeneration: func(ctx context.Context, currentEnc videoEncoder, currentG geometry, dstW, dstH int, keyframeReq <-chan struct{}, emit func(encodedFrame) error) captureGenerationResult {
+			return runX11Generation(ctx, ffmpeg, currentEnc, window, currentG, dstW, dstH, active, keyframeReq, emit)
+		},
+	})
+}
+
+func runX11Generation(
+	parent context.Context,
+	ffmpeg string,
+	enc videoEncoder,
+	window uint32,
+	g geometry,
+	dstW, dstH int,
+	active func() bool,
+	keyframeReq <-chan struct{},
+	emit func(encodedFrame) error,
+) captureGenerationResult {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, ffmpeg, enc.ffmpegArgs(g.Width, g.Height, dstW, dstH)...)
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		cancel()
-		return nil, err
+		return captureGenerationResult{err: err}
 	}
 	output, err := cmd.StdoutPipe()
 	if err != nil {
 		input.Close()
-		cancel()
-		return nil, err
+		return captureGenerationResult{err: err}
 	}
 	if err := cmd.Start(); err != nil {
 		input.Close()
 		output.Close()
-		cancel()
-		return nil, err
+		return captureGenerationResult{err: err}
 	}
-	frames := make(chan encodedFrame, 2)
-	done := make(chan struct{})
+
+	var resized atomic.Bool
+	var newBounds atomic.Pointer[geometry]
+	var kfTriggered atomic.Bool
+	var emitted atomic.Bool
+
+	kfDone := make(chan struct{})
+	go func() {
+		defer close(kfDone)
+		select {
+		case <-ctx.Done():
+		case <-keyframeReq:
+			kfTriggered.Store(true)
+			cancel()
+		}
+	}()
+
 	captureDone := make(chan struct{})
 	go func() {
 		defer close(captureDone)
@@ -156,6 +358,11 @@ func startCapture(parent context.Context, ffmpeg string, window uint32, g geomet
 		defer d.close()
 		readPixels, release, err := d.pixels(window, g)
 		if err != nil {
+			if current, berr := d.bounds(window); berr == nil && (current.Width != g.Width || current.Height != g.Height) {
+				next := current
+				newBounds.Store(&next)
+				resized.Store(true)
+			}
 			return
 		}
 		defer release()
@@ -167,10 +374,21 @@ func startCapture(parent context.Context, ffmpeg string, window uint32, g geomet
 				return
 			}
 			current, err := d.bounds(window)
-			if err != nil || current.Width != g.Width || current.Height != g.Height {
+			if err != nil {
+				return
+			}
+			if current.Width != g.Width || current.Height != g.Height {
+				next := current
+				newBounds.Store(&next)
+				resized.Store(true)
 				return
 			}
 			if readPixels(buffer) != nil {
+				if latest, berr := d.bounds(window); berr == nil && (latest.Width != g.Width || latest.Height != g.Height) {
+					next := latest
+					newBounds.Store(&next)
+					resized.Store(true)
+				}
 				return
 			}
 			if _, err := input.Write(buffer); err != nil {
@@ -183,22 +401,26 @@ func startCapture(parent context.Context, ffmpeg string, window uint32, g geomet
 			}
 		}
 	}()
-	go func() {
-		defer close(done)
-		defer close(frames)
-		readH264(output, func(frame encodedFrame) error {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case frames <- frame:
-				return nil
-			}
-		})
-		cancel()
-		cmd.Wait()
-		<-captureDone
-	}()
-	return &capture{cancel, frames, done, width, height}, nil
+
+	readErr := readH264(output, func(frame encodedFrame) error {
+		emitted.Store(true)
+		return emit(frame)
+	})
+	cancel()
+	_ = cmd.Wait()
+	<-captureDone
+	<-kfDone
+
+	res := captureGenerationResult{
+		resized:  resized.Load(),
+		keyframe: kfTriggered.Load(),
+		emitted:  emitted.Load(),
+		err:      readErr,
+	}
+	if nb := newBounds.Load(); nb != nil {
+		res.newBounds = *nb
+	}
+	return res
 }
 
 func (c *capture) first() (encodedFrame, error) {
