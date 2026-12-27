@@ -555,7 +555,14 @@ final class HostsListViewModel: ObservableObject {
             if $0.isAvailable != $1.isAvailable {
                 return $0.isAvailable && !$1.isAvailable
             }
-            return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            if $0.isSaved != $1.isSaved {
+                return $0.isSaved && !$1.isSaved
+            }
+            let titleCmp = $0.title.localizedCaseInsensitiveCompare($1.title)
+            if titleCmp != .orderedSame { return titleCmp == .orderedAscending }
+            let hostCmp = $0.endpoint.hostname.localizedCaseInsensitiveCompare($1.endpoint.hostname)
+            if hostCmp != .orderedSame { return hostCmp == .orderedAscending }
+            return $0.id.uuidString < $1.id.uuidString
         }
     }
 
@@ -979,16 +986,23 @@ final class HostsListViewModel: ObservableObject {
             }
         }
 
-        // Keep stable ordering: available first, then saved, then name.
+        // Keep deterministic ordering: available first, then saved, then name, then hostname, then stable ID.
+        // Without a deterministic tie-breaker, `byGroup.values` iterates in randomized dictionary hash order
+        // and equal-title Macs swap positions on every SwiftUI body render.
         return byGroup.values.sorted {
             if $0.isAvailable != $1.isAvailable { return $0.isAvailable && !$1.isAvailable }
             if $0.isSaved != $1.isSaved { return $0.isSaved && !$1.isSaved }
-            return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            let titleCmp = $0.title.localizedCaseInsensitiveCompare($1.title)
+            if titleCmp != .orderedSame { return titleCmp == .orderedAscending }
+            let hostCmp = $0.endpoint.hostname.localizedCaseInsensitiveCompare($1.endpoint.hostname)
+            if hostCmp != .orderedSame { return hostCmp == .orderedAscending }
+            return $0.id.uuidString < $1.id.uuidString
         }
     }
 
     /// Of two rows for the same Mac, choose the one we'd rather show/connect to:
-    /// reachable LAN > reachable relay > offline; ties broken by most recently seen.
+    /// reachable LAN > reachable relay > offline; ties broken deterministically so Bonjour
+    /// heartbeats do not flap the selected representative.
     private static func preferredRow(_ a: DiscoveredHostRow, _ b: DiscoveredHostRow) -> DiscoveredHostRow {
         func rank(_ r: DiscoveredHostRow) -> Int {
             let relay = isRelayEndpoint(r)
@@ -999,7 +1013,10 @@ final class HostsListViewModel: ObservableObject {
         }
         let ra = rank(a), rb = rank(b)
         if ra != rb { return ra > rb ? a : b }
-        return a.lastSeen >= b.lastSeen ? a : b
+        if a.isSaved != b.isSaved { return a.isSaved ? a : b }
+        let hostCmp = a.endpoint.hostname.localizedCaseInsensitiveCompare(b.endpoint.hostname)
+        if hostCmp != .orderedSame { return hostCmp == .orderedAscending ? a : b }
+        return a.id.uuidString <= b.id.uuidString ? a : b
     }
 
     private static func isRelayEndpoint(_ r: DiscoveredHostRow) -> Bool {

@@ -458,12 +458,13 @@ struct ControlPrimaryButton: View {
 /// A compact capsule label: glass for secondary actions, soft crimson for ending one.
 /// Rows and cards draw it inside their own buttons, so it carries no action itself.
 struct ControlCapsule: View {
-    enum Style { case glass, end }
+    enum Style { case glass, subtle, end }
     let title: LocalizedStringKey
     var symbol: String?
     var style: Style = .glass
     var height: CGFloat = ControlDesign.smallButtonHeight
     @Environment(\.isPaper) private var isPaper
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         HStack(spacing: 5) {
             Text(title)
@@ -479,6 +480,11 @@ struct ControlCapsule: View {
             if style == .end {
                 Capsule().fill(ControlDesign.endFill)
                     .overlay { Capsule().strokeBorder(ControlDesign.primary.opacity(isPaper ? 1 : 0.45), lineWidth: isPaper ? 1 : 0.6) }
+            } else if style == .subtle {
+                // Non-nested capsule for rows that already live inside a `.controlGlass()` card.
+                // Avoids glass-on-glass compositor/refraction glitches on iOS 26/27.
+                Capsule().fill(isPaper ? Color.white : ControlDesign.ink.opacity(scheme == .dark ? 0.09 : 0.06))
+                    .overlay { Capsule().strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.line, lineWidth: isPaper ? 1 : 0.7) }
             }
         }
         .modifier(GlassIfNeeded(isGlass: style == .glass, height: height))

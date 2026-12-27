@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.1.8",
+          "buildVersion": "99",
+          "marketingVersion": "4.1.8 (99)",
+          "date": "2026-12-27T21:52:00Z",
+          "localizedDescription": "Fixes host list row movement and overlapping glass layout in More Macs, plus hardened native QUIC transport with authenticated handshakes, pinned certificates, automatic TCP fallback, and binary hot-path framing.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.1.8-build-99/VampControl-iOS-4.1.8-build-99-altstore-unsigned.ipa",
+          "size": 13574306,
+          "minOSVersion": "18.0",
+          "sha256": "2e52a47489514b0f0986e73fbeca54cbb3b51b979808727133d245dba5fb8b33"
+        },
+        {
           "version": "4.1.7",
           "buildVersion": "98",
           "marketingVersion": "4.1.7 (98)",
@@ -573,6 +584,16 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.1.8",
+      "identifier": "vamp-control-ios-4.1.8",
+      "caption": "Fixes host list row movement and overlapping glass layout in More Macs, plus hardened native QUIC transport with authenticated handshakes, pinned certificates, automatic TCP fallback, and binary hot-path framing.",
+      "date": "2026-12-28",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.1.8-build-99",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
     {
       "title": "Vamp Control 4.1.7",
       "identifier": "vamp-control-ios-4.1.7",

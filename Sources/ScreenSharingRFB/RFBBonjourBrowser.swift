@@ -341,7 +341,9 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
 
     private func emitOnQueue() {
         let sorted = discovered.values.sorted {
-            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+            let nameCmp = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
+            if nameCmp != .orderedSame { return nameCmp == .orderedAscending }
+            return $0.id < $1.id
         }
         let callback = onChange
         callback?(sorted)

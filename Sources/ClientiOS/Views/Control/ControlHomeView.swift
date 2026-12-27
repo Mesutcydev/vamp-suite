@@ -1100,26 +1100,36 @@ struct ControlHomeView: View {
                     }
                     VStack(spacing: 0) {
                         ForEach(Array(otherSync.enumerated()), id: \.element.id) { index, host in
-                            if index > 0 { ControlRule().padding(.leading, ControlMacRow.textLeading) }
                             syncRow(host)
+                                .overlay(alignment: .top) {
+                                    if index > 0 { ControlRule().padding(.leading, ControlMacRow.textLeading) }
+                                }
                         }
                         ForEach(Array(otherScreenSharing.enumerated()), id: \.element.id) { index, saved in
-                            if index > 0 || !otherSync.isEmpty { ControlRule().padding(.leading, ControlMacRow.textLeading) }
                             screenSharingRow(saved)
+                                .overlay(alignment: .top) {
+                                    if index > 0 || !otherSync.isEmpty { ControlRule().padding(.leading, ControlMacRow.textLeading) }
+                                }
                         }
                         ForEach(Array(otherNearbyScreenSharing.enumerated()), id: \.element.id) { index, nearby in
-                            if index > 0 || !otherSync.isEmpty || !otherScreenSharing.isEmpty {
-                                ControlRule().padding(.leading, ControlMacRow.textLeading)
-                            }
                             nearbyScreenSharingRow(nearby)
+                                .overlay(alignment: .top) {
+                                    if index > 0 || !otherSync.isEmpty || !otherScreenSharing.isEmpty {
+                                        ControlRule().padding(.leading, ControlMacRow.textLeading)
+                                    }
+                                }
                         }
                         ForEach(Array(otherCompanions.enumerated()), id: \.element.id) { index, saved in
-                            if index > 0 || !otherSync.isEmpty || !otherScreenSharing.isEmpty || !otherNearbyScreenSharing.isEmpty {
-                                ControlRule().padding(.leading, ControlMacRow.textLeading)
-                            }
                             companionRow(saved)
+                                .overlay(alignment: .top) {
+                                    if index > 0 || !otherSync.isEmpty || !otherScreenSharing.isEmpty || !otherNearbyScreenSharing.isEmpty {
+                                        ControlRule().padding(.leading, ControlMacRow.textLeading)
+                                    }
+                                }
                         }
                     }
+                    .transaction { $0.animation = nil }
+                    .clipShape(RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous))
                     .controlGlass()
                     .disabled(isBusy)
                 }
@@ -1145,7 +1155,6 @@ struct ControlHomeView: View {
                 }
                 VStack(spacing: 0) {
                     ForEach(Array(syncHosts.enumerated()), id: \.element.id) { index, host in
-                        if index > 0 { ControlRule().padding(.leading, ControlMacRow.textLeading) }
                         let isStaged = host.id == heroSync?.id
                         ControlMacRow(name: host.title, source: "sync", route: isTailscale(host) ? "tailscale" : "local",
                                       status: syncStatus(host), thumbnail: thumbnails.images[host.id],
@@ -1154,9 +1163,11 @@ struct ControlHomeView: View {
                             stagedHostID = host.id
                         }
                         .contextMenu { syncMenu(host) }
+                        .overlay(alignment: .top) {
+                            if index > 0 { ControlRule().padding(.leading, ControlMacRow.textLeading) }
+                        }
                     }
                     ForEach(Array(savedScreenSharingHosts.enumerated()), id: \.element.id) { index, saved in
-                        if index > 0 || !syncHosts.isEmpty { ControlRule().padding(.leading, ControlMacRow.textLeading) }
                         let isStaged = saved.id == heroScreenSharing?.id
                         ControlMacRow(name: saved.displayName, source: "screen sharing",
                                       route: screenSharingRoute(saved), status: screenSharingStatus(saved),
@@ -1165,20 +1176,29 @@ struct ControlHomeView: View {
                             stagedHostID = saved.id
                         }
                         .contextMenu { screenSharingMenu(saved) }
+                        .overlay(alignment: .top) {
+                            if index > 0 || !syncHosts.isEmpty { ControlRule().padding(.leading, ControlMacRow.textLeading) }
+                        }
                     }
                     ForEach(Array(nearbyScreenSharingHosts.enumerated()), id: \.element.id) { index, nearby in
-                        if index > 0 || !syncHosts.isEmpty || !savedScreenSharingHosts.isEmpty {
-                            ControlRule().padding(.leading, ControlMacRow.textLeading)
-                        }
                         nearbyScreenSharingRow(nearby)
+                            .overlay(alignment: .top) {
+                                if index > 0 || !syncHosts.isEmpty || !savedScreenSharingHosts.isEmpty {
+                                    ControlRule().padding(.leading, ControlMacRow.textLeading)
+                                }
+                            }
                     }
                     ForEach(Array(otherCompanions.enumerated()), id: \.element.id) { index, saved in
-                        if index > 0 || !syncHosts.isEmpty || !savedScreenSharingHosts.isEmpty || !nearbyScreenSharingHosts.isEmpty {
-                            ControlRule().padding(.leading, ControlMacRow.textLeading)
-                        }
                         companionRow(saved)
+                            .overlay(alignment: .top) {
+                                if index > 0 || !syncHosts.isEmpty || !savedScreenSharingHosts.isEmpty || !nearbyScreenSharingHosts.isEmpty {
+                                    ControlRule().padding(.leading, ControlMacRow.textLeading)
+                                }
+                            }
                     }
                 }
+                .transaction { $0.animation = nil }
+                .clipShape(RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous))
                 .controlGlass()
                 .disabled(isBusy || isLive)
                 ControlAddRow { addMac() }
@@ -1836,46 +1856,21 @@ private struct ControlMacRow: View {
     private var verb: LocalizedStringKey { status == .offline ? "Retry" : "Connect" }
 
     var body: some View {
-        let rowLayout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: ControlDesign.gap))
-            : AnyLayout(HStackLayout(spacing: ControlDesign.stack))
         Button(action: action) {
-            rowLayout {
-                HStack(spacing: ControlDesign.stack) {
-                    ControlPulseDot(color: status.tint, isLive: false)
-                        .frame(width: 8)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: name).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
-                        Text("\(Text(source)) · \(status == .online ? Text(route) : Text(status.title))")
-                            .font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: ControlDesign.gap) {
+                        rowHeader
+                        rowTrailing
+                            .padding(.leading, 20)
                     }
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .opacity(status == .offline ? 0.8 : 1)
-                }
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Spacer(minLength: ControlDesign.gap)
-                }
-                HStack(spacing: ControlDesign.gap) {
-                    if let thumbnail, !dynamicTypeSize.isAccessibilitySize {
-                        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        Color.black
-                            .overlay { Image(uiImage: thumbnail).resizable().aspectRatio(contentMode: .fill) }
-                            .frame(width: 52, height: 33)
-                            .clipShape(shape)
-                            .overlay { shape.strokeBorder(Color.white.opacity(0.12)) }
-                            .saturation(status == .offline ? 0.35 : 1)
-                            .accessibilityHidden(true)
-                    }
-                    if let isStaged {
-                        Image(systemName: isLive ? "dot.radiowaves.left.and.right" : "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(isStaged ? ControlDesign.ink : ControlDesign.secondary.opacity(0.6))
-                            .frame(width: 20)
-                    } else {
-                        ControlCapsule(title: verb)
+                } else {
+                    HStack(spacing: ControlDesign.stack) {
+                        rowHeader
+                        Spacer(minLength: ControlDesign.gap)
+                        rowTrailing
                     }
                 }
-                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 20 : 0)
             }
             .padding(.horizontal, ControlDesign.inset)
             .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? ControlDesign.stack : 0)
@@ -1890,6 +1885,43 @@ private struct ControlMacRow: View {
         .accessibilityHint(isStaged == nil ? (status == .offline ? "Tries to connect again" : "Connects to this Mac")
                                            : "Shows this Mac beside the list")
         .accessibilityAddTraits(isStaged == true ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var rowHeader: some View {
+        HStack(spacing: ControlDesign.stack) {
+            ControlPulseDot(color: status.tint, isLive: false)
+                .frame(width: 8)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: name).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+                Text("\(Text(source)) · \(status == .online ? Text(route) : Text(status.title))")
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(ControlDesign.secondary)
+            }
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            .opacity(status == .offline ? 0.8 : 1)
+        }
+    }
+
+    private var rowTrailing: some View {
+        HStack(spacing: ControlDesign.gap) {
+            if let thumbnail, !dynamicTypeSize.isAccessibilitySize {
+                let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                Color.black
+                    .overlay { Image(uiImage: thumbnail).resizable().aspectRatio(contentMode: .fill) }
+                    .frame(width: 52, height: 33)
+                    .clipShape(shape)
+                    .overlay { shape.strokeBorder(Color.white.opacity(0.12)) }
+                    .saturation(status == .offline ? 0.35 : 1)
+                    .accessibilityHidden(true)
+            }
+            if let isStaged {
+                Image(systemName: isLive ? "dot.radiowaves.left.and.right" : "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(isStaged ? ControlDesign.ink : ControlDesign.secondary.opacity(0.6))
+                    .frame(width: 20)
+            } else {
+                ControlCapsule(title: verb, style: .subtle)
+            }
+        }
     }
 }
 
