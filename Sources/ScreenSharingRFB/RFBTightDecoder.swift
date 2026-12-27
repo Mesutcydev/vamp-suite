@@ -21,25 +21,51 @@ public final class RFBTightDecoder {
         streams[index] = try RFBZlibInflater()
     }
 
+    /// Reads a 1-to-3-byte Tight compact length from `readExact`, returning both length and exact bytes read.
+    public static func readCompactLengthWithByteCount(
+        readExact: @Sendable (Int) async throws -> Data
+    ) async throws -> (length: Int, bytesRead: Int) {
+        let b0 = Int(try await readExact(1)[0])
+        var len = b0 & 0x7F
+        var bytesRead = 1
+        if (b0 & 0x80) != 0 {
+            let b1 = Int(try await readExact(1)[0])
+            len |= (b1 & 0x7F) << 7
+            bytesRead = 2
+            if (b1 & 0x80) != 0 {
+                let b2 = Int(try await readExact(1)[0])
+                len |= b2 << 14
+                bytesRead = 3
+            }
+        }
+        return (len, bytesRead)
+    }
+
     /// Reads a 1-to-3-byte Tight compact length from `readExact`.
     public static func readCompactLength(
         readExact: @Sendable (Int) async throws -> Data
     ) async throws -> Int {
-        let b0 = Int(try await readExact(1)[0])
-        var len = b0 & 0x7F
-        if (b0 & 0x80) != 0 {
-            let b1 = Int(try await readExact(1)[0])
-            len |= (b1 & 0x7F) << 7
-            if (b1 & 0x80) != 0 {
-                let b2 = Int(try await readExact(1)[0])
-                len |= b2 << 14
-            }
-        }
-        return len
+        try await readCompactLengthWithByteCount(readExact: readExact).length
     }
 
     /// Maximum compressed payload accepted for a single Tight rectangle (16 MiB).
     public static let maxCompressedBytes = 16 * 1024 * 1024
+
+    /// Internal actor-safe helpers so `RFBDecodeWorker` can decode Tight rectangles
+    /// without crossing actor isolation into a non-isolated `async` method.
+    func resetStreams(controlByte: UInt8) throws {
+        for i in 0..<4 where (controlByte & (1 << i)) != 0 {
+            try resetStream(i)
+        }
+    }
+
+    func inflateStream(_ streamID: Int, compressed: Data, expectedOutputBytes: Int) throws -> Data {
+        try streams[streamID].inflateChunk(
+            compressed,
+            expectedOutputBytes: expectedOutputBytes,
+            maxOutputBytes: expectedOutputBytes + 64
+        )
+    }
 
     /// Decodes a Tight (`7`) rectangle from an async byte source directly into `framebuffer`.
     /// Returns the number of wire bytes consumed.
@@ -52,7 +78,7 @@ public final class RFBTightDecoder {
         readExact: @Sendable (Int) async throws -> Data
     ) async throws -> Int {
         guard x >= 0, y >= 0, rectWidth >= 0, rectHeight >= 0,
-              x + rectWidth <= framebuffer.width, y + rectHeight <= framebuffer.height else {
+              rectWidth <= framebuffer.width - x, rectHeight <= framebuffer.height - y else {
             throw RFBDecoderError.rectOutOfBounds(
                 x: x, y: y, width: rectWidth, height: rectHeight,
                 fbWidth: framebuffer.width, fbHeight: framebuffer.height
@@ -86,12 +112,13 @@ public final class RFBTightDecoder {
 
         if topType == 0x90 {
             // JpegCompression: compact length + JPEG payload
-            let jpegLen = try await Self.readCompactLength(readExact: readExact)
+            let (jpegLen, lenBytes) = try await Self.readCompactLengthWithByteCount(readExact: readExact)
+            wireBytes += lenBytes
             guard jpegLen > 0 && jpegLen <= Self.maxCompressedBytes else {
                 throw RFBDecoderError.oversizedPayload(jpegLen)
             }
             let jpegData = try await readExact(jpegLen)
-            wireBytes += jpegLen + 3
+            wireBytes += jpegLen
             try framebuffer.applyJPEG(x: x, y: y, rectWidth: rectWidth, rectHeight: rectHeight, jpegData: jpegData)
             return wireBytes
         }
@@ -121,10 +148,11 @@ public final class RFBTightDecoder {
                 payload = try await readExact(rawSize)
                 wireBytes += rawSize
             } else {
-                let compLen = try await Self.readCompactLength(readExact: readExact)
+                let (compLen, lenBytes) = try await Self.readCompactLengthWithByteCount(readExact: readExact)
+                wireBytes += lenBytes
                 guard compLen <= Self.maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(compLen) }
                 let compressed = try await readExact(compLen)
-                wireBytes += compLen + 2
+                wireBytes += compLen
                 payload = try streams[streamID].inflateChunk(
                     compressed,
                     expectedOutputBytes: rawSize,
@@ -146,10 +174,11 @@ public final class RFBTightDecoder {
                 indices = try await readExact(rawSize)
                 wireBytes += rawSize
             } else {
-                let compLen = try await Self.readCompactLength(readExact: readExact)
+                let (compLen, lenBytes) = try await Self.readCompactLengthWithByteCount(readExact: readExact)
+                wireBytes += lenBytes
                 guard compLen <= Self.maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(compLen) }
                 let compressed = try await readExact(compLen)
-                wireBytes += compLen + 2
+                wireBytes += compLen
                 indices = try streams[streamID].inflateChunk(
                     compressed,
                     expectedOutputBytes: rawSize,
@@ -173,10 +202,11 @@ public final class RFBTightDecoder {
                 payload = try await readExact(rawSize)
                 wireBytes += rawSize
             } else {
-                let compLen = try await Self.readCompactLength(readExact: readExact)
+                let (compLen, lenBytes) = try await Self.readCompactLengthWithByteCount(readExact: readExact)
+                wireBytes += lenBytes
                 guard compLen <= Self.maxCompressedBytes else { throw RFBDecoderError.oversizedPayload(compLen) }
                 let compressed = try await readExact(compLen)
-                wireBytes += compLen + 2
+                wireBytes += compLen
                 payload = try streams[streamID].inflateChunk(
                     compressed,
                     expectedOutputBytes: rawSize,
@@ -204,19 +234,25 @@ public enum RFBCursorDecoder {
         guard bgrxPixels.count >= width * height * 4, bitmask.count >= maskRowBytes * height else { return nil }
 
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        let pix = Array(bgrxPixels)
-        let mask = Array(bitmask)
-
-        for row in 0..<height {
-            for col in 0..<width {
-                let maskByte = mask[row * maskRowBytes + (col / 8)]
-                let visible = (maskByte & (0x80 >> (col % 8))) != 0
-                let idx = (row * width + col) * 4
-                if visible {
-                    rgba[idx] = pix[idx + 2]     // R
-                    rgba[idx + 1] = pix[idx + 1] // G
-                    rgba[idx + 2] = pix[idx]     // B
-                    rgba[idx + 3] = 255          // A
+        bgrxPixels.withUnsafeBytes { rawPix in
+            guard let pixBase = rawPix.bindMemory(to: UInt8.self).baseAddress else { return }
+            bitmask.withUnsafeBytes { rawMask in
+                guard let maskBase = rawMask.bindMemory(to: UInt8.self).baseAddress else { return }
+                rgba.withUnsafeMutableBufferPointer { dst in
+                    guard let dstBase = dst.baseAddress else { return }
+                    for row in 0..<height {
+                        for col in 0..<width {
+                            let maskByte = maskBase[row * maskRowBytes + (col / 8)]
+                            let visible = (maskByte & (0x80 >> (col % 8))) != 0
+                            let idx = (row * width + col) * 4
+                            if visible {
+                                dstBase[idx] = pixBase[idx + 2]     // R
+                                dstBase[idx + 1] = pixBase[idx + 1] // G
+                                dstBase[idx + 2] = pixBase[idx]     // B
+                                dstBase[idx + 3] = 255              // A
+                            }
+                        }
+                    }
                 }
             }
         }

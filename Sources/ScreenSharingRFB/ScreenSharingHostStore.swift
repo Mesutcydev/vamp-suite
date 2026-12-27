@@ -14,6 +14,7 @@ public struct SavedScreenSharingHost: Codable, Hashable, Identifiable, Sendable 
     public var remembersPassword: Bool
     public var bonjourServiceName: String?
     public var lastConnected: Date?
+    public var updatedAt: Date?
     public var viewOnly: Bool
     public var sshTunnel: SSHTunnelConfiguration?
 
@@ -28,7 +29,8 @@ public struct SavedScreenSharingHost: Codable, Hashable, Identifiable, Sendable 
         bonjourServiceName: String? = nil,
         lastConnected: Date? = nil,
         viewOnly: Bool = false,
-        sshTunnel: SSHTunnelConfiguration? = nil
+        sshTunnel: SSHTunnelConfiguration? = nil,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -39,6 +41,7 @@ public struct SavedScreenSharingHost: Codable, Hashable, Identifiable, Sendable 
         self.remembersPassword = remembersPassword
         self.bonjourServiceName = bonjourServiceName
         self.lastConnected = lastConnected
+        self.updatedAt = updatedAt
         self.viewOnly = viewOnly
         self.sshTunnel = sshTunnel
     }
@@ -114,17 +117,27 @@ public enum ScreenSharingCredentialStore {
 
     public static func savePassword(_ password: String, for hostID: UUID) {
         let account = hostID.uuidString
-        deletePassword(for: hostID)
-        guard !password.isEmpty, let data = password.data(using: .utf8) else { return }
+        guard !password.isEmpty, let data = password.data(using: .utf8) else {
+            deletePassword(for: hostID)
+            return
+        }
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: data
         ]
-        SecItemAdd(query as CFDictionary, nil)
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            addQuery[kSecValueData as String] = data
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
     }
 
     public static func loadPassword(for hostID: UUID) -> String? {
@@ -172,9 +185,10 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
     private let defaultsKey = "com.remotedesktop.screenSharingHosts.v1"
     private let tombstonesKey = "com.remotedesktop.screenSharingHosts.deleted.v1"
     private let iCloudSyncPrefKey = "com.remotedesktop.screenSharingHosts.iCloudSync"
+    private static let maxTombstones = 200
     private let browser = RFBBonjourBrowser()
     private nonisolated(unsafe) var cloudObserver: NSObjectProtocol?
-    private var deletedIDs: Set<UUID> = []
+    private var deletedTombstones: [UUID: Date] = [:]
     private var hasStarted = false
 
     public static var defaultCloudStore: NSUbiquitousKeyValueStore? {
@@ -258,20 +272,30 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
         return (saved.hostname, saved.port)
     }
 
+    private func endpointKey(for host: SavedScreenSharingHost) -> String {
+        let targetHost = host.hostname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let tunnel = host.sshTunnel, tunnel.enabled {
+            let jumpHost = tunnel.sshHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let jumpUser = tunnel.sshUsername.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return "ssh://\(jumpUser)@\(jumpHost):\(tunnel.sshPort)->\(targetHost):\(host.port)"
+        }
+        return "direct://\(targetHost):\(host.port)"
+    }
+
     @discardableResult
     public func saveHost(_ host: SavedScreenSharingHost, password: String?) -> SavedScreenSharingHost {
         var updated = host
+        updated.updatedAt = host.updatedAt ?? Date()
         if updated.authMode != .macAccount {
             updated.username = ""
         }
         if updated.authMode == .none {
             updated.remembersPassword = false
         }
+        let targetKey = endpointKey(for: updated)
         if let index = savedHosts.firstIndex(where: { $0.id == host.id }) {
             savedHosts[index] = updated
-        } else if let existingIdx = savedHosts.firstIndex(where: {
-            $0.hostname.caseInsensitiveCompare(host.hostname) == .orderedSame && $0.port == host.port
-        }) {
+        } else if let existingIdx = savedHosts.firstIndex(where: { endpointKey(for: $0) == targetKey }) {
             updated.id = savedHosts[existingIdx].id
             savedHosts[existingIdx] = updated
         } else {
@@ -284,7 +308,7 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
             ScreenSharingCredentialStore.savePassword(password, for: updated.id)
         }
 
-        deletedIDs.remove(updated.id)
+        deletedTombstones.removeValue(forKey: updated.id)
         persistTombstones()
         persistSavedHosts()
         return updated
@@ -292,7 +316,9 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
 
     public func markConnected(_ hostID: UUID) {
         guard let index = savedHosts.firstIndex(where: { $0.id == hostID }) else { return }
-        savedHosts[index].lastConnected = Date()
+        let now = Date()
+        savedHosts[index].lastConnected = now
+        savedHosts[index].updatedAt = now
         let item = savedHosts.remove(at: index)
         savedHosts.insert(item, at: 0)
         persistSavedHosts()
@@ -301,10 +327,19 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
     public func forgetHost(_ hostID: UUID) {
         if let existing = savedHosts.first(where: { $0.id == hostID }),
            let tunnel = existing.sshTunnel, !tunnel.sshHost.isEmpty {
-            SSHTunnelKeyStore.clearPinnedFingerprint(host: tunnel.sshHost, port: tunnel.sshPort)
+            let targetHost = tunnel.sshHost.lowercased()
+            let targetPort = tunnel.sshPort
+            let isShared = savedHosts.contains { other in
+                guard other.id != hostID, let otherTunnel = other.sshTunnel else { return false }
+                return otherTunnel.sshHost.lowercased() == targetHost && otherTunnel.sshPort == targetPort
+            }
+            if !isShared {
+                SSHTunnelKeyStore.clearPinnedFingerprint(host: tunnel.sshHost, port: tunnel.sshPort)
+            }
         }
         savedHosts.removeAll { $0.id == hostID }
-        deletedIDs.insert(hostID)
+        deletedTombstones[hostID] = Date()
+        trimTombstones(&deletedTombstones)
         ScreenSharingCredentialStore.deletePassword(for: hostID)
         SSHTunnelKeyStore.deleteSSHPassword(for: hostID)
         persistTombstones()
@@ -316,22 +351,42 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
     }
 
     /// Merges remote iCloud hosts with local hosts while respecting tombstones and keeping
-    /// the most recently connected metadata for matching IDs.
+    /// the most recently connected (tie-broken by `updatedAt`) metadata for matching IDs.
     public func mergeCloudHosts(_ remoteHosts: [SavedScreenSharingHost], remoteDeleted: Set<UUID>) {
-        let allDeleted = deletedIDs.union(remoteDeleted)
-        deletedIDs = allDeleted
+        let now = Date()
+        let mapped = Dictionary(uniqueKeysWithValues: remoteDeleted.map { ($0, now) })
+        mergeCloudHosts(remoteHosts, remoteTombstones: mapped)
+    }
+
+    public func mergeCloudHosts(_ remoteHosts: [SavedScreenSharingHost], remoteTombstones: [UUID: Date]) {
+        for (id, date) in remoteTombstones {
+            if let existing = deletedTombstones[id] {
+                if date > existing { deletedTombstones[id] = date }
+            } else {
+                deletedTombstones[id] = date
+            }
+        }
+        trimTombstones(&deletedTombstones)
         persistTombstones()
 
         var byID: [UUID: SavedScreenSharingHost] = [:]
-        for host in savedHosts where !allDeleted.contains(host.id) {
+        for host in savedHosts where deletedTombstones[host.id] == nil {
             byID[host.id] = host
         }
-        for remote in remoteHosts where !allDeleted.contains(remote.id) {
+        for remote in remoteHosts where deletedTombstones[remote.id] == nil {
             if let local = byID[remote.id] {
-                let localDate = local.lastConnected ?? .distantPast
-                let remoteDate = remote.lastConnected ?? .distantPast
-                if remoteDate > localDate {
-                    byID[remote.id] = remote
+                let localConnected = local.lastConnected ?? .distantPast
+                let remoteConnected = remote.lastConnected ?? .distantPast
+                if remoteConnected != localConnected {
+                    if remoteConnected > localConnected {
+                        byID[remote.id] = remote
+                    }
+                } else {
+                    let localUpdated = local.updatedAt ?? .distantPast
+                    let remoteUpdated = remote.updatedAt ?? .distantPast
+                    if remoteUpdated > localUpdated {
+                        byID[remote.id] = remote
+                    }
                 }
             } else {
                 byID[remote.id] = remote
@@ -339,7 +394,12 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
         }
 
         let merged = byID.values.sorted {
-            ($0.lastConnected ?? .distantPast) > ($1.lastConnected ?? .distantPast)
+            let lhsConnected = $0.lastConnected ?? .distantPast
+            let rhsConnected = $1.lastConnected ?? .distantPast
+            if lhsConnected != rhsConnected {
+                return lhsConnected > rhsConnected
+            }
+            return ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
         }
         if merged != savedHosts {
             savedHosts = merged
@@ -367,21 +427,37 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
             savedHosts = []
             return
         }
-        savedHosts = decoded.filter { !deletedIDs.contains($0.id) }
+        savedHosts = decoded.filter { deletedTombstones[$0.id] == nil }
+    }
+
+    private func decodeTombstones(from data: Data) -> [UUID: Date] {
+        if let map = try? JSONDecoder().decode([UUID: Date].self, from: data) {
+            return map
+        }
+        if let legacy = try? JSONDecoder().decode([UUID].self, from: data) {
+            return Dictionary(uniqueKeysWithValues: legacy.map { ($0, Date.distantPast) })
+        }
+        return [:]
+    }
+
+    private func trimTombstones(_ map: inout [UUID: Date]) {
+        guard map.count > Self.maxTombstones else { return }
+        let newestFirst = map.sorted { $0.value > $1.value }
+        map = Dictionary(uniqueKeysWithValues: newestFirst.prefix(Self.maxTombstones).map { ($0.key, $0.value) })
     }
 
     private func loadTombstones() {
-        guard let data = defaults.data(forKey: tombstonesKey),
-              let decoded = try? JSONDecoder().decode([UUID].self, from: data) else {
-            deletedIDs = []
+        guard let data = defaults.data(forKey: tombstonesKey) else {
+            deletedTombstones = [:]
             return
         }
-        deletedIDs = Set(decoded)
+        deletedTombstones = decodeTombstones(from: data)
+        trimTombstones(&deletedTombstones)
     }
 
     private func persistTombstones() {
-        let trimmed = Array(deletedIDs.prefix(200))
-        if let data = try? JSONEncoder().encode(trimmed) {
+        trimTombstones(&deletedTombstones)
+        if let data = try? JSONEncoder().encode(deletedTombstones) {
             defaults.set(data, forKey: tombstonesKey)
             if iCloudSyncEnabled, let cloudStore {
                 cloudStore.set(data, forKey: tombstonesKey)
@@ -407,7 +483,8 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
         if let encoded = try? JSONEncoder().encode(savedHosts) {
             cloudStore.set(encoded, forKey: defaultsKey)
         }
-        if let tombData = try? JSONEncoder().encode(Array(deletedIDs.prefix(200))) {
+        trimTombstones(&deletedTombstones)
+        if let tombData = try? JSONEncoder().encode(deletedTombstones) {
             cloudStore.set(tombData, forKey: tombstonesKey)
         }
         cloudStore.synchronize()
@@ -423,25 +500,39 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
         } else {
             remoteHosts = []
         }
-        let remoteDeleted: Set<UUID>
-        if let tData = cloudStore.data(forKey: tombstonesKey),
-           let decoded = try? JSONDecoder().decode([UUID].self, from: tData) {
-            remoteDeleted = Set(decoded)
+        let remoteTombstones: [UUID: Date]
+        if let tData = cloudStore.data(forKey: tombstonesKey) {
+            remoteTombstones = decodeTombstones(from: tData)
         } else {
-            remoteDeleted = []
+            remoteTombstones = [:]
         }
-        if !remoteHosts.isEmpty || !remoteDeleted.isEmpty {
-            mergeCloudHosts(remoteHosts, remoteDeleted: remoteDeleted)
+        if !remoteHosts.isEmpty || !remoteTombstones.isEmpty {
+            mergeCloudHosts(remoteHosts, remoteTombstones: remoteTombstones)
         }
     }
 
     private func observeCloudChanges() {
         guard let cloudStore else { return }
+        let relevantKeys: Set<String> = [defaultsKey, tombstonesKey]
+        let validReasons: Set<Int> = [
+            NSUbiquitousKeyValueStoreServerChange,
+            NSUbiquitousKeyValueStoreInitialSyncChange,
+            NSUbiquitousKeyValueStoreAccountChange
+        ]
         cloudObserver = NotificationCenter.default.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
             object: cloudStore,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notification in
+            guard let userInfo = notification.userInfo else { return }
+            if let reason = userInfo[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int,
+               !validReasons.contains(reason) {
+                return
+            }
+            if let changedKeys = userInfo[NSUbiquitousKeyValueStoreChangedKeysKey] as? [String],
+               !changedKeys.contains(where: { relevantKeys.contains($0) }) {
+                return
+            }
             Task { @MainActor [weak self] in
                 guard let self, self.iCloudSyncEnabled else { return }
                 self.pullFromCloud()

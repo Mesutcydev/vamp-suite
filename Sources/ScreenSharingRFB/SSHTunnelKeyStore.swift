@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import os
 
 /// Configuration for tunneling Screen Sharing (RFB) over an SSH-2 `direct-tcpip` channel.
 public struct SSHTunnelConfiguration: Codable, Hashable, Sendable {
@@ -38,7 +39,55 @@ public enum SSHTunnelKeyStore {
     private static let keyService = "com.mesutcy.remotedesktop.ssh.ed25519"
     private static let keyAccount = "default-client-key"
     private static let passwordService = "com.mesutcy.remotedesktop.ssh.password"
+    private static let hostPinsService = "com.mesutcy.remotedesktop.ssh.hostPins"
+    private static let hostPinsAccount = "v1"
     private static let hostPinsDefaultsKey = "com.remotedesktop.ssh.hostPins.v1"
+    private static let pinsLock = OSAllocatedUnfairLock()
+
+    // MARK: - Atomic Keychain Helpers
+
+    @discardableResult
+    private static func upsertKeychainItem(service: String, account: String, data: Data) -> OSStatus {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: data
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            addQuery[kSecValueData as String] = data
+            return SecItemAdd(addQuery as CFDictionary, nil)
+        }
+        return updateStatus
+    }
+
+    private static func readKeychainItem(service: String, account: String) -> (status: OSStatus, data: Data?) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return (status, item as? Data)
+    }
+
+    private static func deleteKeychainItem(service: String, account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
 
     /// Returns the persistent Ed25519 signing key from Keychain, generating one on first use.
     public static func loadOrCreatePrivateKey() -> Curve25519.Signing.PrivateKey {
@@ -51,35 +100,13 @@ public enum SSHTunnelKeyStore {
     }
 
     public static func loadPrivateKey() -> Curve25519.Signing.PrivateKey? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keyService,
-            kSecAttrAccount as String: keyAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let raw = item as? Data else { return nil }
+        let result = readKeychainItem(service: keyService, account: keyAccount)
+        guard result.status == errSecSuccess, let raw = result.data else { return nil }
         return try? Curve25519.Signing.PrivateKey(rawRepresentation: raw)
     }
 
     public static func savePrivateKey(_ key: Curve25519.Signing.PrivateKey) {
-        let delQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keyService,
-            kSecAttrAccount as String: keyAccount
-        ]
-        SecItemDelete(delQuery as CFDictionary)
-
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keyService,
-            kSecAttrAccount as String: keyAccount,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: key.rawRepresentation
-        ]
-        SecItemAdd(addQuery as CFDictionary, nil)
+        upsertKeychainItem(service: keyService, account: keyAccount, data: key.rawRepresentation)
     }
 
     @discardableResult
@@ -154,70 +181,93 @@ public enum SSHTunnelKeyStore {
     // MARK: - SSH Password Storage (Keychain)
 
     public static func saveSSHPassword(_ password: String, for hostID: UUID) {
-        deleteSSHPassword(for: hostID)
-        guard !password.isEmpty, let data = password.data(using: .utf8) else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: passwordService,
-            kSecAttrAccount as String: hostID.uuidString,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: data
-        ]
-        SecItemAdd(query as CFDictionary, nil)
+        guard !password.isEmpty, let data = password.data(using: .utf8) else {
+            deleteSSHPassword(for: hostID)
+            return
+        }
+        upsertKeychainItem(service: passwordService, account: hostID.uuidString, data: data)
     }
 
     public static func loadSSHPassword(for hostID: UUID) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: passwordService,
-            kSecAttrAccount as String: hostID.uuidString,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
+        let result = readKeychainItem(service: passwordService, account: hostID.uuidString)
+        guard result.status == errSecSuccess, let data = result.data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     public static func deleteSSHPassword(for hostID: UUID) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: passwordService,
-            kSecAttrAccount as String: hostID.uuidString
-        ]
-        SecItemDelete(query as CFDictionary)
+        deleteKeychainItem(service: passwordService, account: hostID.uuidString)
     }
 
-    // MARK: - TOFU Host Key Pins
+    // MARK: - TOFU Host Key Pins (Keychain with legacy UserDefaults migration)
+
+    private static func loadHostPinsMapLocked() -> [String: String] {
+        let kc = readKeychainItem(service: hostPinsService, account: hostPinsAccount)
+        if kc.status == errSecSuccess,
+           let data = kc.data,
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+            return decoded
+        }
+
+        // One-time read-fallback and migration from legacy UserDefaults storage.
+        if let legacy = UserDefaults.standard.dictionary(forKey: hostPinsDefaultsKey) as? [String: String],
+           !legacy.isEmpty {
+            if let encoded = try? JSONEncoder().encode(legacy),
+               upsertKeychainItem(service: hostPinsService, account: hostPinsAccount, data: encoded) == errSecSuccess {
+                UserDefaults.standard.removeObject(forKey: hostPinsDefaultsKey)
+            }
+            return legacy
+        }
+
+        return [:]
+    }
+
+    private static func saveHostPinsMapLocked(_ map: [String: String]) {
+        if map.isEmpty {
+            deleteKeychainItem(service: hostPinsService, account: hostPinsAccount)
+            UserDefaults.standard.removeObject(forKey: hostPinsDefaultsKey)
+            return
+        }
+        guard let encoded = try? JSONEncoder().encode(map) else { return }
+        if upsertKeychainItem(service: hostPinsService, account: hostPinsAccount, data: encoded) == errSecSuccess {
+            UserDefaults.standard.removeObject(forKey: hostPinsDefaultsKey)
+        }
+    }
 
     public static func pinnedFingerprint(host: String, port: UInt16) -> String? {
         let key = "\(host.lowercased()):\(port)"
-        let map = UserDefaults.standard.dictionary(forKey: hostPinsDefaultsKey) as? [String: String]
-        return map?[key]
+        return pinsLock.withLock {
+            loadHostPinsMapLocked()[key]
+        }
     }
 
     public static func savePinnedFingerprint(_ fingerprint: String, host: String, port: UInt16) {
         let key = "\(host.lowercased()):\(port)"
-        var map = (UserDefaults.standard.dictionary(forKey: hostPinsDefaultsKey) as? [String: String]) ?? [:]
-        map[key] = fingerprint
-        UserDefaults.standard.set(map, forKey: hostPinsDefaultsKey)
+        pinsLock.withLock {
+            var map = loadHostPinsMapLocked()
+            map[key] = fingerprint
+            saveHostPinsMapLocked(map)
+        }
     }
 
     public static func clearPinnedFingerprint(host: String, port: UInt16) {
         let key = "\(host.lowercased()):\(port)"
-        var map = (UserDefaults.standard.dictionary(forKey: hostPinsDefaultsKey) as? [String: String]) ?? [:]
-        map.removeValue(forKey: key)
-        UserDefaults.standard.set(map, forKey: hostPinsDefaultsKey)
+        pinsLock.withLock {
+            var map = loadHostPinsMapLocked()
+            guard map.removeValue(forKey: key) != nil else { return }
+            saveHostPinsMapLocked(map)
+        }
     }
 
     public static func allPinnedFingerprints() -> [(hostPort: String, fingerprint: String)] {
-        let map = (UserDefaults.standard.dictionary(forKey: hostPinsDefaultsKey) as? [String: String]) ?? [:]
-        return map.sorted { $0.key < $1.key }.map { (hostPort: $0.key, fingerprint: $0.value) }
+        pinsLock.withLock {
+            loadHostPinsMapLocked().sorted { $0.key < $1.key }.map { (hostPort: $0.key, fingerprint: $0.value) }
+        }
     }
 
     public static func clearAllPinnedFingerprints() {
-        UserDefaults.standard.removeObject(forKey: hostPinsDefaultsKey)
+        pinsLock.withLock {
+            saveHostPinsMapLocked([:])
+        }
     }
 }
 

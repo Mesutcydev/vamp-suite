@@ -43,18 +43,36 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
     public static let serviceType = "_rfb._tcp"
 
     private let queue = DispatchQueue(label: "com.mesutcy.remotedesktop.rfb.bonjour", qos: .utility)
+    private let queueKey = DispatchSpecificKey<Void>()
+
+    // All mutable fields below are strictly accessed on `queue`.
     private var browseRef: DNSServiceRef?
+    private var browseContext: BrowseContext?
     private var resolveRefs: [String: DNSServiceRef] = [:]
+    private var resolveContexts: [String: ResolveContext] = [:]
     private var addrRefs: [String: DNSServiceRef] = [:]
+    private var addrContexts: [String: AddrContext] = [:]
     private var pendingHostnames: [String: (displayName: String, hostname: String, port: UInt16)] = [:]
     private var discovered: [String: DiscoveredRFBHost] = [:]
-    private var onChange: (([DiscoveredRFBHost]) -> Void)?
+    private var onChange: (@Sendable ([DiscoveredRFBHost]) -> Void)?
     private var generation: UInt64 = 0
 
-    public init() {}
+    public init() {
+        queue.setSpecific(key: queueKey, value: ())
+    }
 
     deinit {
-        stop()
+        // Synchronously deallocate every DNSServiceRef and release owned contexts on `queue`
+        // so no DNS-SD callback can ever outlive this browser or its context objects.
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            teardownOnQueue()
+            onChange = nil
+        } else {
+            queue.sync {
+                teardownOnQueue()
+                onChange = nil
+            }
+        }
     }
 
     public func start(onChange: @escaping @Sendable ([DiscoveredRFBHost]) -> Void) {
@@ -66,8 +84,9 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
             self.teardownOnQueue()
             self.onChange = onChange
 
+            let ctx = BrowseContext(browser: self)
+            let opaque = Unmanaged.passUnretained(ctx).toOpaque()
             var ref: DNSServiceRef?
-            let context = Unmanaged.passUnretained(self).toOpaque()
             let err = DNSServiceBrowse(
                 &ref,
                 0,
@@ -75,14 +94,21 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
                 Self.serviceType,
                 "local.",
                 rfbBrowseCallback,
-                context
+                opaque
             )
             guard err == kDNSServiceErr_NoError, let ref else {
                 rfbBonjourLog.error("DNSServiceBrowse(_rfb._tcp) failed: \(err)")
                 if hadDiscovered { self.emitOnQueue() }
                 return
             }
-            DNSServiceSetDispatchQueue(ref, self.queue)
+            let queueErr = DNSServiceSetDispatchQueue(ref, self.queue)
+            guard queueErr == kDNSServiceErr_NoError else {
+                rfbBonjourLog.error("DNSServiceSetDispatchQueue(browse) failed: \(queueErr)")
+                DNSServiceRefDeallocate(ref)
+                if hadDiscovered { self.emitOnQueue() }
+                return
+            }
+            self.browseContext = ctx
             self.browseRef = ref
 
             // If we left Wi-Fi or Screen Sharing turned off on every Mac, mDNS may emit zero callbacks.
@@ -96,8 +122,10 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
 
     public func stop() {
         queue.async { [weak self] in
-            self?.teardownOnQueue()
-            self?.onChange = nil
+            guard let self else { return }
+            self.generation &+= 1
+            self.teardownOnQueue()
+            self.onChange = nil
         }
     }
 
@@ -106,12 +134,45 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
             DNSServiceRefDeallocate(browseRef)
             self.browseRef = nil
         }
+        self.browseContext = nil
         for ref in resolveRefs.values { DNSServiceRefDeallocate(ref) }
         resolveRefs.removeAll()
+        resolveContexts.removeAll()
         for ref in addrRefs.values { DNSServiceRefDeallocate(ref) }
         addrRefs.removeAll()
+        addrContexts.removeAll()
         pendingHostnames.removeAll()
         discovered.removeAll()
+    }
+
+    private func removeResolveOnQueue(serviceKey: String, expectedContext: ResolveContext? = nil) {
+        if let expectedContext, resolveContexts[serviceKey] !== expectedContext {
+            return
+        }
+        if let ref = resolveRefs.removeValue(forKey: serviceKey) {
+            DNSServiceRefDeallocate(ref)
+        }
+        resolveContexts.removeValue(forKey: serviceKey)
+    }
+
+    private func removeAddrOnQueue(serviceKey: String, expectedContext: AddrContext? = nil) {
+        if let expectedContext, addrContexts[serviceKey] !== expectedContext {
+            return
+        }
+        if let ref = addrRefs.removeValue(forKey: serviceKey) {
+            DNSServiceRefDeallocate(ref)
+        }
+        addrContexts.removeValue(forKey: serviceKey)
+    }
+
+    fileprivate func handleBrowseError(_ errorCode: DNSServiceErrorType, context: BrowseContext) {
+        rfbBonjourLog.error("DNSServiceBrowse callback error: \(errorCode)")
+        guard browseContext === context else { return }
+        if let browseRef {
+            DNSServiceRefDeallocate(browseRef)
+            self.browseRef = nil
+        }
+        browseContext = nil
     }
 
     fileprivate func handleBrowse(
@@ -119,15 +180,17 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
         interfaceIndex: UInt32,
         name: String,
         regtype: String,
-        domain: String
+        domain: String,
+        context: BrowseContext
     ) {
+        guard browseContext === context else { return }
         let key = "\(name).\(regtype)\(domain)"
         let isAdd = (flags & DNSServiceFlags(kDNSServiceFlagsAdd)) != 0
         if isAdd {
             startResolve(serviceKey: key, interfaceIndex: interfaceIndex, name: name, regtype: regtype, domain: domain)
         } else {
-            if let ref = resolveRefs.removeValue(forKey: key) { DNSServiceRefDeallocate(ref) }
-            if let ref = addrRefs.removeValue(forKey: key) { DNSServiceRefDeallocate(ref) }
+            removeResolveOnQueue(serviceKey: key)
+            removeAddrOnQueue(serviceKey: key)
             pendingHostnames.removeValue(forKey: key)
             if discovered.removeValue(forKey: key) != nil {
                 emitOnQueue()
@@ -142,11 +205,9 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
         regtype: String,
         domain: String
     ) {
-        if let existing = resolveRefs.removeValue(forKey: serviceKey) {
-            DNSServiceRefDeallocate(existing)
-        }
+        removeResolveOnQueue(serviceKey: serviceKey)
         let ctx = ResolveContext(browser: self, serviceKey: serviceKey, displayName: name)
-        let opaque = Unmanaged.passRetained(ctx).toOpaque()
+        let opaque = Unmanaged.passUnretained(ctx).toOpaque()
         var ref: DNSServiceRef?
         let err = DNSServiceResolve(
             &ref,
@@ -159,23 +220,36 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
             opaque
         )
         guard err == kDNSServiceErr_NoError, let ref else {
-            Unmanaged<ResolveContext>.fromOpaque(opaque).release()
+            rfbBonjourLog.error("DNSServiceResolve failed for \(serviceKey, privacy: .public): \(err)")
             return
         }
-        DNSServiceSetDispatchQueue(ref, queue)
+        let queueErr = DNSServiceSetDispatchQueue(ref, queue)
+        guard queueErr == kDNSServiceErr_NoError else {
+            rfbBonjourLog.error("DNSServiceSetDispatchQueue(resolve) failed: \(queueErr)")
+            DNSServiceRefDeallocate(ref)
+            return
+        }
+        resolveContexts[serviceKey] = ctx
         resolveRefs[serviceKey] = ref
     }
 
+    fileprivate func handleResolveError(_ errorCode: DNSServiceErrorType, context: ResolveContext) {
+        let key = context.serviceKey
+        rfbBonjourLog.error("DNSServiceResolve callback error for \(key, privacy: .public): \(errorCode)")
+        removeResolveOnQueue(serviceKey: key, expectedContext: context)
+    }
+
     fileprivate func handleResolve(
-        serviceKey: String,
-        displayName: String,
+        context: ResolveContext,
         hostTarget: String,
         portNetworkOrder: UInt16,
         interfaceIndex: UInt32
     ) {
-        if let ref = resolveRefs.removeValue(forKey: serviceKey) {
-            DNSServiceRefDeallocate(ref)
-        }
+        let serviceKey = context.serviceKey
+        let displayName = context.displayName
+        guard resolveContexts[serviceKey] === context else { return }
+        removeResolveOnQueue(serviceKey: serviceKey, expectedContext: context)
+
         let port = UInt16(bigEndian: portNetworkOrder)
         let cleanHost = hostTarget.hasSuffix(".") ? String(hostTarget.dropLast()) : hostTarget
         pendingHostnames[serviceKey] = (displayName, cleanHost, port)
@@ -195,11 +269,9 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
     }
 
     private func startAddrInfo(serviceKey: String, hostTarget: String, interfaceIndex: UInt32) {
-        if let existing = addrRefs.removeValue(forKey: serviceKey) {
-            DNSServiceRefDeallocate(existing)
-        }
+        removeAddrOnQueue(serviceKey: serviceKey)
         let ctx = AddrContext(browser: self, serviceKey: serviceKey)
-        let opaque = Unmanaged.passRetained(ctx).toOpaque()
+        let opaque = Unmanaged.passUnretained(ctx).toOpaque()
         var ref: DNSServiceRef?
         let err = DNSServiceGetAddrInfo(
             &ref,
@@ -211,18 +283,40 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
             opaque
         )
         guard err == kDNSServiceErr_NoError, let ref else {
-            Unmanaged<AddrContext>.fromOpaque(opaque).release()
+            rfbBonjourLog.error("DNSServiceGetAddrInfo failed for \(serviceKey, privacy: .public): \(err)")
             return
         }
-        DNSServiceSetDispatchQueue(ref, queue)
+        let queueErr = DNSServiceSetDispatchQueue(ref, queue)
+        guard queueErr == kDNSServiceErr_NoError else {
+            rfbBonjourLog.error("DNSServiceSetDispatchQueue(addrInfo) failed: \(queueErr)")
+            DNSServiceRefDeallocate(ref)
+            return
+        }
+        addrContexts[serviceKey] = ctx
         addrRefs[serviceKey] = ref
     }
 
+    fileprivate func handleAddrInfoError(
+        _ errorCode: DNSServiceErrorType,
+        flags: DNSServiceFlags,
+        context: AddrContext
+    ) {
+        let key = context.serviceKey
+        let moreComing = (flags & DNSServiceFlags(kDNSServiceFlagsMoreComing)) != 0
+        guard addrContexts[key] === context else { return }
+        if errorCode != kDNSServiceErr_NoSuchRecord || !moreComing {
+            rfbBonjourLog.error("DNSServiceGetAddrInfo callback error for \(key, privacy: .public): \(errorCode)")
+            removeAddrOnQueue(serviceKey: key, expectedContext: context)
+        }
+    }
+
     fileprivate func handleAddrInfo(
-        serviceKey: String,
+        context: AddrContext,
         flags: DNSServiceFlags,
         sockaddrPtr: UnsafePointer<sockaddr>?
     ) {
+        let serviceKey = context.serviceKey
+        guard addrContexts[serviceKey] === context else { return }
         let moreComing = (flags & DNSServiceFlags(kDNSServiceFlagsMoreComing)) != 0
         if let sockaddrPtr, let ip = numericAddress(from: sockaddrPtr), let meta = pendingHostnames[serviceKey] {
             // Prefer IPv4 over IPv6 when both resolve so users see clean LAN addresses.
@@ -240,8 +334,8 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
                 emitOnQueue()
             }
         }
-        if !moreComing, let ref = addrRefs.removeValue(forKey: serviceKey) {
-            DNSServiceRefDeallocate(ref)
+        if !moreComing {
+            removeAddrOnQueue(serviceKey: serviceKey, expectedContext: context)
         }
     }
 
@@ -273,6 +367,13 @@ public final class RFBBonjourBrowser: @unchecked Sendable {
     }
 }
 
+private final class BrowseContext {
+    weak var browser: RFBBonjourBrowser?
+    init(browser: RFBBonjourBrowser) {
+        self.browser = browser
+    }
+}
+
 private final class ResolveContext {
     weak var browser: RFBBonjourBrowser?
     let serviceKey: String
@@ -294,28 +395,34 @@ private final class AddrContext {
 }
 
 private let rfbBrowseCallback: DNSServiceBrowseReply = { _, flags, interfaceIndex, errorCode, serviceName, regtype, replyDomain, context in
-    guard errorCode == kDNSServiceErr_NoError,
-          let context,
-          let serviceName,
-          let regtype,
-          let replyDomain else { return }
-    let browser = Unmanaged<RFBBonjourBrowser>.fromOpaque(context).takeUnretainedValue()
+    guard let context else { return }
+    let ctx = Unmanaged<BrowseContext>.fromOpaque(context).takeUnretainedValue()
+    guard let browser = ctx.browser else { return }
+    guard errorCode == kDNSServiceErr_NoError else {
+        browser.handleBrowseError(errorCode, context: ctx)
+        return
+    }
+    guard let serviceName, let regtype, let replyDomain else { return }
     browser.handleBrowse(
         flags: flags,
         interfaceIndex: interfaceIndex,
         name: String(cString: serviceName),
         regtype: String(cString: regtype),
-        domain: String(cString: replyDomain)
+        domain: String(cString: replyDomain),
+        context: ctx
     )
 }
 
 private let rfbResolveCallback: DNSServiceResolveReply = { _, _, interfaceIndex, errorCode, _, hosttarget, port, _, _, context in
     guard let context else { return }
-    let ctx = Unmanaged<ResolveContext>.fromOpaque(context).takeRetainedValue()
-    guard errorCode == kDNSServiceErr_NoError, let hosttarget else { return }
-    ctx.browser?.handleResolve(
-        serviceKey: ctx.serviceKey,
-        displayName: ctx.displayName,
+    let ctx = Unmanaged<ResolveContext>.fromOpaque(context).takeUnretainedValue()
+    guard let browser = ctx.browser else { return }
+    guard errorCode == kDNSServiceErr_NoError, let hosttarget else {
+        browser.handleResolveError(errorCode, context: ctx)
+        return
+    }
+    browser.handleResolve(
+        context: ctx,
         hostTarget: String(cString: hosttarget),
         portNetworkOrder: port,
         interfaceIndex: interfaceIndex
@@ -324,13 +431,11 @@ private let rfbResolveCallback: DNSServiceResolveReply = { _, _, interfaceIndex,
 
 private let rfbAddrInfoCallback: DNSServiceGetAddrInfoReply = { _, flags, _, errorCode, _, address, _, context in
     guard let context else { return }
-    let moreComing = (flags & DNSServiceFlags(kDNSServiceFlagsMoreComing)) != 0
-    let ctx: AddrContext
-    if moreComing {
-        ctx = Unmanaged<AddrContext>.fromOpaque(context).takeUnretainedValue()
-    } else {
-        ctx = Unmanaged<AddrContext>.fromOpaque(context).takeRetainedValue()
+    let ctx = Unmanaged<AddrContext>.fromOpaque(context).takeUnretainedValue()
+    guard let browser = ctx.browser else { return }
+    guard errorCode == kDNSServiceErr_NoError else {
+        browser.handleAddrInfoError(errorCode, flags: flags, context: ctx)
+        return
     }
-    guard errorCode == kDNSServiceErr_NoError else { return }
-    ctx.browser?.handleAddrInfo(serviceKey: ctx.serviceKey, flags: flags, sockaddrPtr: address)
+    browser.handleAddrInfo(context: ctx, flags: flags, sockaddrPtr: address)
 }

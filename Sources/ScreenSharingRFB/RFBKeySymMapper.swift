@@ -6,9 +6,14 @@ import SharedModels
 public enum RFBKeySymMapper {
     // Standard X11 modifier keysyms
     public static let shiftLeft: UInt32 = 0xFFE1
+    public static let shiftRight: UInt32 = 0xFFE2
     public static let controlLeft: UInt32 = 0xFFE3
+    public static let controlRight: UInt32 = 0xFFE4
+    public static let capsLock: UInt32 = 0xFFE5
     public static let optionLeft: UInt32 = 0xFFE9     // Alt_L -> macOS Option (⌥)
+    public static let optionRight: UInt32 = 0xFFEA    // Alt_R -> macOS Right Option (⌥)
     public static let commandLeft: UInt32 = 0xFFEB    // Super_L -> macOS Command (⌘)
+    public static let commandRight: UInt32 = 0xFFEC   // Super_R -> macOS Right Command (⌘)
 
     // Common X11 navigation and control keysyms
     public static let backSpace: UInt32 = 0xFF08
@@ -140,11 +145,16 @@ public enum RFBKeySymMapper {
         109: 0xFFC7,
         103: 0xFFC8,
         111: 0xFFC9,
-        // Modifiers
+        // Modifiers & Caps Lock
+        54: commandRight,
         55: commandLeft,
         56: shiftLeft,
+        57: capsLock,
         58: optionLeft,
-        59: controlLeft
+        59: controlLeft,
+        60: shiftRight,
+        61: optionRight,
+        62: controlRight
     ]
 }
 
@@ -167,5 +177,20 @@ struct RFBHeldKeys {
         let mods = RFBKeySymMapper.modifierKeySyms(for: modifiers)
         held[keyCode] = (sym, mods)
         return mods.map { ($0, true) } + [(sym, true)]
+    }
+
+    mutating func releaseAll() -> [(sym: UInt32, down: Bool)] {
+        guard !held.isEmpty else { return [] }
+        var releasedKeys: [(sym: UInt32, down: Bool)] = []
+        var releasedMods: [UInt32] = []
+        var seenMods = Set<UInt32>()
+        for key in held.values {
+            releasedKeys.append((key.sym, false))
+            for mod in key.modifiers.reversed() where seenMods.insert(mod).inserted {
+                releasedMods.append(mod)
+            }
+        }
+        held.removeAll()
+        return releasedKeys + releasedMods.map { ($0, false) }
     }
 }

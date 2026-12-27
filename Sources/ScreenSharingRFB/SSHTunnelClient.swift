@@ -14,6 +14,7 @@ public enum SSHTunnelError: LocalizedError, Sendable {
     case authenticationFailed
     case channelOpenFailed(String)
     case listenerFailed(String)
+    case rekeyRequired
     case closed
 
     public var errorDescription: String? {
@@ -29,9 +30,146 @@ public enum SSHTunnelError: LocalizedError, Sendable {
             return "SSH port forward to Screen Sharing was refused: \(msg)"
         case .listenerFailed(let msg):
             return "Could not start local tunnel listener: \(msg)"
+        case .rekeyRequired:
+            return "The SSH session requested key renegotiation (rekey). Reconnect to continue securely."
         case .closed:
             return "The SSH tunnel closed."
         }
+    }
+}
+
+/// Thread-safe one-shot wrapper for bridging Network.framework callbacks to Swift continuations
+/// with structured task cancellation support.
+private final class SSHContinuationGate<T: Sendable>: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: false)
+    private let continuation: CheckedContinuation<T, Error>
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    @discardableResult
+    func finish(_ result: Result<T, Error>) -> Bool {
+        let shouldResume = lock.withLock { finished -> Bool in
+            guard !finished else { return false }
+            finished = true
+            return true
+        }
+        guard shouldResume else { return false }
+        continuation.resume(with: result)
+        return true
+    }
+}
+
+/// Tracks the SSH channel remote send window (`SSH_MSG_CHANNEL_OPEN_CONFIRMATION` +
+/// `SSH_MSG_CHANNEL_WINDOW_ADJUST` msg 93) with backpressure and cancellation safety.
+private final class SSHRemoteWindow: Sendable {
+    private struct Waiter {
+        let id: UUID
+        let maxBytes: Int
+        let gate: SSHContinuationGate<Int>
+    }
+
+    private struct State {
+        var available: UInt64 = 0
+        var closed = false
+        var waiters: [Waiter] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func reset(initialWindow: UInt32) {
+        let stale = state.withLock { s -> [Waiter] in
+            s.available = UInt64(initialWindow)
+            s.closed = false
+            let w = s.waiters
+            s.waiters.removeAll()
+            return w
+        }
+        for waiter in stale {
+            waiter.gate.finish(.failure(SSHTunnelError.closed))
+        }
+    }
+
+    func add(_ delta: UInt32) {
+        guard delta > 0 else { return }
+        let ready: [(SSHContinuationGate<Int>, Int)] = state.withLock { s in
+            guard !s.closed else { return [] }
+            let sum = s.available.saturatingAdd(UInt64(delta))
+            s.available = min(sum, UInt64(UInt32.max))
+            var woken: [(SSHContinuationGate<Int>, Int)] = []
+            while s.available > 0, !s.waiters.isEmpty {
+                let waiter = s.waiters.removeFirst()
+                let grant = Int(min(UInt64(waiter.maxBytes), s.available))
+                s.available -= UInt64(grant)
+                woken.append((waiter.gate, grant))
+            }
+            return woken
+        }
+        for (gate, grant) in ready {
+            gate.finish(.success(grant))
+        }
+    }
+
+    func consume(upTo maxBytes: Int) async throws -> Int {
+        guard maxBytes > 0 else { return 0 }
+        let waiterID = UUID()
+        let holder = OSAllocatedUnfairLock<SSHContinuationGate<Int>?>(initialState: nil)
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int, Error>) in
+                let gate = SSHContinuationGate(cont)
+                holder.withLock { $0 = gate }
+
+                let immediate: Result<Int, Error>? = state.withLock { s in
+                    if s.closed { return .failure(SSHTunnelError.closed) }
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if s.available > 0 {
+                        let grant = Int(min(UInt64(maxBytes), s.available))
+                        s.available -= UInt64(grant)
+                        return .success(grant)
+                    }
+                    s.waiters.append(Waiter(id: waiterID, maxBytes: maxBytes, gate: gate))
+                    return nil
+                }
+
+                if let immediate {
+                    gate.finish(immediate)
+                }
+            }
+        } onCancel: {
+            let removedGate: SSHContinuationGate<Int>? = state.withLock { s in
+                if let idx = s.waiters.firstIndex(where: { $0.id == waiterID }) {
+                    return s.waiters.remove(at: idx).gate
+                }
+                return nil
+            }
+            if let removedGate {
+                removedGate.finish(.failure(CancellationError()))
+            } else {
+                holder.withLock { $0 }?.finish(.failure(CancellationError()))
+            }
+        }
+    }
+
+    func close() {
+        let pending = state.withLock { s -> [Waiter] in
+            s.closed = true
+            s.available = 0
+            let w = s.waiters
+            s.waiters.removeAll()
+            return w
+        }
+        for waiter in pending {
+            waiter.gate.finish(.failure(SSHTunnelError.closed))
+        }
+    }
+}
+
+private extension UInt64 {
+    func saturatingAdd(_ other: UInt64) -> UInt64 {
+        let (sum, overflow) = addingReportingOverflow(other)
+        return overflow ? UInt64.max : sum
     }
 }
 
@@ -59,11 +197,23 @@ private actor SSHOutboundWriter {
 
     func sendRaw(_ data: Data) async throws {
         guard let conn = connection else { throw SSHTunnelError.closed }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            conn.send(content: data, completion: .contentProcessed { err in
-                if let err { cont.resume(throwing: SSHTunnelError.connectionFailed(err.localizedDescription)) }
-                else { cont.resume() }
-            })
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let gate = SSHContinuationGate(cont)
+                if Task.isCancelled {
+                    gate.finish(.failure(CancellationError()))
+                    return
+                }
+                conn.send(content: data, completion: .contentProcessed { err in
+                    if let err {
+                        gate.finish(.failure(SSHTunnelError.connectionFailed(err.localizedDescription)))
+                    } else {
+                        gate.finish(.success(()))
+                    }
+                })
+            }
+        } onCancel: {
+            conn.cancel()
         }
     }
 
@@ -126,31 +276,60 @@ private actor SSHOutboundWriter {
 /// `direct-tcpip` port forwarder that exposes an ephemeral `127.0.0.1:<port>` loopback
 /// endpoint for `RFBClientSession`.
 public final class SSHTunnelForwarder: @unchecked Sendable {
+    private struct StopResources: @unchecked Sendable {
+        let task: Task<Void, Never>?
+        let client: NWConnection?
+        let listener: NWListener?
+        let ssh: NWConnection?
+    }
+
+    private struct UncheckedBox<T>: @unchecked Sendable {
+        let value: T
+    }
+
+    private struct LifecycleState: @unchecked Sendable {
+        var sshConnection: NWConnection?
+        var localListener: NWListener?
+        var localClientConnection: NWConnection?
+        var remoteChannelID: UInt32 = 0
+        var remoteMaxPacket: Int = 28_000
+        var pumpTask: Task<Void, Never>?
+        var isStopped = false
+        var localPort: UInt16 = 0
+        var hostKeyFingerprint: String?
+        var lastError: SSHTunnelError?
+    }
+
+    private struct InboundState {
+        var receiveBuffer = Data()
+        var receiveCursor = 0
+        var isInboundEncrypted = false
+        var s2cKey: SymmetricKey?
+        var s2cIV = [UInt8](repeating: 0, count: 12)
+        var sessionID = Data()
+    }
+
     private let config: SSHTunnelConfiguration
     private let sshPassword: String?
     private let privateKey: Curve25519.Signing.PrivateKey
 
     private let ioQueue = DispatchQueue(label: "com.mesutcy.remotedesktop.ssh.io", qos: .userInteractive)
     private let outbound = SSHOutboundWriter()
-    private var sshConnection: NWConnection?
-    private var localListener: NWListener?
-    private var localClientConnection: NWConnection?
-    private var receiveBuffer = Data()
-    private var receiveCursor = 0
+    private let remoteWindow = SSHRemoteWindow()
+    private let lifecycle = OSAllocatedUnfairLock(initialState: LifecycleState())
+    private var inbound = InboundState()
 
-    // Inbound cipher state (AES-256-GCM after NEWKEYS; single reader task only)
-    private var isInboundEncrypted = false
-    private var s2cKey: SymmetricKey?
-    private var s2cIV = [UInt8](repeating: 0, count: 12)
-    private var sessionID = Data()
+    public var localPort: UInt16 {
+        lifecycle.withLock { $0.localPort }
+    }
 
-    private var remoteChannelID: UInt32 = 0
-    private var remoteMaxPacket: Int = 28_000
-    private var pumpTask: Task<Void, Never>?
-    private var isStopped = false
+    public var hostKeyFingerprint: String? {
+        lifecycle.withLock { $0.hostKeyFingerprint }
+    }
 
-    public private(set) var localPort: UInt16 = 0
-    public private(set) var hostKeyFingerprint: String?
+    public var lastError: SSHTunnelError? {
+        lifecycle.withLock { $0.lastError }
+    }
 
     public init(
         config: SSHTunnelConfiguration,
@@ -169,42 +348,71 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
     /// Connects SSH, authenticates, opens `direct-tcpip` to the remote RFB port,
     /// and returns the local loopback port for `RFBClientSession` to connect to.
     public func start() async throws -> UInt16 {
-        let host = config.sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty, let nwPort = NWEndpoint.Port(rawValue: config.sshPort) else {
-            throw SSHTunnelError.invalidEndpoint("\(config.sshHost):\(config.sshPort)")
+        do {
+            let host = config.sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty, let nwPort = NWEndpoint.Port(rawValue: config.sshPort) else {
+                throw SSHTunnelError.invalidEndpoint("\(config.sshHost):\(config.sshPort)")
+            }
+
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            tcp.enableKeepalive = true
+            tcp.keepaliveIdle = 15
+            let params = NWParameters(tls: nil, tcp: tcp)
+            let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+
+            let stopped = lifecycle.withLock { state -> Bool in
+                guard !state.isStopped else { return true }
+                state.sshConnection = conn
+                return false
+            }
+            if stopped {
+                conn.cancel()
+                throw SSHTunnelError.closed
+            }
+
+            await outbound.attach(conn)
+            try await connectNW(conn, timeoutSeconds: 12)
+            try await performSSHHandshakeAndAuth(host: host, port: config.sshPort)
+            try await openDirectTCPIPChannel()
+            let port = try await startLoopbackListener()
+            lifecycle.withLock { $0.localPort = port }
+            return port
+        } catch {
+            stop()
+            throw error
         }
-
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        tcp.enableKeepalive = true
-        tcp.keepaliveIdle = 15
-        let params = NWParameters(tls: nil, tcp: tcp)
-        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-        self.sshConnection = conn
-        await outbound.attach(conn)
-
-        try await connectNW(conn, timeoutSeconds: 12)
-        try await performSSHHandshakeAndAuth(host: host, port: config.sshPort)
-        try await openDirectTCPIPChannel()
-        let port = try await startLoopbackListener()
-        self.localPort = port
-        return port
     }
 
     public func stop() {
-        ioQueue.async { [weak self] in
-            guard let self, !self.isStopped else { return }
-            self.isStopped = true
-            self.pumpTask?.cancel()
-            self.pumpTask = nil
-            self.localClientConnection?.cancel()
-            self.localClientConnection = nil
-            self.localListener?.cancel()
-            self.localListener = nil
-            self.sshConnection?.cancel()
-            self.sshConnection = nil
-            Task { await self.outbound.detach() }
+        let resources: StopResources? = lifecycle.withLock { state in
+            guard !state.isStopped else { return nil }
+            state.isStopped = true
+            let task = state.pumpTask
+            state.pumpTask = nil
+            let client = state.localClientConnection
+            state.localClientConnection = nil
+            let listener = state.localListener
+            state.localListener = nil
+            let ssh = state.sshConnection
+            state.sshConnection = nil
+            return StopResources(task: task, client: client, listener: listener, ssh: ssh)
         }
+        guard let resources else { return }
+        remoteWindow.close()
+        resources.task?.cancel()
+        resources.client?.cancel()
+        resources.listener?.cancel()
+        resources.ssh?.cancel()
+        let outboundWriter = self.outbound
+        Task { await outboundWriter.detach() }
+    }
+
+    private func recordErrorAndStop(_ error: SSHTunnelError) {
+        lifecycle.withLock {
+            if $0.lastError == nil { $0.lastError = error }
+        }
+        stop()
     }
 
     // MARK: - SSH-2 Handshake & Authentication
@@ -265,14 +473,14 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
         hashInput.appendSSHString(serverPubRaw)
         hashInput.appendSSHMPInt(sharedRaw)
         let exchangeHash = Data(SHA256.hash(data: hashInput))
-        self.sessionID = exchangeHash
+        inbound.sessionID = exchangeHash
 
         // Verify server's Ed25519 signature over H BEFORE checking/saving any TOFU host key pin!
         try verifyHostSignatureIfEd25519(hostKeyBlob: hostKeyBlob, signatureBlob: signatureBlob, exchangeHash: exchangeHash)
 
         // Now check / TOFU-pin the cryptographically proven server host key fingerprint.
         let fingerprint = SSHTunnelKeyStore.sha256Fingerprint(ofKeyBlob: hostKeyBlob)
-        self.hostKeyFingerprint = fingerprint
+        lifecycle.withLock { $0.hostKeyFingerprint = fingerprint }
         if let pinned = SSHTunnelKeyStore.pinnedFingerprint(host: host, port: port) {
             if pinned != fingerprint {
                 throw SSHTunnelError.hostKeyMismatch(expected: pinned, actual: fingerprint)
@@ -298,9 +506,9 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
         }
 
         await outbound.enableEncryption(key: SymmetricKey(data: keyC2S), iv: Array(ivC2S))
-        self.s2cIV = Array(ivS2C)
-        self.s2cKey = SymmetricKey(data: keyS2C)
-        self.isInboundEncrypted = true
+        inbound.s2cIV = Array(ivS2C)
+        inbound.s2cKey = SymmetricKey(data: keyS2C)
+        inbound.isInboundEncrypted = true
 
         // 5. Request ssh-userauth service
         var svcReq = Data([5]) // SSH_MSG_SERVICE_REQUEST
@@ -319,7 +527,7 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
         if config.usePublicKeyAuth {
             let pubBlob = SSHTunnelKeyStore.publicKeyBlob(for: privateKey.publicKey)
             var toSign = Data()
-            toSign.appendSSHString(sessionID)
+            toSign.appendSSHString(inbound.sessionID)
             toSign.append(50) // SSH_MSG_USERAUTH_REQUEST
             toSign.appendSSHString(user)
             toSign.appendSSHString("ssh-connection")
@@ -362,6 +570,8 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
                 break
             } else if msgType == 53 { // SSH_MSG_USERAUTH_BANNER
                 continue
+            } else if msgType == 20 { // SSH_MSG_KEXINIT
+                throw SSHTunnelError.rekeyRequired
             } else {
                 throw SSHTunnelError.authenticationFailed
             }
@@ -394,13 +604,13 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
     private func openDirectTCPIPChannel() async throws {
         var openMsg = Data([90]) // SSH_MSG_CHANNEL_OPEN
         openMsg.appendSSHString("direct-tcpip")
-        openMsg.appendBigEndian(UInt32(0))            // sender channel = 0
+        openMsg.appendBigEndian(UInt32(0))               // sender channel = 0
         openMsg.appendBigEndian(UInt32(2 * 1024 * 1024)) // initial window = 2 MiB
-        openMsg.appendBigEndian(UInt32(32_768))       // max packet = 32 KiB
+        openMsg.appendBigEndian(UInt32(32_768))          // max packet = 32 KiB
         openMsg.appendSSHString(config.remoteTargetHost)
         openMsg.appendBigEndian(UInt32(config.remoteTargetPort))
-        openMsg.appendSSHString("127.0.0.1")          // originator IP
-        openMsg.appendBigEndian(UInt32(0))            // originator port
+        openMsg.appendSSHString("127.0.0.1")             // originator IP
+        openMsg.appendBigEndian(UInt32(0))               // originator port
         try await outbound.sendPacket(openMsg)
 
         while true {
@@ -410,12 +620,16 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
                 var r = SSHBinaryReader(data: resp, offset: 1)
                 _ = r.readUInt32() // recipient channel
                 guard let senderChan = r.readUInt32(),
-                      let _ = r.readUInt32(), // initial window
+                      let initialWindow = r.readUInt32(),
                       let maxPkt = r.readUInt32() else {
                     throw SSHTunnelError.channelOpenFailed("invalid confirmation")
                 }
-                self.remoteChannelID = senderChan
-                self.remoteMaxPacket = max(1024, min(Int(maxPkt), 28_000))
+                let clampedMaxPkt = max(1024, min(Int(maxPkt), 28_000))
+                lifecycle.withLock { state in
+                    state.remoteChannelID = senderChan
+                    state.remoteMaxPacket = clampedMaxPkt
+                }
+                remoteWindow.reset(initialWindow: initialWindow)
                 return
             } else if msgType == 92 { // SSH_MSG_CHANNEL_OPEN_FAILURE
                 var r = SSHBinaryReader(data: resp, offset: 1)
@@ -423,6 +637,8 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
                 _ = r.readUInt32()
                 let desc = r.readUTF8String() ?? "port forward denied"
                 throw SSHTunnelError.channelOpenFailed(desc)
+            } else if msgType == 20 { // SSH_MSG_KEXINIT
+                throw SSHTunnelError.rekeyRequired
             } else if msgType == 80 { // SSH_MSG_GLOBAL_REQUEST (e.g. hostkeys-00@openssh.com)
                 continue
             }
@@ -437,62 +653,74 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
         let params = NWParameters(tls: nil, tcp: tcp)
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: params)
-        self.localListener = listener
 
-        let port: UInt16 = try await withCheckedThrowingContinuation { cont in
-            final class ReadyGate: @unchecked Sendable {
-                private let lock = NSLock()
-                private var done = false
-                private let cont: CheckedContinuation<UInt16, Error>
-                init(_ cont: CheckedContinuation<UInt16, Error>) { self.cont = cont }
-                func finish(_ res: Result<UInt16, Error>) {
-                    lock.lock(); defer { lock.unlock() }
-                    guard !done else { return }
-                    done = true
-                    cont.resume(with: res)
-                }
-            }
-            let gate = ReadyGate(cont)
+        let stopped = lifecycle.withLock { state -> Bool in
+            guard !state.isStopped else { return true }
+            state.localListener = listener
+            return false
+        }
+        if stopped {
+            listener.cancel()
+            throw SSHTunnelError.closed
+        }
 
-            listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if let p = listener.port?.rawValue, p > 0 {
-                        gate.finish(.success(p))
-                    } else {
-                        gate.finish(.failure(SSHTunnelError.listenerFailed("no ephemeral port assigned")))
-                    }
-                case .failed(let err):
-                    gate.finish(.failure(SSHTunnelError.listenerFailed(err.localizedDescription)))
-                case .cancelled:
-                    gate.finish(.failure(SSHTunnelError.closed))
-                default:
-                    break
-                }
-            }
-
-            listener.newConnectionHandler = { [weak self] clientConn in
-                guard let self else { clientConn.cancel(); return }
-                // Accept only a single RFB client connection per tunnel.
-                if self.localClientConnection != nil {
-                    clientConn.cancel()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
+                let gate = SSHContinuationGate(cont)
+                if Task.isCancelled {
+                    listener.cancel()
+                    gate.finish(.failure(CancellationError()))
                     return
                 }
-                self.localClientConnection = clientConn
-                clientConn.start(queue: self.ioQueue)
-                self.startBidirectionalPump(clientConn: clientConn)
-            }
 
-            listener.start(queue: ioQueue)
+                listener.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        if let p = listener.port?.rawValue, p > 0 {
+                            gate.finish(.success(p))
+                        } else {
+                            gate.finish(.failure(SSHTunnelError.listenerFailed("no ephemeral port assigned")))
+                        }
+                    case .failed(let err):
+                        gate.finish(.failure(SSHTunnelError.listenerFailed(err.localizedDescription)))
+                    case .cancelled:
+                        gate.finish(.failure(SSHTunnelError.closed))
+                    default:
+                        break
+                    }
+                }
+
+                listener.newConnectionHandler = { [weak self] clientConn in
+                    guard let self else { clientConn.cancel(); return }
+                    let accepted = self.lifecycle.withLock { state -> Bool in
+                        // Accept only a single RFB client connection per tunnel.
+                        guard !state.isStopped, state.localClientConnection == nil else {
+                            return false
+                        }
+                        state.localClientConnection = clientConn
+                        return true
+                    }
+                    guard accepted else {
+                        clientConn.cancel()
+                        return
+                    }
+                    clientConn.start(queue: self.ioQueue)
+                    self.startBidirectionalPump(clientConn: clientConn)
+                }
+
+                listener.start(queue: ioQueue)
+            }
+        } onCancel: {
+            listener.cancel()
         }
-        return port
     }
 
     private func startBidirectionalPump(clientConn: NWConnection) {
-        pumpTask = Task { [weak self] in
+        let (remoteChannelID, remoteMaxPacket) = lifecycle.withLock { ($0.remoteChannelID, $0.remoteMaxPacket) }
+        let task = Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
-                // Local RFB -> SSH channel
+                // Local RFB -> SSH channel (with remote window backpressure)
                 group.addTask { [weak self] in
                     guard let self else { return }
                     while !Task.isCancelled {
@@ -500,11 +728,13 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
                             let chunk = try await self.receiveNWChunk(from: clientConn)
                             guard !chunk.isEmpty else { break }
                             var offset = 0
-                            while offset < chunk.count {
-                                let end = min(offset + self.remoteMaxPacket, chunk.count)
+                            while offset < chunk.count && !Task.isCancelled {
+                                let desired = min(remoteMaxPacket, chunk.count - offset)
+                                let granted = try await self.remoteWindow.consume(upTo: desired)
+                                let end = offset + granted
                                 let slice = Data(chunk[offset..<end])
                                 var msg = Data([94]) // SSH_MSG_CHANNEL_DATA
-                                msg.appendBigEndian(self.remoteChannelID)
+                                msg.appendBigEndian(remoteChannelID)
                                 msg.appendSSHString(slice)
                                 try await self.outbound.sendPacket(msg)
                                 offset = end
@@ -525,6 +755,16 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
                             let packet = try await self.readNextNonIgnorePacket()
                             guard let msgType = packet.first else { break }
                             switch msgType {
+                            case 20: // SSH_MSG_KEXINIT (server-initiated rekey)
+                                sshLog.info("Server initiated SSH rekey (SSH_MSG_KEXINIT); closing tunnel cleanly for reconnect")
+                                self.recordErrorAndStop(.rekeyRequired)
+                                return
+                            case 93: // SSH_MSG_CHANNEL_WINDOW_ADJUST
+                                var r = SSHBinaryReader(data: packet, offset: 1)
+                                _ = r.readUInt32() // recipient channel
+                                if let delta = r.readUInt32(), delta > 0 {
+                                    self.remoteWindow.add(delta)
+                                }
                             case 94: // SSH_MSG_CHANNEL_DATA
                                 var r = SSHBinaryReader(data: packet, offset: 1)
                                 _ = r.readUInt32() // recipient channel
@@ -533,7 +773,7 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
                                     bytesSinceWindowAdjust &+= UInt32(payload.count)
                                     if bytesSinceWindowAdjust >= 512 * 1024 {
                                         var adj = Data([93]) // SSH_MSG_CHANNEL_WINDOW_ADJUST
-                                        adj.appendBigEndian(self.remoteChannelID)
+                                        adj.appendBigEndian(remoteChannelID)
                                         adj.appendBigEndian(bytesSinceWindowAdjust)
                                         try await self.outbound.sendPacket(adj)
                                         bytesSinceWindowAdjust = 0
@@ -552,6 +792,14 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
                     self.stop()
                 }
             }
+        }
+        let shouldCancel = lifecycle.withLock { state -> Bool in
+            if state.isStopped { return true }
+            state.pumpTask = task
+            return false
+        }
+        if shouldCancel {
+            task.cancel()
         }
     }
 
@@ -600,7 +848,7 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
         seed.append(kEncoded)
         seed.append(h)
         seed.append(UInt8(letter.asciiValue!))
-        seed.append(sessionID)
+        seed.append(inbound.sessionID)
         var block = Data(SHA256.hash(data: seed))
         result.append(block)
         while result.count < length {
@@ -630,19 +878,19 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
             throw SSHTunnelError.handshakeFailed("invalid SSH packet length \(packetLen)")
         }
 
-        if !isInboundEncrypted {
+        if !inbound.isInboundEncrypted {
             let body = try await readExact(packetLen)
             let padLen = Int(body[0])
             let payloadLen = packetLen - 1 - padLen
             guard payloadLen >= 0 else { throw SSHTunnelError.handshakeFailed("invalid SSH padding") }
             return Data(body[1..<(1 + payloadLen)])
         } else {
-            guard let key = s2cKey else { throw SSHTunnelError.closed }
+            guard let key = inbound.s2cKey else { throw SSHTunnelError.closed }
             let cipherAndTag = try await readExact(packetLen + 16)
             let ciphertext = cipherAndTag.prefix(packetLen)
             let tag = cipherAndTag.suffix(16)
-            let nonce = try AES.GCM.Nonce(data: s2cIV)
-            incrementGCMNonce(&s2cIV)
+            let nonce = try AES.GCM.Nonce(data: inbound.s2cIV)
+            incrementGCMNonce(&inbound.s2cIV)
             let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
             let plain = try AES.GCM.open(box, using: key, authenticating: lenBytes)
             let padLen = Int(plain[0])
@@ -704,82 +952,107 @@ public final class SSHTunnelForwarder: @unchecked Sendable {
     }
 
     private func connectNW(_ conn: NWConnection, timeoutSeconds: Double) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            final class Gate: @unchecked Sendable {
-                private let lock = NSLock()
-                private var done = false
-                private let cont: CheckedContinuation<Void, Error>
-                init(_ cont: CheckedContinuation<Void, Error>) { self.cont = cont }
-                func finish(_ r: Result<Void, Error>) {
-                    lock.lock(); defer { lock.unlock() }
-                    guard !done else { return }
-                    done = true
-                    cont.resume(with: r)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let gate = SSHContinuationGate(cont)
+                if Task.isCancelled {
+                    conn.cancel()
+                    gate.finish(.failure(CancellationError()))
+                    return
                 }
-            }
-            let gate = Gate(cont)
-            conn.stateUpdateHandler = { state in
-                switch state {
-                case .ready: gate.finish(.success(()))
-                case .failed(let e): gate.finish(.failure(SSHTunnelError.connectionFailed(Self.readableSSHError(e))))
-                case .cancelled: gate.finish(.failure(SSHTunnelError.closed))
-                case .waiting(let e):
-                    if case .posix(let code) = e, code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
+                conn.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        gate.finish(.success(()))
+                    case .failed(let e):
                         gate.finish(.failure(SSHTunnelError.connectionFailed(Self.readableSSHError(e))))
+                    case .cancelled:
+                        gate.finish(.failure(SSHTunnelError.closed))
+                    case .waiting(let e):
+                        if case .posix(let code) = e, code == .ECONNREFUSED || code == .EHOSTUNREACH || code == .ENETUNREACH {
+                            gate.finish(.failure(SSHTunnelError.connectionFailed(Self.readableSSHError(e))))
+                        }
+                    default:
+                        break
                     }
-                default: break
+                }
+                conn.start(queue: ioQueue)
+                ioQueue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                    gate.finish(.failure(SSHTunnelError.connectionFailed("connection timed out")))
                 }
             }
-            conn.start(queue: ioQueue)
-            ioQueue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                gate.finish(.failure(SSHTunnelError.connectionFailed("connection timed out")))
-            }
+        } onCancel: {
+            conn.cancel()
         }
         conn.stateUpdateHandler = nil
     }
 
-    private func sendRaw(_ data: Data) async throws {
-        guard let conn = sshConnection else { throw SSHTunnelError.closed }
-        try await sendNW(data, on: conn)
-    }
-
     private func sendNW(_ data: Data, on conn: NWConnection) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            conn.send(content: data, completion: .contentProcessed { err in
-                if let err { cont.resume(throwing: SSHTunnelError.connectionFailed(err.localizedDescription)) }
-                else { cont.resume() }
-            })
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let gate = SSHContinuationGate(cont)
+                if Task.isCancelled {
+                    gate.finish(.failure(CancellationError()))
+                    return
+                }
+                conn.send(content: data, completion: .contentProcessed { err in
+                    if let err {
+                        gate.finish(.failure(SSHTunnelError.connectionFailed(err.localizedDescription)))
+                    } else {
+                        gate.finish(.success(()))
+                    }
+                })
+            }
+        } onCancel: {
+            conn.cancel()
         }
     }
 
     private func readExact(_ count: Int) async throws -> Data {
-        guard let conn = sshConnection else { throw SSHTunnelError.closed }
-        while receiveBuffer.count - receiveCursor < count {
-            if receiveCursor > 65_536 {
-                receiveBuffer = Data(receiveBuffer[receiveCursor...])
-                receiveCursor = 0
+        guard let conn = lifecycle.withLock({ UncheckedBox(value: $0.sshConnection) }).value else {
+            throw SSHTunnelError.closed
+        }
+        while inbound.receiveBuffer.count - inbound.receiveCursor < count {
+            if inbound.receiveCursor > 65_536 {
+                inbound.receiveBuffer = Data(inbound.receiveBuffer[inbound.receiveCursor...])
+                inbound.receiveCursor = 0
             }
             let chunk = try await receiveNWChunk(from: conn)
             guard !chunk.isEmpty else { throw SSHTunnelError.closed }
-            receiveBuffer.append(chunk)
+            inbound.receiveBuffer.append(chunk)
         }
-        let slice = Data(receiveBuffer[receiveCursor..<(receiveCursor + count)])
-        receiveCursor += count
-        if receiveCursor == receiveBuffer.count {
-            receiveBuffer.removeAll(keepingCapacity: true)
-            receiveCursor = 0
+        let start = inbound.receiveCursor
+        let slice = Data(inbound.receiveBuffer[start..<(start + count)])
+        inbound.receiveCursor += count
+        if inbound.receiveCursor == inbound.receiveBuffer.count {
+            inbound.receiveBuffer.removeAll(keepingCapacity: true)
+            inbound.receiveCursor = 0
         }
         return slice
     }
 
     private func receiveNWChunk(from conn: NWConnection) async throws -> Data {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
-                if let error { cont.resume(throwing: SSHTunnelError.connectionFailed(error.localizedDescription)) }
-                else if let data, !data.isEmpty { cont.resume(returning: data) }
-                else if isComplete { cont.resume(throwing: SSHTunnelError.closed) }
-                else { cont.resume(throwing: SSHTunnelError.closed) }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+                let gate = SSHContinuationGate(cont)
+                if Task.isCancelled {
+                    gate.finish(.failure(CancellationError()))
+                    return
+                }
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                    if let error {
+                        gate.finish(.failure(SSHTunnelError.connectionFailed(error.localizedDescription)))
+                    } else if let data, !data.isEmpty {
+                        gate.finish(.success(data))
+                    } else if isComplete {
+                        gate.finish(.failure(SSHTunnelError.closed))
+                    } else {
+                        gate.finish(.failure(SSHTunnelError.closed))
+                    }
+                }
             }
+        } onCancel: {
+            conn.cancel()
         }
     }
 }
