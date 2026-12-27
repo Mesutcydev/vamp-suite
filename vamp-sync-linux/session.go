@@ -222,13 +222,17 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func (s *session) run(reader io.Reader) {
-	d, err := openDesktop()
-	if err != nil {
-		s.mark("capture.display_failed")
-		s.cancel()
-		return
+	var d *xDesktop
+	if s.h.usesX11Desktop() {
+		var err error
+		d, err = openDesktop()
+		if err != nil {
+			s.mark("capture.display_failed")
+			s.cancel()
+			return
+		}
+		defer d.close()
 	}
-	defer d.close()
 	s.input = inputState{d: d, keys: map[int][]int{}, keyRefs: map[int]int{}, buttons: map[int]bool{}}
 	defer func() {
 		s.endCapture()
@@ -325,7 +329,10 @@ func (s *session) run(reader io.Reader) {
 }
 
 func (s *session) available() bool {
-	return s.ctx.Err() == nil && s.h.desktop.active.Load() && s.input.d.unlocked()
+	if s.ctx.Err() != nil || !s.h.desktop.active.Load() {
+		return false
+	}
+	return s.input.d == nil || s.input.d.unlocked()
 }
 
 func (s *session) send(kind, sessionID string, payload any, auth bool) error {
@@ -356,11 +363,17 @@ func (s *session) sendFrame(frame encodedFrame) error {
 	if w == 0 || h == 0 {
 		w, h = s.capture.dimensions()
 	}
-	if s.window != 0 && frame.sourceWidth > 0 && frame.sourceHeight > 0 &&
+	if frame.sourceWidth > 0 && frame.sourceHeight > 0 &&
 		(frame.sourceWidth != s.bounds.Width || frame.sourceHeight != s.bounds.Height) {
-		s.bounds.Width = frame.sourceWidth
-		s.bounds.Height = frame.sourceHeight
+		s.bounds.Width, s.bounds.Height = frame.sourceWidth, frame.sourceHeight
 		s.mark("capture.resized")
+		if s.window == 0 && s.desktop {
+			// The client decodes by the stream size in displayConfigurationChanged;
+			// notify it before the resized keyframe so it can reconfigure its decoder.
+			if err := s.sendDisplayConfiguration("desktop_resized", s.bounds); err != nil {
+				return err
+			}
+		}
 	}
 	s.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	data := videoWire(frame, s.videoSequence+1, time.Since(s.started).Seconds(), w, h)
@@ -390,6 +403,53 @@ func displayLayout(id, name string, g geometry) fields {
 	}}
 }
 
+// desktopBounds resolves the source geometry for a capture target. Without an
+// X11 connection (Wayland portal session) only the full desktop is available and
+// its size comes from the portal stream.
+func (s *session) desktopBounds(window uint32) (geometry, error) {
+	if s.input.d != nil {
+		return s.input.d.bounds(window)
+	}
+	if window == 0 {
+		if g, ok := s.portalGeometry(); ok {
+			return g, nil
+		}
+		return geometry{}, errWaylandUnavailable
+	}
+	return geometry{}, errX11
+}
+
+func (s *session) portalGeometry() (geometry, bool) {
+	if source, ok := s.h.backend.(desktopGeometrySource); ok {
+		return source.DesktopGeometry()
+	}
+	return geometry{}, false
+}
+
+func (s *session) displayState(g geometry) (fields, fields) {
+	layout := displayLayout(desktopID, "Linux Desktop", g)
+	streamWidth, streamHeight := g.Width, g.Height
+	if s.capture != nil {
+		if w, h := s.capture.dimensions(); w > 0 && h > 0 {
+			streamWidth, streamHeight = w, h
+		}
+	}
+	config := fields{"displayID": desktopID, "displayName": "Linux Desktop", "pixelWidth": g.Width, "pixelHeight": g.Height,
+		"logicalWidth": g.Width, "logicalHeight": g.Height, "backingScaleFactor": 1, "originX": 0, "originY": 0,
+		"rotation": 0, "isMain": true, "isActive": true,
+		"captureRect": layout["virtualBounds"], "streamWidth": streamWidth, "streamHeight": streamHeight}
+	return layout, config
+}
+
+func (s *session) sendDisplayConfiguration(reason string, g geometry) error {
+	layout, config := s.displayState(g)
+	message := fields{"sessionID": s.id, "configuration": config, "layout": layout, "changedAt": wireTime()}
+	if reason != "" {
+		message["reason"] = reason
+	}
+	return s.send("displayConfigurationChanged", s.id, message, false)
+}
+
 func (s *session) publishStatus() error {
 	mode := "viewOnly"
 	if s.h.input {
@@ -398,12 +458,16 @@ func (s *session) publishStatus() error {
 	status := fields{"hostID": s.h.id.peer.ID, "connectionState": "connected", "activeSessionID": s.id,
 		"sessionMode": mode, "supportsRemoteUnlock": false, "lockState": "unlockedActiveSession"}
 	if s.desktop {
-		g, err := s.input.d.bounds(0)
+		g, err := s.desktopBounds(0)
 		if err != nil {
-			return err
+			if s.input.d != nil {
+				return err
+			}
+			// The Wayland portal reports the stream size once capture starts.
+		} else {
+			status["displayLayout"] = displayLayout(desktopID, "Linux Desktop", g)
+			status["selectedDisplayID"] = desktopID
 		}
-		status["displayLayout"] = displayLayout(desktopID, "Linux Desktop", g)
-		status["selectedDisplayID"] = desktopID
 	}
 	return s.send("hostStatus", s.id, status, false)
 }
@@ -413,9 +477,15 @@ func (s *session) configureCapture(window uint32) (encodedFrame, error) {
 	if !s.available() {
 		return encodedFrame{}, errX11
 	}
-	g, err := s.input.d.bounds(window)
+	g, err := s.desktopBounds(window)
 	if err != nil {
-		return encodedFrame{}, err
+		if s.input.d != nil || window != 0 {
+			return encodedFrame{}, err
+		}
+		// A Wayland portal session may not know the screen size until the
+		// ScreenCast stream starts. Use a placeholder and take the real source
+		// size from the first encoded frame.
+		g = geometry{Width: 1920, Height: 1080}
 	}
 	s.mark("capture.starting")
 	var c *capture
@@ -439,10 +509,14 @@ func (s *session) configureCapture(window uint32) (encodedFrame, error) {
 		s.mark("capture.first_frame_failed")
 		return encodedFrame{}, errX11
 	}
+	if frame.sourceWidth > 0 && frame.sourceHeight > 0 &&
+		(frame.sourceWidth != g.Width || frame.sourceHeight != g.Height) {
+		g = geometry{Width: frame.sourceWidth, Height: frame.sourceHeight}
+	}
 	s.capture, s.window, s.bounds = c, window, g
 	s.resumeWindow = window
 	title := "Linux Desktop"
-	if window != 0 {
+	if window != 0 && s.input.d != nil {
 		title = s.input.d.windowTitle(window)
 	}
 	if title == "" {
@@ -468,17 +542,7 @@ func (s *session) desktopCapture() error {
 	if err != nil {
 		return err
 	}
-	g := s.bounds
-	layout := displayLayout(desktopID, "Linux Desktop", g)
-	config := fields{"displayID": desktopID, "displayName": "Linux Desktop", "pixelWidth": g.Width, "pixelHeight": g.Height,
-		"logicalWidth": g.Width, "logicalHeight": g.Height, "backingScaleFactor": 1, "originX": 0, "originY": 0,
-		"rotation": 0, "isMain": true, "isActive": true,
-		"captureRect": layout["virtualBounds"]}
-	if s.capture != nil {
-		dstW, dstH := s.capture.dimensions()
-		config["streamWidth"], config["streamHeight"] = dstW, dstH
-	}
-	if err := s.send("displayConfigurationChanged", s.id, fields{"sessionID": s.id, "configuration": config, "layout": layout, "changedAt": wireTime()}, false); err != nil {
+	if err := s.sendDisplayConfiguration("", s.bounds); err != nil {
 		return err
 	}
 	return s.sendFrame(frame)
@@ -540,7 +604,7 @@ func (s *session) handle(c control) error {
 	}
 	switch c.Kind {
 	case "inputCommand":
-		if !s.h.input || s.capture == nil || s.input.inject(s.window, s.bounds, s.id, s.display(), c.Payload) != nil {
+		if !s.h.input || s.input.d == nil || s.capture == nil || s.input.inject(s.window, s.bounds, s.id, s.display(), c.Payload) != nil {
 			s.inputRejected++
 		} else {
 			s.inputAccepted++
@@ -682,7 +746,7 @@ func (s *session) switchTarget(req request) error {
 	}
 	window := strconv.FormatUint(uint64(windowID), 10)
 
-	if s.h.input {
+	if s.h.input && s.input.d != nil {
 		s.endCapture()
 		s.input.d.activate(windowID)
 		req.SizingMode = s.resizeWindow(req, windowID)
@@ -717,6 +781,9 @@ func (s *session) targetResult(req request, status, reason string, start float64
 
 func (s *session) resizeWindow(req request, id uint32) string {
 	d := s.input.d
+	if d == nil {
+		return ""
+	}
 	current, err := d.bounds(id)
 	if err != nil {
 		return ""
@@ -766,7 +833,7 @@ func (s *session) resizeWindow(req request, id uint32) string {
 func (s *session) closeApplication(req request) error {
 	result := fields{"bundleIdentifier": req.Bundle, "status": "rejected",
 		"reason": "The window could not be closed remotely.", "completedAt": wireTime()}
-	if s.h.input && time.Since(s.lastSwitch) >= 500*time.Millisecond {
+	if s.h.input && s.input.d != nil && time.Since(s.lastSwitch) >= 500*time.Millisecond {
 		s.lastSwitch = time.Now()
 		list, err := s.inventory()
 		if err == nil {

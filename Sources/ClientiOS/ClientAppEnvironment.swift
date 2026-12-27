@@ -27,7 +27,7 @@ final class ClientAppEnvironment: ObservableObject {
     let signalingService: any SessionCoordinatorSignaling
     let webRTCSessionManager: any WebRTCSessionManaging
     let eventLogStore: any EventLogStoreProtocol
-    let peerConnectionProvider: LANPeerConnectionProvider
+    let peerConnectionProvider: any PeerConnectionProviding
     let hostBrowser: any BonjourDiscoveryBrowsing
     let sharedHostsViewModel: HostsListViewModel
     let displayLayoutViewModel: DisplayLayoutViewModel
@@ -62,7 +62,7 @@ final class ClientAppEnvironment: ObservableObject {
         signalingService: any SessionCoordinatorSignaling,
         webRTCSessionManager: any WebRTCSessionManaging,
         eventLogStore: any EventLogStoreProtocol,
-        peerConnectionProvider: LANPeerConnectionProvider,
+        peerConnectionProvider: any PeerConnectionProviding,
         hostBrowser: any BonjourDiscoveryBrowsing,
         displayLayoutViewModel: DisplayLayoutViewModel,
         trustedPeerStore: any TrustedPeerStoreProtocol,
@@ -172,7 +172,9 @@ final class ClientAppEnvironment: ObservableObject {
         let browser = BonjourHostDiscoveryBrowser()
         let signalingService = BonjourSignalingService()
         signalingService.identityService = cryptoIdentity
-        let peerConnectionProvider = LANPeerConnectionProvider()
+        let provider = QUICPeerConnectionProvider(fallbackProvider: LANPeerConnectionProvider())
+        provider.preferQUIC = true
+        let peerConnectionProvider: any PeerConnectionProviding = provider
         let webRTCSessionManager = WebRTCSessionManager(peerConnectionProvider: peerConnectionProvider)
         let displayLayoutViewModel = DisplayLayoutViewModel()
         let eventLogStore = PersistentEventLogStore()

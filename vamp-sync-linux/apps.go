@@ -40,6 +40,9 @@ func (a *launchApps) Set(value string) error {
 }
 
 func (s *session) inventory() ([]application, error) {
+	if s.input.d == nil {
+		return nil, errX11
+	}
 	list, err := s.input.d.windows()
 	if err != nil || len(s.h.apps) == 0 {
 		return list, err

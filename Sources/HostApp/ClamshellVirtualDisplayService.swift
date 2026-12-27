@@ -17,6 +17,9 @@ final class ClamshellVirtualDisplayService: ObservableObject {
     @Published private(set) var isActive = false
     @Published private(set) var activeDisplayID: UInt32?
     @Published private(set) var activeProfile: VirtualDisplayProfilePreset = .widescreen16x9
+    /// Preset the host menu chose; used whenever the display is activated without an
+    /// explicit preset (toggle on, launch restore, session start).
+    var preferredPreset: VirtualDisplayProfilePreset = .widescreen16x9
     @Published private(set) var activePixelSize: (width: Int, height: Int) = (3840, 2160)
     @Published private(set) var activeScaleFactor: Double = 2.0
     @Published private(set) var lastStatusMessage: String?
@@ -69,7 +72,8 @@ final class ClamshellVirtualDisplayService: ObservableObject {
         #endif
     }
 
-    func activate(preset: VirtualDisplayProfilePreset = .widescreen16x9) {
+    func activate(preset: VirtualDisplayProfilePreset? = nil) {
+        let preset = preset ?? preferredPreset
         let request = VirtualDisplayProfileRequest(
             sessionID: UUID(),
             preset: preset,

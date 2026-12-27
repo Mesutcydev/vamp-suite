@@ -8,12 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
-	"time"
 )
 
 type sessionBackend string
@@ -23,13 +20,7 @@ const (
 	backendWayland sessionBackend = "wayland"
 )
 
-var (
-	errWaylandUnavailable = errors.New("Wayland capture backend is unavailable")
-	errPortalDenied       = errors.New("XDG Desktop Portal ScreenCast request was denied or invalid")
-	portalHandlePattern   = regexp.MustCompile(`/org/freedesktop/portal/desktop/[a-zA-Z0-9_/-]+`)
-	portalStreamPattern   = regexp.MustCompile(`\(\s*uint32\s+([0-9]+)\s*,\s*\{([^{}]*)\}\s*\)`)
-	portalSizePattern     = regexp.MustCompile(`'size'\s*:\s*<\(\s*([0-9]+)\s*,\s*([0-9]+)\s*\)>`)
-)
+var errWaylandUnavailable = errors.New("Wayland capture backend is unavailable")
 
 func detectSessionBackend(getenv func(string) string) sessionBackend {
 	sessionType := strings.ToLower(strings.TrimSpace(getenv("XDG_SESSION_TYPE")))
@@ -115,124 +106,6 @@ func probeWaylandDependencies(env waylandProbeEnv) waylandDependencies {
 	return deps
 }
 
-type portalStream struct {
-	nodeID uint32
-	width  int
-	height int
-}
-
-type portalScreenCast interface {
-	Open(ctx context.Context) (portalStream, error)
-	Close()
-}
-
-type gdbusPortalScreenCast struct {
-	gdbus         string
-	sessionHandle string
-	mu            sync.Mutex
-}
-
-func (p *gdbusPortalScreenCast) Open(ctx context.Context) (portalStream, error) {
-	token := fmt.Sprintf("vamp_%d", time.Now().UnixNano())
-	// 1. CreateSession
-	createOut, err := exec.CommandContext(ctx, p.gdbus, "call", "--session",
-		"--dest", "org.freedesktop.portal.Desktop",
-		"--object-path", "/org/freedesktop/portal/desktop",
-		"--method", "org.freedesktop.portal.ScreenCast.CreateSession",
-		fmt.Sprintf("{'handle_token': <'%s'>, 'session_handle_token': <'%s_s'>}", token, token),
-	).Output()
-	if err != nil {
-		return portalStream{}, errPortalDenied
-	}
-	sessionHandle, err := parsePortalHandle(string(createOut))
-	if err != nil {
-		return portalStream{}, err
-	}
-	p.mu.Lock()
-	p.sessionHandle = sessionHandle
-	p.mu.Unlock()
-
-	// 2. SelectSources (monitor or window, embedded cursor)
-	if _, err := exec.CommandContext(ctx, p.gdbus, "call", "--session",
-		"--dest", "org.freedesktop.portal.Desktop",
-		"--object-path", "/org/freedesktop/portal/desktop",
-		"--method", "org.freedesktop.portal.ScreenCast.SelectSources",
-		sessionHandle,
-		fmt.Sprintf("{'handle_token': <'%s_sel'>, 'types': <uint32 3>, 'cursor_mode': <uint32 2>, 'multiple': <false>}", token),
-	).Output(); err != nil {
-		p.Close()
-		return portalStream{}, errPortalDenied
-	}
-
-	// 3. Start ScreenCast session
-	startOut, err := exec.CommandContext(ctx, p.gdbus, "call", "--session",
-		"--dest", "org.freedesktop.portal.Desktop",
-		"--object-path", "/org/freedesktop/portal/desktop",
-		"--method", "org.freedesktop.portal.ScreenCast.Start",
-		sessionHandle, "",
-		fmt.Sprintf("{'handle_token': <'%s_start'>}", token),
-	).Output()
-	if err != nil {
-		p.Close()
-		return portalStream{}, errPortalDenied
-	}
-	stream, err := parsePortalStreams(string(startOut))
-	if err != nil {
-		p.Close()
-		return portalStream{}, err
-	}
-	return stream, nil
-}
-
-func (p *gdbusPortalScreenCast) Close() {
-	p.mu.Lock()
-	handle := p.sessionHandle
-	p.sessionHandle = ""
-	p.mu.Unlock()
-	if handle == "" || p.gdbus == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = exec.CommandContext(ctx, p.gdbus, "call", "--session",
-		"--dest", "org.freedesktop.portal.Desktop",
-		"--object-path", handle,
-		"--method", "org.freedesktop.portal.Session.Close",
-	).Run()
-}
-
-func parsePortalHandle(output string) (string, error) {
-	match := portalHandlePattern.FindString(output)
-	if match == "" {
-		return "", errPortalDenied
-	}
-	return match, nil
-}
-
-func parsePortalStreams(output string) (portalStream, error) {
-	target := output
-	if _, rest, ok := strings.Cut(output, "'streams'"); ok {
-		target = rest
-	}
-	match := portalStreamPattern.FindStringSubmatch(target)
-	if len(match) < 3 {
-		return portalStream{}, errPortalDenied
-	}
-	nodeID, err := strconv.ParseUint(match[1], 10, 32)
-	if err != nil || nodeID == 0 {
-		return portalStream{}, errPortalDenied
-	}
-	stream := portalStream{nodeID: uint32(nodeID)}
-	if sizeMatch := portalSizePattern.FindStringSubmatch(match[2]); len(sizeMatch) == 3 {
-		w, errW := strconv.Atoi(sizeMatch[1])
-		h, errH := strconv.Atoi(sizeMatch[2])
-		if errW == nil && errH == nil && w > 0 && h > 0 {
-			stream.width, stream.height = w, h
-		}
-	}
-	return stream, nil
-}
-
 func pipewireSourceArgs(nodeID uint32, width, height int) []string {
 	caps := "video/x-raw,format=BGRx,framerate=24/1"
 	if width > 0 && height > 0 {
@@ -253,6 +126,20 @@ type waylandCaptureBackend struct {
 	encoder  videoEncoder
 	portal   func() portalScreenCast
 	fallback captureBackend
+	geometry atomic.Pointer[geometry]
+}
+
+// desktopGeometrySource is implemented by capture backends that know the
+// desktop pixel size without an X11 connection.
+type desktopGeometrySource interface {
+	DesktopGeometry() (geometry, bool)
+}
+
+func (b *waylandCaptureBackend) DesktopGeometry() (geometry, bool) {
+	if g := b.geometry.Load(); g != nil && g.Width > 0 && g.Height > 0 {
+		return *g, true
+	}
+	return geometry{}, false
 }
 
 func newWaylandCaptureBackend(ffmpeg string, encoder videoEncoder, fallback captureBackend) *waylandCaptureBackend {
@@ -304,6 +191,7 @@ func (b *waylandCaptureBackend) Start(ctx context.Context, target uint32, g geom
 		portal.Close()
 		return nil, errWaylandUnavailable
 	}
+	b.geometry.Store(&geometry{Width: srcW, Height: srcH})
 	dstW, dstH := dimensions(geometry{Width: srcW, Height: srcH}, preset)
 	if dstW == 0 {
 		portal.Close()
@@ -460,4 +348,35 @@ func selectCaptureBackend(getenv func(string) string, ffmpeg string, enc videoEn
 		return nil, false, errWaylandUnavailable
 	}
 	return x11, false, nil
+}
+
+// chooseSessionDesktop selects the capture backend for a session. On Wayland it
+// prefers the portal backend and does not probe X11 while the portal is usable.
+// X11 is considered only when the portal is unavailable, an X11 display is
+// present, and the caller's readiness check confirms X11 is actually usable.
+func chooseSessionDesktop(getenv func(string) string, ffmpeg string, enc videoEncoder, hasDisplay bool, wayland *waylandCaptureBackend, x11Ready func() bool) (captureBackend, bool, error) {
+	if detectSessionBackend(getenv) == backendWayland {
+		backend, fellBack, err := selectCaptureBackend(getenv, ffmpeg, enc, wayland, false)
+		if err == nil {
+			return backend, fellBack, nil
+		}
+		if hasDisplay && (x11Ready == nil || x11Ready()) {
+			if fallback, fallbackFell, fallbackErr := selectCaptureBackend(getenv, ffmpeg, enc, wayland, true); fallbackErr == nil {
+				return fallback, fallbackFell, nil
+			}
+		}
+		return nil, false, err
+	}
+	return selectCaptureBackend(getenv, ffmpeg, enc, wayland, hasDisplay)
+}
+
+// sessionUsesX11Desktop reports whether a session with the selected backend
+// needs a native X11 display for bounds, window enumeration and input. A Wayland
+// portal backend must not open X11.
+func sessionUsesX11Desktop(backend captureBackend) bool {
+	return backend == nil || backend.Name() == string(backendX11)
+}
+
+func (h *host) usesX11Desktop() bool {
+	return sessionUsesX11Desktop(h.backend)
 }

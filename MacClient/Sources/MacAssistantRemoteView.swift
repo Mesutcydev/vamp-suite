@@ -97,7 +97,41 @@ struct MacAssistantRemoteView: View {
             if model.connected?.status.ready == true {
                 beginSessionActivity()
             }
+            registerActiveTransport()
         }
+        .onDisappear {
+            ActiveTransportRegistry.shared.unregister(id: transportRegistrationID)
+        }
+    }
+
+    private var transportRegistrationID: String {
+        "assistant-mac-\(ObjectIdentifier(model).hashValue)"
+    }
+
+    private func registerActiveTransport() {
+        let id = transportRegistrationID
+        let modelRef = model
+        let rendererRef = renderer
+        ActiveTransportRegistry.shared.register(
+            id: id,
+            kind: .assistant,
+            snapshotProvider: { [weak modelRef, weak rendererRef] in
+                guard let modelRef, let connected = modelRef.connected else { return nil }
+                let streaming = rendererRef?.isReceiving ?? false
+                return ActiveRemoteSessionSummary(
+                    id: id,
+                    transport: .assistant,
+                    hostName: connected.displayName,
+                    isStreamingVideo: streaming,
+                    isConnectingOrReconnecting: !streaming,
+                    isViewOnly: false,
+                    startedAt: nil
+                )
+            },
+            disconnectHandler: { [weak modelRef] _ in
+                modelRef?.disconnect()
+            }
+        )
     }
 
     private func stream(_ session: MacAssistantSession.ConnectedSession) -> some View {

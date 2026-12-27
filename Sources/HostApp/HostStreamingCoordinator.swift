@@ -38,17 +38,21 @@ final class HostStreamingCoordinator: ObservableObject {
     private var videoChannelObserverTask: Task<Void, Never>?
     private var diagnosticsTask: Task<Void, Never>?
     private var videoChannelIsOpen = false
+    /// Shared with HostAppEnvironment so Connection Diagnostics observes real stage timings.
+    var frameLatencyTracker: FrameLatencyTracker?
 
     init(
         encoderPipeline: any EncoderPipelineProtocol,
         webRTCSessionManager: any WebRTCSessionManaging,
         eventLogStore: any EventLogStoreProtocol,
-        recordingService: SessionRecordingService
+        recordingService: SessionRecordingService,
+        frameLatencyTracker: FrameLatencyTracker? = nil
     ) {
         self.encoderPipeline = encoderPipeline
         self.webRTCSessionManager = webRTCSessionManager
         self.eventLogStore = eventLogStore
         self.recordingService = recordingService
+        self.frameLatencyTracker = frameLatencyTracker
     }
 
     // MARK: - Start / Stop
@@ -61,6 +65,7 @@ final class HostStreamingCoordinator: ObservableObject {
         phase = .awaitingConnection
 
         let bridge = EncoderToTransportBridge()
+        bridge.frameLatencyTracker = frameLatencyTracker
         transportBridge = bridge
         encoderPipeline.setEncodedFrameReceiver(bridge)
 

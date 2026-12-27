@@ -51,6 +51,21 @@ struct VampVisionHubView: View {
         .sheet(isPresented: $showingManualSheet) {
             manualConnectionSheet
         }
+        .sheet(item: pendingConfirmationBinding) { confirmation in
+            VampVisionHostConfirmationView(confirmation: confirmation)
+                .environmentObject(store)
+        }
+    }
+
+    private var pendingConfirmationBinding: Binding<VampVisionPendingHostConfirmation?> {
+        Binding(
+            get: { store.pendingHostConfirmation },
+            set: { newValue in
+                if newValue == nil, store.pendingHostConfirmation != nil {
+                    store.cancelPendingHostConfirmation()
+                }
+            }
+        )
     }
 
     @ViewBuilder
@@ -66,6 +81,14 @@ struct VampVisionHubView: View {
                     Text("\(endpoint.hostname):\(endpoint.port)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let trusted = store.trustedRecord(for: endpoint) {
+                        Label(
+                            "Trusted · \(trusted.fingerprint.prefix(8))…",
+                            systemImage: "checkmark.shield.fill"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                    }
                 }
                 Spacer()
                 if isConnected {
@@ -75,6 +98,13 @@ struct VampVisionHubView: View {
             }
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(role: .destructive) {
+                store.forgetTrustedHost(endpoint)
+            } label: {
+                Label("Forget Trusted Mac", systemImage: "shield.slash")
+            }
+        }
     }
 
     @ViewBuilder
@@ -104,6 +134,13 @@ struct VampVisionHubView: View {
             .navigationTitle(host.metadata.displayName)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if store.trustedRecord(for: host) != nil {
+                        Button(role: .destructive) {
+                            store.forgetTrustedHost(host)
+                        } label: {
+                            Label("Forget Trust", systemImage: "shield.slash")
+                        }
+                    }
                     Button {
                         store.refreshApplicationList()
                     } label: {

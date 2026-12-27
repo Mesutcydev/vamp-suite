@@ -131,6 +131,34 @@ struct BeetCodeRemoteView: View {
         _input = StateObject(wrappedValue: BeetCodeRemoteInputController(client: session.client))
     }
 
+    /// Registers with `ActiveTransportRegistry` so the Declared Age Range gate and
+    /// usage-cap paths can tear down this Assistant session like a Vamp Sync one.
+    private var transportRegistrationID: String { "assistant-ios-\(session.address)" }
+
+    private func registerActiveTransport() {
+        let id = transportRegistrationID
+        let rendererRef = renderer
+        let hostName = session.displayName
+        ActiveTransportRegistry.shared.register(
+            id: id,
+            kind: .assistant,
+            snapshotProvider: { [weak rendererRef] in
+                guard let rendererRef else { return nil }
+                let streaming = rendererRef.isReceiving
+                return ActiveRemoteSessionSummary(
+                    id: id,
+                    transport: .assistant,
+                    hostName: hostName,
+                    isStreamingVideo: streaming,
+                    isConnectingOrReconnecting: !streaming,
+                    isViewOnly: false,
+                    startedAt: nil
+                )
+            },
+            disconnectHandler: { _ in onClose() }
+        )
+    }
+
     var body: some View {
         Group {
             if session.status.ready {
@@ -149,6 +177,8 @@ struct BeetCodeRemoteView: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
+        .onAppear { registerActiveTransport() }
+        .onDisappear { ActiveTransportRegistry.shared.unregister(id: transportRegistrationID) }
         .task(id: streamTaskID) {
             guard session.status.ready, scenePhase == .active else { return }
             input.isEnabled = false

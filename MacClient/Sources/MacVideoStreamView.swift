@@ -4,6 +4,7 @@ import AVFoundation
 import Combine
 import CoreMedia
 import SharedModels
+import SharedProtocol
 import SharedUtilities
 import SwiftUI
 
@@ -197,10 +198,14 @@ struct MacVideoStreamView: NSViewRepresentable {
     let input: any MacRemoteInputHandling
     var isInputEnabled: Bool
     var usesLocalCursor: Bool
+    var remoteCursorShape: CursorShape = .arrow
     var displayMode: DisplayMappingEngine.DisplayMode = .fitDisplay
     var onKeyboardFocusChange: (Bool) -> Void = { _ in }
     var keepsDisplayShortcutsLocal = true
     var systemShortcutCaptureEnabled = false
+    /// Client-side laser pointer: a glowing dot/trail that follows the local pointer.
+    /// Visual only — it sits above the video, never sends input, and is off by default.
+    var laserPointerEnabled = false
     var onSystemShortcutCaptureDisengaged: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -213,8 +218,10 @@ struct MacVideoStreamView: NSViewRepresentable {
         view.input = input
         view.isInputEnabled = isInputEnabled
         view.usesLocalCursor = usesLocalCursor
+        view.remoteCursorShape = remoteCursorShape
         view.displayMode = displayMode
         view.systemShortcutCaptureEnabled = systemShortcutCaptureEnabled
+        view.laserPointerEnabled = laserPointerEnabled
         input.isEnabled = isInputEnabled
         input.updateDisplayMode(displayMode)
         syncRendererSubscription(renderer, in: view, coordinator: context.coordinator)
@@ -227,8 +234,10 @@ struct MacVideoStreamView: NSViewRepresentable {
         nsView.onSystemShortcutCaptureDisengaged = onSystemShortcutCaptureDisengaged
         nsView.isInputEnabled = isInputEnabled
         nsView.usesLocalCursor = usesLocalCursor
+        nsView.remoteCursorShape = remoteCursorShape
         nsView.displayMode = displayMode
         nsView.systemShortcutCaptureEnabled = systemShortcutCaptureEnabled
+        nsView.laserPointerEnabled = laserPointerEnabled
         // Keep the controller's own gate in sync so any coalesced send path is
         // also suppressed in view-only mode, not just the event handlers.
         input.isEnabled = isInputEnabled
@@ -288,6 +297,11 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
     var systemShortcutCaptureEnabled = false {
         didSet {
             guard oldValue != systemShortcutCaptureEnabled else { return }
+            if systemShortcutCaptureEnabled, MacDistributionPolicy.allowsRemoteChanges,
+               !MacSystemShortcutTap.hasAccessibilityPermission {
+                // Prompt instead of silently failing below and flipping the toggle back off.
+                _ = MacSystemShortcutTap.requestAccessibilityPermission()
+            }
             reconcileSystemShortcutTap()
         }
     }
@@ -368,6 +382,10 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
             return
         }
         if !MacSystemShortcutTap.shared.isRunning {
+            // Without Accessibility the tap cannot start. The toggle prompted above; keep
+            // the preference on and retry when the app becomes active again (after the user
+            // grants permission in System Settings) instead of silently turning it back off.
+            guard MacSystemShortcutTap.hasAccessibilityPermission else { return }
             let started = MacSystemShortcutTap.shared.start(
                 for: self,
                 isEnabled: { [weak self] in
@@ -387,6 +405,61 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
     var usesLocalCursor = false {
         didSet {
             if usesLocalCursor { setLocalCursorHidden(false) }
+        }
+    }
+    /// Host-reported cursor shape (negotiated `supportsCursorShape`). Applied to the local
+    /// cursor when cursorless capture means the client shows its own pointer over the stream.
+    var remoteCursorShape: CursorShape = .arrow {
+        didSet {
+            guard oldValue != remoteCursorShape else { return }
+            if usesLocalCursor, window?.isKeyWindow == true {
+                Self.nsCursor(for: remoteCursorShape).set()
+            }
+        }
+    }
+    /// Client-side laser pointer. Draws a glowing red dot and short fading trail above
+    /// the video at the local pointer's position. It is purely visual: the overlay
+    /// ignores hit testing and the session's input path is untouched whether it is on
+    /// or off (hover tracking still runs in View Only, where no input is sent).
+    var laserPointerEnabled = false {
+        didSet {
+            guard oldValue != laserPointerEnabled else { return }
+            laserOverlay.isActive = laserPointerEnabled && window != nil
+            if !laserPointerEnabled {
+                laserOverlay.reset()
+            } else if let window {
+                // Show the dot at the pointer's current position right away, without
+                // waiting for the next mouse-moved event.
+                let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                if bounds.contains(point) { updateLaserPointer(at: point) }
+            }
+        }
+    }
+    private let laserOverlay = MacLaserPointerOverlayView(frame: .zero)
+
+    private func updateLaserPointer(at point: CGPoint) {
+        guard laserPointerEnabled else { return }
+        // Follow the picture itself; hide the dot over letterbox bars / black fill.
+        let insideContent = input?.containsRemoteContent(point) ?? true
+        laserOverlay.move(to: insideContent ? point : nil)
+    }
+    private static func nsCursor(for shape: CursorShape) -> NSCursor {
+        switch shape {
+        case .arrow: return .arrow
+        case .ibeam: return .iBeam
+        case .pointingHand: return .pointingHand
+        case .resizeLeftRight: return .resizeLeftRight
+        case .resizeUpDown: return .resizeUpDown
+        case .closedHand: return .closedHand
+        case .openHand: return .openHand
+        case .crosshair: return .crosshair
+        }
+    }
+    override func cursorUpdate(with event: NSEvent) {
+        if usesLocalCursor {
+            Self.nsCursor(for: remoteCursorShape).set()
+        } else {
+            super.cursorUpdate(with: event)
         }
     }
     var displayMode: DisplayMappingEngine.DisplayMode = .fitDisplay {
@@ -419,6 +492,9 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
         displayLayer.videoGravity = .resizeAspect
         VideoLayerPresenter.configureControlTimebase(for: displayLayer)
         layer?.addSublayer(displayLayer)
+        laserOverlay.frame = bounds
+        laserOverlay.autoresizingMask = [.width, .height]
+        addSubview(laserOverlay)
         updateVideoGravity()
     }
 
@@ -446,6 +522,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
         super.layout()
         notifyGeometry()
         layoutDisplayLayer()
+        laserOverlay.frame = bounds
     }
 
     /// Positions the video layer for the current display mode. In `.actualSize`
@@ -496,6 +573,8 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
         displayLayer.contentsScale = window?.backingScaleFactor ?? displayLayer.contentsScale
         notifyGeometry()
         window?.makeFirstResponder(self)
+        laserOverlay.isActive = laserPointerEnabled && window != nil
+        if window == nil { laserOverlay.reset() }
         if let window {
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
                          NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
@@ -527,10 +606,16 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
                     }
                 })
             }
-            for appName in [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification] {
+            for appName in [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification, NSApplication.didBecomeActiveNotification] {
                 focusObservers.append(NotificationCenter.default.addObserver(forName: appName, object: NSApp, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
+                        if appName == NSApplication.didBecomeActiveNotification {
+                            // User may have just returned from System Settings after granting
+                            // Accessibility for system-shortcut capture.
+                            self.reconcileSystemShortcutTap()
+                            return
+                        }
                         self.releaseAllHeldInput()
                         self.setLocalCursorHidden(false)
                         self.reportKeyboardFocus(focused: false)
@@ -628,6 +713,8 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             setLocalCursorHidden(false)
+            laserOverlay.isActive = false
+            laserOverlay.reset()
         }
     }
 
@@ -646,6 +733,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
 
     override func mouseMoved(with event: NSEvent) {
         let point = viewPoint(for: event)
+        updateLaserPointer(at: point)
         guard isInputEnabled else {
             setLocalCursorHidden(false)
             return
@@ -657,36 +745,40 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
 
     override func mouseExited(with event: NSEvent) {
         setLocalCursorHidden(false)
+        laserOverlay.move(to: nil)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        let point = viewPoint(for: event)
+        updateLaserPointer(at: point)
         guard isInputEnabled else {
             setLocalCursorHidden(false)
             return
         }
-        let point = viewPoint(for: event)
         input?.pointerMoved(to: point)
         let insideContent = input?.containsRemoteContent(point) == true
         setLocalCursorHidden(!usesLocalCursor && insideContent)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        let point = viewPoint(for: event)
+        updateLaserPointer(at: point)
         guard isInputEnabled else {
             setLocalCursorHidden(false)
             return
         }
-        let point = viewPoint(for: event)
         input?.pointerMoved(to: point)
         let insideContent = input?.containsRemoteContent(point) == true
         setLocalCursorHidden(!usesLocalCursor && insideContent)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
+        let point = viewPoint(for: event)
+        updateLaserPointer(at: point)
         guard isInputEnabled else {
             setLocalCursorHidden(false)
             return
         }
-        let point = viewPoint(for: event)
         input?.pointerMoved(to: point)
         let insideContent = input?.containsRemoteContent(point) == true
         setLocalCursorHidden(!usesLocalCursor && insideContent)
@@ -732,6 +824,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
     private func handleButton(_ button: MouseButton, isDown: Bool, event: NSEvent) {
         let point = viewPoint(for: event)
         lastPointerPoint = point
+        updateLaserPointer(at: point)
         if isDown {
             guard isInputEnabled else { return }
             if event.clickCount == 2 {
@@ -917,5 +1010,219 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
         case 63: return .function
         default: return nil
         }
+    }
+}
+
+/// Read-only laser pointer overlay for the macOS stream surface.
+///
+/// Draws a glowing red dot with a short fading trail at the local pointer's position.
+/// It returns nil from `hitTest` so every click and drag still reaches the video view
+/// underneath, and it never talks to the host — turning the laser on or off only
+/// changes what is drawn locally. A small run-loop timer fades the trail after the
+/// pointer stops and stops itself once the trail is gone.
+final class MacLaserPointerOverlayView: NSView {
+    private struct Sample {
+        let point: CGPoint
+        let time: TimeInterval
+    }
+
+    private let trailLifetime: TimeInterval = 0.32
+    private let dotRadius: CGFloat = 7
+    private var samples: [Sample] = []
+    private var dotPoint: CGPoint?
+    private var timer: Timer?
+
+    /// True while laser mode is on and the view is attached to a window.
+    var isActive = false {
+        didSet {
+            guard oldValue != isActive else { return }
+            if isActive {
+                scheduleTimerIfNeeded()
+            } else {
+                reset()
+            }
+        }
+    }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        autoresizingMask = [.width, .height]
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    /// Transparent to input: events fall through to the stream view beneath.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Moves the laser dot to a point in this view's coordinates (nil hides the dot).
+    /// Repeated identical points from drag + move events are ignored so the trail
+    /// does not bunch up while the pointer is still.
+    func move(to point: CGPoint?) {
+        guard isActive else { return }
+        guard let point else {
+            if dotPoint != nil {
+                dotPoint = nil
+                needsDisplay = true
+            }
+            return
+        }
+        guard point != dotPoint else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        dotPoint = point
+        samples.append(Sample(point: point, time: now))
+        prune(now: now)
+        needsDisplay = true
+        scheduleTimerIfNeeded()
+    }
+
+    /// Clears the dot and trail and stops the fade timer.
+    func reset() {
+        stopTimer()
+        if !samples.isEmpty || dotPoint != nil {
+            samples.removeAll()
+            dotPoint = nil
+            needsDisplay = true
+        }
+    }
+
+    private func prune(now: TimeInterval) {
+        let cutoff = now - trailLifetime
+        if let firstFresh = samples.firstIndex(where: { $0.time >= cutoff }) {
+            if firstFresh > 0 { samples.removeFirst(firstFresh) }
+        } else {
+            samples.removeAll()
+        }
+        if samples.count > 48 { samples.removeFirst(samples.count - 48) }
+    }
+
+    private func scheduleTimerIfNeeded() {
+        guard isActive, timer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tick()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func tick() {
+        guard isActive else {
+            stopTimer()
+            return
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        let hadSamples = !samples.isEmpty
+        prune(now: now)
+        if !samples.isEmpty || hadSamples {
+            needsDisplay = true
+        }
+        if samples.isEmpty && dotPoint == nil {
+            stopTimer()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard isActive, !samples.isEmpty || dotPoint != nil,
+              let context = NSGraphicsContext.current?.cgContext else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+
+        // Trail: one transparency layer so the soft glow is blurred once for the
+        // whole tail rather than once per sample.
+        if !samples.isEmpty {
+            context.saveGState()
+            context.setShadow(
+                offset: .zero,
+                blur: dotRadius * 2.2,
+                color: NSColor(calibratedRed: 1, green: 0.1, blue: 0.08, alpha: 0.85).cgColor
+            )
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            for sample in samples {
+                let age = max(0, now - sample.time)
+                guard age <= trailLifetime else { continue }
+                let fade = CGFloat(1 - age / trailLifetime)
+                let radius = dotRadius * (0.28 + 0.5 * fade)
+                context.setFillColor(NSColor(calibratedRed: 1, green: 0.12, blue: 0.1, alpha: 0.55 * fade).cgColor)
+                context.fillEllipse(in: CGRect(
+                    x: sample.point.x - radius,
+                    y: sample.point.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                ))
+            }
+            context.endTransparencyLayer()
+            context.restoreGState()
+        }
+
+        guard let dotPoint else { return }
+
+        // Outer glow.
+        context.saveGState()
+        context.setShadow(
+            offset: .zero,
+            blur: dotRadius * 2.2,
+            color: NSColor(calibratedRed: 1, green: 0.08, blue: 0.06, alpha: 0.95).cgColor
+        )
+        let glowRadius = dotRadius * 1.05
+        context.setFillColor(NSColor(calibratedRed: 1, green: 0.1, blue: 0.08, alpha: 0.95).cgColor)
+        context.fillEllipse(in: CGRect(
+            x: dotPoint.x - glowRadius,
+            y: dotPoint.y - glowRadius,
+            width: glowRadius * 2,
+            height: glowRadius * 2
+        ))
+        context.restoreGState()
+
+        // Hot core.
+        let coreRadius = dotRadius * 0.6
+        let coreRect = CGRect(
+            x: dotPoint.x - coreRadius,
+            y: dotPoint.y - coreRadius,
+            width: coreRadius * 2,
+            height: coreRadius * 2
+        )
+        let colors = [
+            NSColor.white.cgColor,
+            NSColor(calibratedRed: 1, green: 0.55, blue: 0.45, alpha: 1).cgColor,
+            NSColor(calibratedRed: 1, green: 0.06, blue: 0.04, alpha: 1).cgColor
+        ] as CFArray
+        let locations: [CGFloat] = [0, 0.45, 1]
+        if let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: colors,
+            locations: locations
+        ) {
+            context.saveGState()
+            context.addEllipse(in: coreRect)
+            context.clip()
+            context.drawRadialGradient(
+                gradient,
+                startCenter: dotPoint,
+                startRadius: 0,
+                endCenter: dotPoint,
+                endRadius: coreRadius,
+                options: []
+            )
+            context.restoreGState()
+        }
+
+        // White pin-point center.
+        let pinRadius = dotRadius * 0.22
+        context.setFillColor(NSColor.white.withAlphaComponent(0.95).cgColor)
+        context.fillEllipse(in: CGRect(
+            x: dotPoint.x - pinRadius,
+            y: dotPoint.y - pinRadius,
+            width: pinRadius * 2,
+            height: pinRadius * 2
+        ))
     }
 }

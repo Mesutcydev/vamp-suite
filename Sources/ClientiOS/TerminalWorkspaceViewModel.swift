@@ -493,6 +493,10 @@ final class TerminalChatStore: ObservableObject {
             _ = requestApproval(for: command ?? "Agent action", provider: provider)
         case .sessionIdentifier(let id):
             recordActivity("\(identity) session · \(id.prefix(8))")
+        case .diff(let summary):
+            recordActivity(
+                summary.path.map { "\(identity) edited \($0)" } ?? "\(identity) produced a diff"
+            )
         case .completed:
             blocks.removeAll { $0.role == .progress && $0.isStreaming }
             if let index = blocks.lastIndex(where: { $0.role == .output && $0.isStreaming }) {

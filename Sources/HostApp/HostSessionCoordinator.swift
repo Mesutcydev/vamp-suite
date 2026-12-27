@@ -242,9 +242,10 @@ final class HostSessionCoordinator: ObservableObject {
     private var cursorTrackingTask: Task<Void, Never>?
     private var lastEmittedCursorShape: String?
     #endif
-    /// Lock-protected stage latency tracker (`capture -> encode`). Read by Connection
-    /// Diagnostics and support-bundle exports without touching the media threads.
-    let frameLatencyTracker = FrameLatencyTracker()
+    /// Lock-protected stage latency tracker (`capture -> encode`). Shared with
+    /// `HostAppEnvironment` (Connection Diagnostics, support bundle) and the capture
+    /// bridge so the panel reports real samples instead of an empty snapshot.
+    let frameLatencyTracker: FrameLatencyTracker
     var latestLatencySnapshot: FrameLatencySnapshot { frameLatencyTracker.snapshot() }
     /// Runtime policy hooks injected by `HostAppEnvironment` so `.mini` only advertises
     /// terminal/audio when actually enabled on this Mac.
@@ -306,12 +307,17 @@ final class HostSessionCoordinator: ObservableObject {
     private var pendingDisplayLayoutChangeTask: Task<Void, Never>?
     private var initialDataChannelRetryTask: Task<Void, Never>?
     private var adaptiveStreamingTask: Task<Void, Never>?
+    /// Bounded LTR/loss recovery state driven by client-reported downlink loss.
+    /// Fed from the adaptive streaming loop; never forces an IDR on every sample.
+    private var ltrRecoveryController = LTRRecoveryController()
     private var lockStateObserver: AnyCancellable?
     private var isApplyingPerformanceProfile = false
     private var needsPerformanceProfileReapply = false
     private var latestObservedLayout: DisplayLayout?
     private var activeStreamDisplayRestartKey: DisplayRestartKey?
     private var requestedDynamicRange: StreamDynamicRange = .sdr
+    /// Client's explicit HEVC 4:4:4 text-sharpness choice for this session (nil = host default on).
+    private var clientRequestedTextSharpness: Bool?
     private var hasPublishedInitialSessionState = false
     private var hasSentInitialDataChannelState = false
     /// The full host can serve either a remote-desktop client or a terminal
@@ -380,9 +386,11 @@ final class HostSessionCoordinator: ObservableObject {
         runtimePolicy: MacHostRuntimePolicy = .current,
         sessionTokenUnsealer: ((Data) -> Data?)? = nil,
         streamWindowGeometry: StreamWindowGeometryStore = StreamWindowGeometryStore(),
+        frameLatencyTracker: FrameLatencyTracker = FrameLatencyTracker(),
         ensureDiscoveryAdvertising: @escaping @MainActor @Sendable () async -> Void = {}
     ) {
         self.streamWindowGeometry = streamWindowGeometry
+        self.frameLatencyTracker = frameLatencyTracker
         self.hostIdentity = hostIdentity
         self.captureEngine = captureEngine
         self.encoderPipeline = encoderPipeline
@@ -570,6 +578,7 @@ final class HostSessionCoordinator: ObservableObject {
         initialDataChannelRetryTask = nil
         adaptiveStreamingTask?.cancel()
         adaptiveStreamingTask = nil
+        ltrRecoveryController.reset()
         lockStateObserver?.cancel()
         lockStateObserver = nil
 
@@ -605,6 +614,8 @@ final class HostSessionCoordinator: ObservableObject {
 
         await webRTCSessionManager.closeSession()
         webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: nil)
+        webRTCSessionManager.usesControlChannelAuthV2 = false
+        webRTCSessionManager.usesBinaryHotPathFraming = false
         await captureEngine.stopCapture()
         captureEngine.setAudioReceiver(nil)
         #if os(macOS)
@@ -930,6 +941,16 @@ final class HostSessionCoordinator: ObservableObject {
             fecEnabled: false
         )
         webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: sessionTokenHex)
+        // Direction-bound v2 control MACs and binary hot-path framing only when the client
+        // advertised them in the signed offer. Legacy plaintext peers keep v1 JSON envelopes.
+        let clientCaps = offer.clientCapabilities ?? []
+        webRTCSessionManager.usesControlChannelAuthV2 = clientCaps.contains(.supportsControlAuthV2)
+            && !sessionToken.isLegacyPlaintext
+        webRTCSessionManager.usesBinaryHotPathFraming = clientCaps.contains(.supportsBinaryFraming)
+        // Only offer QUIC when the client's signed offer explicitly advertises it; older
+        // clients receive the normal v1 TCP descriptor. QUIC itself falls back per-answer.
+        webRTCSessionManager.preferQUICTransport = clientCaps.contains(.supportsQUICTransport)
+            && !sessionToken.isLegacyPlaintext
         // Set only now that this offer owns the session: releasing the previous device's session
         // above clears the flag, and an offer declined above must not change it for that device.
         activeClientUsesLegacyToken = sessionToken.isLegacyPlaintext
@@ -1126,6 +1147,10 @@ final class HostSessionCoordinator: ObservableObject {
             guard let self else { return }
             Task { await self.applyRuntimeQualityAdjust(preset) }
         }
+        inputCommandRouter.onTextSharpnessAdjust = { [weak self] enabled in
+            guard let self else { return }
+            Task { await self.applyRuntimeTextSharpness(enabled) }
+        }
         inputCommandRouter.onKeyframeRequest = { [weak self] in
             Task { [weak self] in
                 await self?.handleKeyframeRequest()
@@ -1208,7 +1233,9 @@ final class HostSessionCoordinator: ObservableObject {
             }
             let displayID = display.id
             encoderPipeline.setTextSharpness(
-                negotiatedCapabilities.supportsTextSharpness && VideoEncoderCapabilities.supportsHardwareHEVC444Encode
+                negotiatedCapabilities.supportsTextSharpness
+                    && VideoEncoderCapabilities.supportsHardwareHEVC444Encode
+                    && (clientRequestedTextSharpness ?? true)
             )
             try await encoderPipeline.configure(
                 for: display,
@@ -1662,7 +1689,12 @@ final class HostSessionCoordinator: ObservableObject {
         let now = Date()
         if let last = lastKeyframeRequestAt, now.timeIntervalSince(last) < 1.0 { return }
         lastKeyframeRequestAt = now
-        encoderPipeline.forceKeyframe()
+        // Share the keyframe budget with the LTR loss loop so a client repair request and
+        // a loss-driven recovery can't stack two forced IDRs inside the same second.
+        ltrRecoveryController.registerRecovery(at: now.timeIntervalSinceReferenceDate)
+        // Invalidate LTR references as well as forcing an IDR: a delta was lost, so any
+        // long-term reference the encoder still holds predates the decoder's gap.
+        encoderPipeline.invalidateReferenceFrames()
         resendLastFrame?()
         #if os(macOS)
         // Refresh secondary displays too, so a client focus-switch shows the newly-focused
@@ -1671,8 +1703,43 @@ final class HostSessionCoordinator: ObservableObject {
         #endif
     }
 
+    /// Bounded recovery for client-reported packet loss: drop stale long-term
+    /// references and force one fresh IDR. Only called on
+    /// ``LTRRecoveryController/Action/recover(_:)`` — the controller enforces the
+    /// one-per-second limit and the high-loss / sharp-rise triggers, so this never
+    /// runs on every lossy sample.
+    private func performLossRecovery(
+        reason: LTRRecoveryController.Reason,
+        lossPermille: Int,
+        now: Date
+    ) async {
+        // Mirror the controller's spacing into the shared keyframe timestamp so the
+        // client repair path (1s throttle above) cannot double-force in the same tick.
+        lastKeyframeRequestAt = now
+        encoderPipeline.invalidateReferenceFrames()
+        resendLastFrame?()
+        #if os(macOS)
+        secondaryStreamers.values.forEach { $0.forceKeyframe() }
+        #endif
+        let step = ltrRecoveryController.recoveryCount
+        logger.warning("LTR loss recovery (\(reason.rawValue, privacy: .public)): client reported \(lossPermille)‰ loss → invalidated LTR references and forced IDR (step \(step))")
+        await eventLogStore.append(EventLogItem(
+            severity: .warning,
+            category: "Video",
+            message: "Client reported \(lossPermille)‰ video loss (\(reason == .sharpRise ? "sharp rise" : "sustained")) — invalidated LTR references and requested a keyframe",
+            metadata: [
+                "lossPermille": String(lossPermille),
+                "reason": reason.rawValue,
+                "recoveryStep": String(step)
+            ]
+        ))
+    }
+
     private func startAdaptiveStreamingControl(for preset: StreamQualityPreset) {
         adaptiveStreamingTask?.cancel()
+        // Per-session recovery state must not leak into the next session/source.
+        ltrRecoveryController.reset()
+        lastKeyframeRequestAt = nil
         guard let initialBitrate = encoderPipeline.encoderDiagnostics.configuredBitrate else {
             return
         }
@@ -1690,17 +1757,45 @@ final class HostSessionCoordinator: ObservableObject {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, !Task.isCancelled else { return }
                 let buffered = self.webRTCSessionManager.videoBufferedAmount
+                let now = Date()
+                let lossPermille = self.webRTCSessionManager.lastReportedClientLossPermille
                 // An encoded delta was lost, so nothing after it can be decoded. Repair with a
                 // keyframe as soon as the queue has room, not at the next scheduled one.
                 // Leave the request in place while the one-second limit would swallow it.
-                let mayRequest = self.lastKeyframeRequestAt.map { Date().timeIntervalSince($0) >= 1 } ?? true
+                let mayRequest = self.lastKeyframeRequestAt.map { now.timeIntervalSince($0) >= 1 } ?? true
                 if mayRequest, buffered < 1_000_000, self.webRTCSessionManager.takeKeyframeRepairRequest() {
                     self.handleKeyframeRequest()
                 }
+                // Close the LTR feedback loop: client-reported loss crossing the threshold
+                // (or rising sharply) invalidates stale references and forces one IDR, at
+                // most once per second; the recovery state clears once loss settles.
+                switch self.ltrRecoveryController.observe(
+                    lossPermille: lossPermille,
+                    now: now.timeIntervalSinceReferenceDate
+                ) {
+                case .recover(let reason):
+                    await self.performLossRecovery(
+                        reason: reason,
+                        lossPermille: lossPermille,
+                        now: now
+                    )
+                case .recovered:
+                    let steps = self.ltrRecoveryController.recoveryCount
+                    let settledBelow = self.ltrRecoveryController.configuration.recoveredLossPermille
+                    self.logger.info("LTR loss recovery cleared: client loss back under \(settledBelow)‰ after \(steps) recovery step(s)")
+                    await self.eventLogStore.append(EventLogItem(
+                        severity: .info,
+                        category: "Video",
+                        message: "Video link recovered after packet loss — client loss back under \(settledBelow)‰ after \(steps) LTR recovery step\(steps == 1 ? "" : "s")",
+                        metadata: ["recoverySteps": String(steps)]
+                    ))
+                case .none:
+                    break
+                }
                 let decision = controller.observe(
                     bufferedBytes: buffered,
-                    lossPermille: self.webRTCSessionManager.lastReportedClientLossPermille,
-                    now: Date().timeIntervalSinceReferenceDate
+                    lossPermille: lossPermille,
+                    now: now.timeIntervalSinceReferenceDate
                 )
                 if let bitrate = decision.targetBitrate {
                     #if os(macOS)
@@ -2050,6 +2145,7 @@ final class HostSessionCoordinator: ObservableObject {
         displayLayoutObserverTask = nil
         adaptiveStreamingTask?.cancel()
         adaptiveStreamingTask = nil
+        ltrRecoveryController.reset()
 
         captureEngine.setAudioReceiver(nil)
         await audioPipeline?.deactivate()
@@ -2060,6 +2156,8 @@ final class HostSessionCoordinator: ObservableObject {
         await stopAllSecondaryStreamers()
         await webRTCSessionManager.closeSession()
         webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: nil)
+        webRTCSessionManager.usesControlChannelAuthV2 = false
+        webRTCSessionManager.usesBinaryHotPathFraming = false
 
         // Drop stale signaling connection so the next client can attach cleanly. A
         // takeover keeps it: the new device's offer arrived on it.
@@ -2138,6 +2236,7 @@ final class HostSessionCoordinator: ObservableObject {
         }
         flags.insert(.supportsCursorShape)
         flags.insert(.supportsBinaryFraming)
+        flags.insert(.supportsControlAuthV2)
         flags.insert(.supportsQUICTransport)
         #if !VAMP_APP_STORE
         if ClamshellVirtualDisplayService.isSupportedNonIsolated {
@@ -2207,6 +2306,7 @@ final class HostSessionCoordinator: ObservableObject {
     /// iOS than H.264, and compresses better at the same bitrate); H.264 otherwise.
     private var negotiatedEncoderCodec: EncodedFrameCodec {
         switch negotiatedCapabilities.videoCodec {
+        case .av1: return .av1
         case .hevc: return .hevc
         case .h264: return .h264
         }
@@ -2251,12 +2351,43 @@ final class HostSessionCoordinator: ObservableObject {
         #endif
     }
 
+    /// Applies a mid-session HEVC 4:4:4 text-sharpness toggle by reconfiguring the
+    /// encoder (the 4:4:4 profile is chosen at compression-session creation).
+    @MainActor
+    private func applyRuntimeTextSharpness(_ enabled: Bool) async {
+        clientRequestedTextSharpness = enabled
+        guard activeSessionID != nil, !activeSessionIsTerminalOnly, !sessionStartsWithAppBrowser else { return }
+        encoderPipeline.setTextSharpness(
+            enabled && negotiatedCapabilities.supportsTextSharpness
+                && VideoEncoderCapabilities.supportsHardwareHEVC444Encode
+        )
+        guard let displayID = captureEngine.diagnostics.currentDisplayID else { return }
+        do {
+            let layout = try await displayLayoutProvider.currentDisplayLayout()
+            guard let display = layout.display(withID: displayID) else { return }
+            let effective = performanceStateController.currentActivePreset ?? .balanced
+            try await restartPipelineForCurrentDisplay(display: display, qualityPreset: effective)
+            if let sessionID = activeSessionID {
+                _ = sendDisplayStateMessages(layout: layout, sessionID: sessionID, reason: "text_sharpness", overrideDisplay: display)
+            }
+            await publishHostStatusUpdate()
+            await eventLogStore.append(EventLogItem(
+                severity: .info,
+                category: "Quality",
+                message: "Text sharpness \(enabled ? "enabled" : "disabled")"
+            ))
+        } catch {
+            logger.warning("Runtime text sharpness change failed: \(error.localizedDescription)")
+        }
+    }
+
     /// Whether capture should run at high resolution (4K for balanced/quality).
     /// Derived from the encoder's *actual* configured codec — not the negotiated one —
     /// so it tracks the H.264 fallback in `configure` and keeps capture and encode
     /// dimensions in lockstep. Always read after `encoderPipeline.configure(...)`.
     private var captureAllowsHighResolution: Bool {
-        encoderPipeline.encoderDiagnostics.configuredCodec == .hevc
+        let codec = encoderPipeline.encoderDiagnostics.configuredCodec
+        return codec == .hevc || codec == .av1
     }
 
     private var negotiatedDynamicRange: StreamDynamicRange {
@@ -2986,6 +3117,65 @@ extension HostSessionCoordinator {
     /// authentication nonce/tag that `sendDataMessage` adds after this measurement.
     nonisolated static let applicationListByteBudget = 112 * 1024
 
+    /// Client → host: bring the live GUI window for an agent/terminal to the
+    /// front. Agent CLIs run inside the host PTY (not a GUI window of their
+    /// own), so when no `bundleIdentifier` names a running regular app the
+    /// host app's own window is raised. Sandboxed/Store builds and View Only
+    /// sessions must not move host windows and are rejected earlier by the
+    /// router; the policy is re-checked here defensively.
+    func handleAgentWindowFocusRequest(_ message: AgentWindowFocusRequestMessage) async {
+        guard activeSessionID == message.sessionID else { return }
+        guard !runtimePolicy.isSandboxedDistribution,
+              !sessionModeController.currentMode.blocksRemoteInput else { return }
+
+        if let rawBundle = message.bundleIdentifier,
+           let bundleID = ApplicationClosePolicy.normalizedBundleIdentifier(rawBundle),
+           let application = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+               .first(where: { $0.activationPolicy == .regular }) {
+            await MainActor.run {
+                focusRunningApplication(application, bundleID: bundleID)
+            }
+            await eventLogStore.append(EventLogItem(
+                severity: .info,
+                category: "Agent",
+                message: "Bringing host app window forward: \(bundleID)"
+            ))
+            return
+        }
+
+        await MainActor.run {
+            NSApp.activate(ignoringOtherApps: true)
+            _ = HostWindowCloseBehaviorController.shared.bringExistingWindowFront()
+            if let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+                window.makeKeyAndOrderFront(nil)
+                window.orderFrontRegardless()
+            }
+        }
+        await eventLogStore.append(EventLogItem(
+            severity: .info,
+            category: "Agent",
+            message: "Bringing host window forward for Control Room request"
+        ))
+    }
+
+    /// Activates a running regular app and raises its first window via
+    /// Accessibility. Uses the app registry only to confirm the PID actually
+    /// owns an on-screen window; never launches or creates windows.
+    @MainActor
+    private func focusRunningApplication(_ application: NSRunningApplication, bundleID: String) {
+        guard applicationRegistry.streamableWindow(forPID: application.processIdentifier) != nil else {
+            return
+        }
+        application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        let axApp = AXUIElementCreateApplication(application.processIdentifier)
+        var windowsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+           let windows = windowsRef as? [AXUIElement], let window = windows.first {
+            AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        }
+    }
+
     /// Client → host: quit a running application with a normal terminate request.
     func handleApplicationCloseRequest(_ message: ApplicationCloseRequestMessage) async {
         guard activeSessionID == message.sessionID else { return }
@@ -3569,14 +3759,28 @@ extension HostSessionCoordinator {
 
     private static func currentSystemCursorShape() -> CursorShape {
         guard let current = NSCursor.currentSystem else { return .arrow }
-        if current == NSCursor.iBeam { return .ibeam }
-        if current == NSCursor.pointingHand { return .pointingHand }
-        if current == NSCursor.resizeLeftRight { return .resizeLeftRight }
-        if current == NSCursor.resizeUpDown { return .resizeUpDown }
-        if current == NSCursor.closedHand { return .closedHand }
-        if current == NSCursor.openHand { return .openHand }
-        if current == NSCursor.crosshair { return .crosshair }
+        let candidates: [(NSCursor, CursorShape)] = [
+            (.iBeam, .ibeam),
+            (.pointingHand, .pointingHand),
+            (.resizeLeftRight, .resizeLeftRight),
+            (.resizeUpDown, .resizeUpDown),
+            (.closedHand, .closedHand),
+            (.openHand, .openHand),
+            (.crosshair, .crosshair)
+        ]
+        if let match = candidates.first(where: { cursor($0.0, matches: current) }) {
+            return match.1
+        }
         return .arrow
+    }
+
+    /// `NSCursor.currentSystem` often returns a different instance than the static
+    /// `NSCursor.iBeam` etc., so identity comparison alone always reported `.arrow`.
+    /// Compare the actual cursor image + hotspot instead (content hash), falling back to identity.
+    private static func cursor(_ known: NSCursor, matches current: NSCursor) -> Bool {
+        if known === current { return true }
+        guard known.hotSpot == current.hotSpot else { return false }
+        return known.image.tiffRepresentation == current.image.tiffRepresentation
     }
 
     /// One poll of a streamed window's shape. Scale is compared with a tolerance because it is
@@ -3615,6 +3819,7 @@ extension HostSessionCoordinator {
     private func stopWindowStreamPipeline() async {
         adaptiveStreamingTask?.cancel()
         adaptiveStreamingTask = nil
+        ltrRecoveryController.reset()
         await captureEngine.stopCapture()
         await encoderPipeline.stopEncoding()
     }

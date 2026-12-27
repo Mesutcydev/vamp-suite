@@ -315,6 +315,7 @@ final class HostAppEnvironment: ObservableObject {
         self.terminalModeEnabled = storedTerminalMode
         self.keepAwakeEnabled = storedKeepAwake
         self.clamshellVirtualDisplayEnabled = storedClamshell
+        self.clamshellVirtualDisplay.preferredPreset = Self.storedVirtualDisplayPreset
         self.permissionsViewModel = HostPermissionsViewModel(
             permissionService: permissionService,
             eventLogStore: eventLogStore
@@ -323,7 +324,8 @@ final class HostAppEnvironment: ObservableObject {
             encoderPipeline: encoderPipeline,
             webRTCSessionManager: webRTCSessionManager,
             eventLogStore: eventLogStore,
-            recordingService: self.recordingService
+            recordingService: self.recordingService,
+            frameLatencyTracker: self.frameLatencyTracker
         )
         self.inputCommandRouter = HostInputCommandRouter(
             inputService: inputInjectionService,
@@ -371,6 +373,7 @@ final class HostAppEnvironment: ObservableObject {
                 return SessionTokenSealing.open(sealed, with: key)
             },
             streamWindowGeometry: streamWindowGeometry,
+            frameLatencyTracker: self.frameLatencyTracker,
             ensureDiscoveryAdvertising: { [weak discoveryAdvertiserViewModel = self.discoveryAdvertiserViewModel] in
                 await discoveryAdvertiserViewModel?.ensureAdvertising()
             }
@@ -389,6 +392,10 @@ final class HostAppEnvironment: ObservableObject {
         }
         #if os(macOS)
         self.sessionCoordinator.audioPipeline = pipeline
+        self.sessionCoordinator.virtualDisplayService = clamshellVirtualDisplay
+        self.sessionCoordinator.onSessionActivityChanged = { [weak lockStateMonitor = self.lockStateMonitor] active in
+            lockStateMonitor?.setSessionActive(active)
+        }
         #endif
 
         self.inputCommandRouter.onDisplaySwitchRequest = { [sessionCoordinator = self.sessionCoordinator] message in
@@ -401,8 +408,17 @@ final class HostAppEnvironment: ObservableObject {
         self.inputCommandRouter.onStreamTargetSwitchRequest = { [sessionCoordinator = self.sessionCoordinator] message in
             await sessionCoordinator.handleStreamTargetSwitchRequest(message)
         }
+        self.inputCommandRouter.onVirtualDisplayProfileRequest = { [sessionCoordinator = self.sessionCoordinator, webRTCSessionManager = self.webRTCSessionManager] request in
+            let result = await sessionCoordinator.handleVirtualDisplayProfileRequest(request)
+            if let envelope = try? DataChannelEnvelope.virtualDisplayProfileResult(result) {
+                try? webRTCSessionManager.sendDataMessage(envelope)
+            }
+        }
         self.inputCommandRouter.onApplicationCloseRequest = { [sessionCoordinator = self.sessionCoordinator] message in
             await sessionCoordinator.handleApplicationCloseRequest(message)
+        }
+        self.inputCommandRouter.onAgentWindowFocusRequest = { [sessionCoordinator = self.sessionCoordinator] message in
+            await sessionCoordinator.handleAgentWindowFocusRequest(message)
         }
         #endif
         // Remote login-screen unlock uses the same Accessibility-backed input path as
@@ -446,9 +462,15 @@ final class HostAppEnvironment: ObservableObject {
             }
             #endif
         }
-        self.inputCommandRouter.onClipboardSyncAck = { [eventLogStore] ack in
-            Task {
-                await eventLogStore.append(EventLogItem(
+        self.inputCommandRouter.onClipboardSyncAck = { [weak self] ack in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // The client waits on this ack (MacRemoteSessionView times out after 350 ms),
+                // so it must actually go out on the data channel — not just into the log.
+                if let envelope = try? DataChannelEnvelope.clipboardAck(ack) {
+                    try? self.webRTCSessionManager.sendDataMessage(envelope)
+                }
+                await self.eventLogStore.append(EventLogItem(
                     severity: ack.accepted ? .info : .warning,
                     category: "Clipboard",
                     message: ack.accepted
@@ -799,8 +821,9 @@ final class HostAppEnvironment: ObservableObject {
         #endif
         let signalingService = BonjourSignalingService()
         signalingService.identityService = cryptoIdentity
-        let peerConnectionProvider = LANPeerConnectionProvider()
-        peerConnectionProvider.useFixedDataPort = true
+        let provider = QUICPeerConnectionProvider(fallbackProvider: LANPeerConnectionProvider())
+        provider.useFixedDataPort = true
+        let peerConnectionProvider: any PeerConnectionProviding = provider
         let webRTCSessionManager = WebRTCSessionManager(peerConnectionProvider: peerConnectionProvider)
         let trustedPeerStore = PersistentTrustedPeerStore(directory: trustedPeerDirectory)
         let peerTrustGate = PeerTrustGate(store: trustedPeerStore)
@@ -824,14 +847,24 @@ final class HostAppEnvironment: ObservableObject {
         )
         #if os(macOS)
         encoderBridge?.queuedVideoBytes = { [weak webRTCSessionManager] in webRTCSessionManager?.videoBufferedAmount ?? 0 }
+        encoderBridge?.frameLatencyTracker = environment.frameLatencyTracker
         environment.encoderCaptureFrameBridge = encoderBridge
         environment.sessionCoordinator.resendLastFrame = { [weak encoderBridge] in encoderBridge?.resendLastFrame() }
         #endif
         HostAppEnvironment.shared = environment
-        // Settle whether this Mac accepts apps that send an unsealed token (see HostSessionTokenPolicy).
-        Task {
-            if let peers = try? await trustedPeerStore.trustedPeers() {
-                HostSessionTokenPolicy.settleLegacyDefault(hasPairedDevices: !peers.isEmpty)
+        // Settle whether this Mac accepts apps that send an unsealed token (see
+        // HostSessionTokenPolicy). Resolve synchronously from disk before any listener
+        // can receive an offer — the old async Task raced startup and a fast offer could
+        // see the permissive `?? true` default on a brand-new install.
+        if let persistentStore = trustedPeerStore as? PersistentTrustedPeerStore {
+            HostSessionTokenPolicy.settleLegacyDefault(
+                hasPairedDevices: persistentStore.hasAnyTrustedPeerOnDisk()
+            )
+        } else {
+            Task {
+                if let peers = try? await trustedPeerStore.trustedPeers() {
+                    HostSessionTokenPolicy.settleLegacyDefault(hasPairedDevices: !peers.isEmpty)
+                }
             }
         }
         return environment
@@ -967,6 +1000,7 @@ final class HostAppEnvironment: ObservableObject {
             browserControlService?.start(tailscaleHost: tailscaleInfo?.ipAddress)
         }
         if clamshellVirtualDisplayEnabled {
+            clamshellVirtualDisplay.preferredPreset = Self.storedVirtualDisplayPreset
             clamshellVirtualDisplay.activate()
         }
         #endif
@@ -1219,10 +1253,27 @@ final class HostAppEnvironment: ObservableObject {
         }
     }
 
+    /// Host menu virtual-display preset (VampMiniHostApp writes the same defaults key).
+    static let virtualDisplayPresetKey = "host.virtualDisplay.profilePreset"
+
+    private static var storedVirtualDisplayPreset: VirtualDisplayProfilePreset {
+        UserDefaults.standard.string(forKey: virtualDisplayPresetKey)
+            .flatMap(VirtualDisplayProfilePreset.init(rawValue:)) ?? .widescreen16x9
+    }
+
+    func setClamshellVirtualDisplayPreset(_ preset: VirtualDisplayProfilePreset) {
+        UserDefaults.standard.set(preset.rawValue, forKey: Self.virtualDisplayPresetKey)
+        clamshellVirtualDisplay.preferredPreset = preset
+        if clamshellVirtualDisplayEnabled {
+            clamshellVirtualDisplay.activate(preset: preset)
+        }
+    }
+
     func setClamshellVirtualDisplayEnabled(_ isEnabled: Bool) {
         let resolved = isEnabled && ClamshellVirtualDisplayService.isSupported
         clamshellVirtualDisplayEnabled = resolved
         UserDefaults.standard.set(resolved, forKey: Keys.clamshellVirtualDisplayEnabled)
+        clamshellVirtualDisplay.preferredPreset = Self.storedVirtualDisplayPreset
         clamshellVirtualDisplay.setEnabled(resolved)
         Task {
             await eventLogStore.append(EventLogItem(

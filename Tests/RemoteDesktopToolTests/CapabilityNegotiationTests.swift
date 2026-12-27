@@ -72,4 +72,28 @@ final class CapabilityNegotiationTests: XCTestCase {
         XCTAssertEqual(result?.supportsTaskPlans, true)
         XCTAssertEqual(result?.supportsWorkspaces, true)
     }
+
+    func testNegotiationPrefersAV1WhenBothPeersSupportIt() {
+        let host: HostCapabilityFlags = [.supportsAV1, .supportsHEVC, .supportsH264]
+        let client: HostCapabilityFlags = [.supportsAV1, .supportsHEVC, .supportsH264]
+
+        XCTAssertEqual(CapabilityNegotiator.negotiate(host: host, client: client)?.videoCodec, .av1)
+
+        // AV1 is only used when BOTH sides advertise it.
+        let legacyClient: HostCapabilityFlags = [.supportsHEVC, .supportsH264]
+        XCTAssertEqual(CapabilityNegotiator.negotiate(host: host, client: legacyClient)?.videoCodec, .hevc)
+    }
+
+    func testControlAuthV2IsNegotiatedOnlyWhenBothPeersAdvertiseIt() {
+        let host: HostCapabilityFlags = [.supportsH264, .supportsControlAuthV2]
+        let client: HostCapabilityFlags = [.supportsH264, .supportsControlAuthV2]
+
+        XCTAssertEqual(CapabilityNegotiator.negotiate(host: host, client: client)?.supportsControlAuthV2, true)
+        XCTAssertEqual(
+            CapabilityNegotiator.negotiate(host: host, client: [.supportsH264])?.supportsControlAuthV2,
+            false
+        )
+        // Stable-name round-trip survives TXT announcement encoding.
+        XCTAssertEqual(HostCapabilityFlags(stableNames: host.stableNames), host)
+    }
 }

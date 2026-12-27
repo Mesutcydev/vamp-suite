@@ -63,7 +63,11 @@ final class HostInputCommandRouter: @unchecked Sendable {
     /// Called when the client requests a mid-session quality preset change.
     /// The coordinator sets this closure to apply the new preset to the pipeline.
     var onQualityAdjust: (@Sendable (StreamQualityPreset) -> Void)?
+    /// Client toggled HEVC 4:4:4 text sharpness mid-session.
+    var onTextSharpnessAdjust: (@Sendable (Bool) -> Void)?
     var onSetActiveDisplays: (@Sendable (SetActiveDisplaysMessage) async -> Void)?
+    /// Client asks the host to create/reconfigure the virtual display to an aspect/HiDPI profile.
+    var onVirtualDisplayProfileRequest: (@Sendable (VirtualDisplayProfileRequest) async -> Void)?
     var onFileTransferMessage: (@Sendable (FileTransferMessage) async -> Void)?
     var onDisplaySwitchRequest: (@Sendable (DisplaySwitchRequestMessage) async -> Void)?
     /// App Streaming: client asks for the Mac's application registry.
@@ -90,6 +94,9 @@ final class HostInputCommandRouter: @unchecked Sendable {
     var onTerminalResize: (@Sendable (TerminalResizeMessage) -> Void)?
     var onTerminalClose: (@Sendable (TerminalCloseMessage) -> Void)?
     var onAgentPrompt: (@Sendable (AgentPromptMessage) -> Void)?
+    /// Control Room: client asks the host to bring the live GUI window for an
+    /// agent/terminal (or the host app window) to the front.
+    var onAgentWindowFocusRequest: (@Sendable (AgentWindowFocusRequestMessage) async -> Void)?
     /// Resumable-session sync (step D): replay journaled semantic events
     /// after the requested sequence and push the current snapshot.
     var onSessionSyncRequest: (@Sendable (SessionSyncRequestMessage) -> Void)?
@@ -322,6 +329,8 @@ final class HostInputCommandRouter: @unchecked Sendable {
                     await self.handleApplicationCloseEnvelope(envelope)
                 case .setActiveDisplays:
                     await self.handleSetActiveDisplaysEnvelope(envelope)
+                case .virtualDisplayProfile:
+                    await self.handleVirtualDisplayProfileEnvelope(envelope)
                 case .controlAuth:
                     await self.handleControlAuthEnvelope(envelope)
                 case .requestKeyframe:
@@ -342,6 +351,8 @@ final class HostInputCommandRouter: @unchecked Sendable {
                     await self.handleTerminalCloseEnvelope(envelope)
                 case .agentPrompt:
                     await self.handleAgentPromptEnvelope(envelope)
+                case .agentWindowFocusRequest:
+                    await self.handleAgentWindowFocusEnvelope(envelope)
                 case .sessionSyncRequest:
                     await self.handleSessionSyncRequestEnvelope(envelope)
                 case .workspaceListRequest:
@@ -613,6 +624,58 @@ final class HostInputCommandRouter: @unchecked Sendable {
         onAgentPrompt?(message)
     }
 
+    private func handleAgentWindowFocusEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard allowsShellFeatures else {
+            rejectCommand(reason: "Host window focus rejected: Terminal Mode is disabled")
+            return
+        }
+        guard envelope.hasAcceptableTimestamp else {
+            rejectCommand(reason: "Host window focus timestamp out of acceptable window")
+            return
+        }
+        guard validateControlEnvelopeAuth(envelope) else {
+            rejectCommand(reason: "Host window focus authentication required")
+            return
+        }
+        // Bringing a host window forward is a host UI change: refuse it in
+        // sandboxed/Store builds and View Only sessions.
+        guard !runtimePolicy.isSandboxedDistribution,
+              !modeProvider.currentMode.blocksRemoteInput else {
+            rejectCommand(reason: "Host window focus blocked by View Only policy")
+            return
+        }
+        let currentLockState = lockStateProvider()
+        if currentLockState.blocksRemoteInput {
+            rejectCommand(reason: "Host window focus rejected while Mac is locked")
+            return
+        }
+        guard let message = try? envelope.decodeAgentWindowFocusRequest(),
+              envelope.sessionID == message.sessionID,
+              let activeSessionID = activeSessionID else {
+            rejectCommand(reason: "Host window focus decode failed")
+            return
+        }
+        let rejection = InputCommandValidation.validateRouting(
+            commandSessionID: message.sessionID,
+            activeSessionID: activeSessionID,
+            isRouterEnabled: isEnabled,
+            connectionState: webRTCSessionManager.connectionState
+        )
+        if let rejection {
+            rejectCommand(reason: "Host window focus rejected: \(rejection)")
+            return
+        }
+        guard shouldAllowDisplaySwitch() else {
+            rejectCommand(reason: "Host window focus rate-limited")
+            return
+        }
+        guard let onAgentWindowFocusRequest else {
+            rejectCommand(reason: "Host window focus handler unavailable")
+            return
+        }
+        await onAgentWindowFocusRequest(message)
+    }
+
     private func handleSessionSyncRequestEnvelope(_ envelope: DataChannelEnvelope) async {
         guard allowsShellFeatures else {
             rejectCommand(reason: "Session sync request rejected: Terminal Mode is disabled")
@@ -659,6 +722,31 @@ final class HostInputCommandRouter: @unchecked Sendable {
             message: "Client requested quality preset: \(message.requestedPreset.rawValue) (\(message.reason))"
         ))
         onQualityAdjust?(message.requestedPreset)
+        if let textSharpness = message.textSharpness {
+            onTextSharpnessAdjust?(textSharpness)
+        }
+    }
+
+    private func handleVirtualDisplayProfileEnvelope(_ envelope: DataChannelEnvelope) async {
+        guard envelope.hasAcceptableTimestamp else {
+            rejectCommand(reason: "Virtual display profile timestamp out of acceptable window")
+            return
+        }
+        guard validateControlEnvelopeAuth(envelope) else {
+            rejectCommand(reason: "Virtual display profile authentication required")
+            return
+        }
+        guard let request = try? envelope.decodeVirtualDisplayProfileRequest(),
+              envelope.sessionID == request.sessionID,
+              request.sessionID == activeSessionID else {
+            rejectCommand(reason: "Virtual display profile request failed validation")
+            return
+        }
+        guard let onVirtualDisplayProfileRequest else {
+            rejectCommand(reason: "Virtual display profile handler unavailable")
+            return
+        }
+        await onVirtualDisplayProfileRequest(request)
     }
 
     private func handleSetActiveDisplaysEnvelope(_ envelope: DataChannelEnvelope) async {

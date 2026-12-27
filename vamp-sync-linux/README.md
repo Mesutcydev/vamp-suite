@@ -66,7 +66,7 @@ Local commands are `status`, `approve <fingerprint>`, `deny`, `disconnect`, `rev
 | Window management | Lists open windows, launches configured apps, activates windows, requests adaptive or original sizing, and requests normal close when the application supports it. The window manager can constrain requests. |
 | Desktop permission | Active-session and screen-saver checks gate capture and input. Locking or losing the X11 session ends the stream. |
 | Clipboard | Optional plaintext copy and paste over the authenticated channel. |
-| Unsupported surfaces | Native Wayland and headless sessions, Remote Unlock, file transfers, audio, HDR, individual monitor selection, and Terminal Mode. |
+| Unsupported surfaces | Headless sessions, Remote Unlock, file transfers, audio, HDR, individual monitor selection, and Terminal Mode. On Wayland, desktop capture uses the XDG Desktop Portal ScreenCast flow; remote input and app-window streaming remain X11-only. |
 
 Protocol and headless Linux tests exercise the wire and X11 pipeline. The [tester specification](TESTING.md) defines the physical-device release checks for Control and Stream.
 

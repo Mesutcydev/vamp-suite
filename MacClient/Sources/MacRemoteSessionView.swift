@@ -47,6 +47,10 @@ struct MacRemoteSessionView: View {
     @State private var isMarkupEnabled = false
     @State private var markupStrokes: [MacLocalMarkupStroke] = []
     @State private var markupColor: Color = .red
+    /// Client-side laser pointer: a local-only glowing dot/trail over the stream.
+    @State private var isLaserPointerEnabled = false
+    /// Floating read-only Picture-in-Picture panel mirroring the active stream.
+    @StateObject private var pictureInPicture = MacPictureInPictureController()
     /// Re-fits the Actual Size window when it moves between screens of different
     /// backing scale (Retina → non-Retina), so 1:1 stays 1:1.
     @State private var screenChangeObserver: NSObjectProtocol?
@@ -211,17 +215,21 @@ struct MacRemoteSessionView: View {
         (multiActive && appStream.streamedWindow == nil) ? (multiDisplay.focusedRenderer ?? rendererVM) : rendererVM
     }
 
-    var body: some View {
+    /// The stream surface and its in-window overlays, split from `body` so the
+    /// compiler type-checks the visual tree and the modifier chain separately.
+    private var sessionSurface: some View {
         ZStack(alignment: .top) {
             MacVideoStreamView(
                 renderer: activeVideoRenderer,
                 input: inputController,
                 isInputEnabled: inputReadiness.canSendInput,
                 usesLocalCursor: coordinator.negotiatedCapabilities?.supportsCursorlessCapture == true,
+                remoteCursorShape: coordinator.remoteCursorShape,
                 displayMode: displayMode,
                 onKeyboardFocusChange: { keyboardFocused = $0 },
                 keepsDisplayShortcutsLocal: preferences.keepsDisplayShortcutsLocal,
                 systemShortcutCaptureEnabled: preferences.systemShortcutCaptureEnabled,
+                laserPointerEnabled: isLaserPointerEnabled,
                 onSystemShortcutCaptureDisengaged: {
                     preferences.systemShortcutCaptureEnabled = false
                     showSessionToast("System shortcut capture turned off", isError: false)
@@ -302,6 +310,10 @@ struct MacRemoteSessionView: View {
             }
         }
         .modifier(MacSessionWidthReader(isCompact: $isCompactToolbar))
+    }
+
+    var body: some View {
+        sessionSurface
         .toolbar { sessionWindowToolbar.compactSessionChrome() }
         .focusedSceneValue(\.remoteDisplayMode, $preferences.displayModeRaw)
         .focusedSceneValue(\.keepsDisplayShortcutsLocal, preferences.keepsDisplayShortcutsLocal)
@@ -353,7 +365,15 @@ struct MacRemoteSessionView: View {
                 isConnected: coordinator.phase == .receiving,
                 streamDescription: liveStreamDescription,
                 supportsTextSharpness: coordinator.negotiatedCapabilities?.supportsTextSharpness == true,
-                textSharpnessEnabled: $preferences.textSharpnessEnabled,
+                textSharpnessEnabled: Binding(
+                    get: { preferences.textSharpnessEnabled },
+                    set: { enabled in
+                        preferences.textSharpnessEnabled = enabled
+                        if coordinator.phase == .receiving {
+                            coordinator.setPreferredTextSharpness(enabled)
+                        }
+                    }
+                ),
                 supportsVirtualDisplayProfiles: coordinator.negotiatedCapabilities?.supportsVirtualDisplayProfiles == true,
                 selectedVirtualDisplayPreset: $preferences.virtualDisplayPreset,
                 onApplyVirtualDisplayPreset: sendVirtualDisplayProfileRequest
@@ -492,6 +512,9 @@ struct MacRemoteSessionView: View {
                 terminalWorkspace.activate(sessionID: sessionID, send: { [weak coord = coordinator] envelope in
                     try coord?.sendTerminalEnvelope(envelope)
                 })
+            } else {
+                // The session is over: the floating stream panel must not outlive it.
+                pictureInPicture.close()
             }
         }
         .onChange(of: appStream.streamedWindow) { _ in refreshMapping() }
@@ -721,7 +744,16 @@ struct MacRemoteSessionView: View {
                   enabled: coordinator.phase == .receiving, perform: { showsQualitySettings = true }),
             .init(id: "markup", title: isMarkupEnabled ? "Hide Local Markup" : "Local Markup Overlay", symbol: "pencil.tip.crop.circle",
                   enabled: activeVideoRenderer.hasDecodedFrame && !showsAppBrowser,
-                  perform: { isMarkupEnabled.toggle() })
+                  perform: { isMarkupEnabled.toggle() }),
+            .init(id: "laser", title: isLaserPointerEnabled ? "Hide Laser Pointer" : "Laser Pointer",
+                  symbol: "cursorarrow.rays",
+                  enabled: activeVideoRenderer.hasDecodedFrame && !showsAppBrowser,
+                  perform: { isLaserPointerEnabled.toggle() }),
+            .init(id: "pictureInPicture",
+                  title: pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
+                  symbol: pictureInPicture.isActive ? "pip.exit" : "pip.enter",
+                  enabled: activeVideoRenderer.hasDecodedFrame && !showsAppBrowser,
+                  perform: togglePictureInPicture)
         ]
         if effectiveClipboardEnabled && MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "pasteClipboard", title: "Paste Clipboard to Host (⌘V)", symbol: "doc.on.clipboard.fill",
@@ -767,6 +799,8 @@ struct MacRemoteSessionView: View {
         }
         actions.append(.init(id: "screenshot", title: "Save Screenshot…", symbol: "camera",
             enabled: activeVideoRenderer.hasDecodedFrame, shortcut: "s", perform: captureScreenshot))
+        actions.append(.init(id: "shareScreenshot", title: "Share Screenshot…", symbol: "square.and.arrow.up",
+            enabled: activeVideoRenderer.hasDecodedFrame, perform: shareScreenshot))
         // File Transfer depends on dataChannelReady (works during video stall or View Only).
         if fileTransferEnabled && MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "file", title: "Send Files…", symbol: "arrow.up.doc",
@@ -779,11 +813,11 @@ struct MacRemoteSessionView: View {
             actions.append(.init(id: "terminal", title: "Open Terminal…", symbol: "terminal",
                 enabled: dataChannelReady, shortcut: "t", perform: { isTerminalPresented = true }))
         }
-        // Screen AI's automation agent types and presses keys on the host, so the App Store edition omits it.
-        if MacDistributionPolicy.allowsRemoteChanges {
-            actions.append(.init(id: "screenAI", title: "Screen AI…", symbol: "sparkles",
-                enabled: activeVideoRenderer.hasDecodedFrame, perform: { showScreenAI = true }))
-        }
+        // Screen AI reads the current frame and proposes a plan. Running that plan is
+        // gated inside MacScreenAIView by `canRunPlan` (false in View Only / locked),
+        // so the read-only viewer stays available in App Store builds too.
+        actions.append(.init(id: "screenAI", title: "Screen AI…", symbol: "sparkles",
+            enabled: activeVideoRenderer.hasDecodedFrame, perform: { showScreenAI = true }))
         if coordinator.negotiatedCapabilities?.supportsAudio == true {
             actions.append(.init(id: "audio", title: audioRenderer.isMuted ? "Unmute Remote Audio" : "Mute Remote Audio",
                 symbol: audioRenderer.isMuted ? "speaker.slash" : "speaker.wave.2", perform: { audioRenderer.isMuted.toggle() }))
@@ -1615,6 +1649,7 @@ struct MacRemoteSessionView: View {
     }
 
     private func stopSession() {
+        pictureInPicture.close()
         if let sessionActivity {
             ProcessInfo.processInfo.endActivity(sessionActivity)
             self.sessionActivity = nil
@@ -1656,6 +1691,11 @@ struct MacRemoteSessionView: View {
     }
 
     private func refreshMapping() {
+        // Multi-display focus changes swap the active renderer; keep an open
+        // Picture-in-Picture panel pointed at whichever stream is now active.
+        if pictureInPicture.isActive {
+            pictureInPicture.updateRenderer(activeVideoRenderer, title: hostDisplayName)
+        }
         // An app-streamed session shows one window, but the host still publishes
         // its full display layout — mapping pointer input against that would
         // scale every click by the window-to-display ratio and land it in the
@@ -1782,6 +1822,24 @@ struct MacRemoteSessionView: View {
         }
     }
 
+    // MARK: - Picture in Picture
+
+    /// Toggles the floating read-only stream panel. Local presentation only: the
+    /// session window keeps its own renderer and input, and the panel never sends
+    /// anything to the host. Available in both distribution channels.
+    private func togglePictureInPicture() {
+        guard activeVideoRenderer.hasDecodedFrame, !showsAppBrowser else { return }
+        if pictureInPicture.isActive {
+            pictureInPicture.close()
+        } else {
+            pictureInPicture.present(
+                renderer: activeVideoRenderer,
+                title: hostDisplayName,
+                sourceWindow: NSApp.keyWindow ?? NSApp.mainWindow
+            )
+        }
+    }
+
     // MARK: - Screenshot
 
     /// GPU-backed context shared across captures for converting frames to images.
@@ -1819,6 +1877,40 @@ struct MacRemoteSessionView: View {
                 }.value
                 showSessionToast(ok ? "Screenshot saved" : "Couldn't save screenshot", isError: !ok)
             }
+        }
+    }
+
+    /// Shares the current remote frame through the system share picker (AirDrop, Mail,
+    /// Messages, …) — the App Store edition could previously only save a PNG.
+    private func shareScreenshot() {
+        guard let pixelBuffer = activeVideoRenderer.latestPixelBuffer else { return }
+        let context = Self.screenshotContext
+        let fileName = screenshotFileName()
+        Task {
+            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return nil }
+                let rep = NSBitmapImageRep(cgImage: cgImage)
+                rep.size = NSSize(width: cgImage.width, height: cgImage.height)
+                guard let pngData = rep.representation(using: .png, properties: [:]) else { return nil }
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+                do {
+                    try pngData.write(to: url, options: .atomic)
+                    return url
+                } catch {
+                    return nil
+                }
+            }.value
+            guard let url, let view = NSApp.keyWindow?.contentView else {
+                showSessionToast("Couldn't prepare screenshot to share", isError: true)
+                return
+            }
+            let picker = NSSharingServicePicker(items: [url])
+            picker.show(
+                relativeTo: NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1),
+                of: view,
+                preferredEdge: .minY
+            )
         }
     }
 

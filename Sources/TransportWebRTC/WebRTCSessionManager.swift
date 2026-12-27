@@ -647,6 +647,13 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
         set { withLock { _usesBinaryHotPathFraming = newValue } }
     }
 
+    /// Forwards QUIC preference to the underlying provider when it supports native QUIC.
+    /// Providers without QUIC (or fallback mocks) ignore this switch.
+    public var preferQUICTransport: Bool {
+        get { (peerConnectionProvider as? QUICPeerConnectionProvider)?.preferQUIC ?? false }
+        set { (peerConnectionProvider as? QUICPeerConnectionProvider)?.preferQUIC = newValue }
+    }
+
     fileprivate func recordControlAuthRejection(
         kind: DataChannelMessageKind,
         reason: ControlChannelAuthRejectionReason

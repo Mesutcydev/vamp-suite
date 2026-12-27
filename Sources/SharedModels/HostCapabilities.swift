@@ -76,6 +76,10 @@ public struct HostCapabilityFlags: OptionSet, Codable, Hashable, Sendable {
     /// Both peers support text-sharpness / chroma-preserving streaming mode for UI/code.
     public static let supportsTextSharpness = HostCapabilityFlags(rawValue: 1 << 23)
 
+    /// Both peers emit direction-bound v2 control-channel HMACs (and accept v1 on
+    /// inbound for older peers). Negotiated so legacy plaintext clients keep working.
+    public static let supportsControlAuthV2 = HostCapabilityFlags(rawValue: 1 << 24)
+
     public init(rawValue: Int) {
         self.rawValue = rawValue
     }
@@ -98,6 +102,10 @@ public struct HostCapabilityFlags: OptionSet, Codable, Hashable, Sendable {
             .supportsTerminalChat,
             .supportsTaskPlans,
             .supportsWorkspaces,
+            // Every client in this codebase decodes HEVC 4:4:4 via VideoToolbox when it
+            // has the HEVC decoder the host gates on, so the host can rely on this flag
+            // (it still requires its own 4:4:4 encoder hardware).
+            .supportsTextSharpness,
             // Any client running this code can render a window (App Streaming) stream — it is
             // just H.264/HEVC video. The host gates whether streaming is actually offered.
             .supportsAppStreaming,
@@ -105,12 +113,24 @@ public struct HostCapabilityFlags: OptionSet, Codable, Hashable, Sendable {
             // (LocalCursorOverlay), so cursorless capture gives all clients zero-latency
             // pointer feedback instead of waiting for a captured frame round trip.
             .supportsCursorlessCapture,
-            .supportsSignedKeyExchange
+            .supportsSignedKeyExchange,
+            .supportsControlAuthV2,
+            // Negotiated hot-path framing and native QUIC (with transparent TCP
+            // fallback in QUICPeerConnectionProvider when the host answers TCP).
+            .supportsBinaryFraming,
+            .supportsQUICTransport,
+            .supportsCursorShape,
+            .supportsVirtualDisplayProfiles
         ]
         #if canImport(VideoToolbox)
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) {
             flags.insert(.supportsHEVC)
             flags.insert(.supportsHDR10)
+        }
+        // AV1 decode: FourCC 'av01'. Only advertise when VideoToolbox reports a
+        // hardware decoder, so the host never negotiates AV1 this device can't decode.
+        if VTIsHardwareDecodeSupported(0x6176_3031) {
+            flags.insert(.supportsAV1)
         }
         #endif
         if isMacClient {
@@ -157,6 +177,7 @@ public extension HostCapabilityFlags {
         if contains(.supportsCursorShape) { names.append("supportsCursorShape") }
         if contains(.supportsVirtualDisplayProfiles) { names.append("supportsVirtualDisplayProfiles") }
         if contains(.supportsTextSharpness) { names.append("supportsTextSharpness") }
+        if contains(.supportsControlAuthV2) { names.append("supportsControlAuthV2") }
         return names
     }
 
@@ -212,6 +233,8 @@ public extension HostCapabilityFlags {
                 flags.insert(.supportsVirtualDisplayProfiles)
             case "supportsTextSharpness":
                 flags.insert(.supportsTextSharpness)
+            case "supportsControlAuthV2":
+                flags.insert(.supportsControlAuthV2)
             default:
                 continue
             }

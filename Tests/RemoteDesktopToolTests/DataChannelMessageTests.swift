@@ -157,6 +157,73 @@ final class DataChannelMessageTests: XCTestCase {
         XCTAssertEqual(decodedOutput, output)
     }
 
+    func testProviderSemanticDiffEventRoundTripIsBounded() throws {
+        let sessionID = UUID()
+        let terminalID = UUID()
+        let diff = DiffSummary(
+            path: "Sources/Foo.swift",
+            unifiedDiff: """
+            diff --git a/Sources/Foo.swift b/Sources/Foo.swift
+            --- a/Sources/Foo.swift
+            +++ b/Sources/Foo.swift
+            @@ -1,2 +1,2 @@
+            -let value = 1
+            +let value = 2
+            """
+        )
+        let message = ProviderSemanticEventMessage(
+            sessionID: sessionID,
+            terminalID: terminalID,
+            provider: .claude,
+            event: .diff(diff)
+        )
+        let decoded = try DataChannelEnvelope.wireDecode(
+            try DataChannelEnvelope.providerSemanticEvent(message).wireEncode()
+        ).decodeProviderSemanticEvent()
+
+        XCTAssertEqual(decoded, message)
+        XCTAssertEqual(decoded.event, .diff(diff))
+        XCTAssertEqual(diff.path, "Sources/Foo.swift")
+        XCTAssertTrue(diff.unifiedDiff.contains("+let value = 2"))
+
+        let huge = String(repeating: "+line\n", count: DiffSummary.maxUnifiedDiffCharacters)
+        let bounded = DiffSummary(path: "Big.txt", unifiedDiff: huge)
+        XCTAssertLessThanOrEqual(
+            bounded.unifiedDiff.count,
+            DiffSummary.maxUnifiedDiffCharacters + "\n… (diff truncated)".count
+        )
+        XCTAssertTrue(bounded.unifiedDiff.hasSuffix("… (diff truncated)"))
+    }
+
+    func testAgentWindowFocusRequestRoundTrip() throws {
+        let sessionID = UUID()
+        let terminalID = UUID()
+        let request = AgentWindowFocusRequestMessage(
+            sessionID: sessionID,
+            terminalID: terminalID,
+            bundleIdentifier: "com.apple.Safari"
+        )
+        let envelope = try DataChannelEnvelope.agentWindowFocusRequest(request)
+        XCTAssertEqual(envelope.kind, .agentWindowFocusRequest)
+        XCTAssertEqual(envelope.sessionID, sessionID)
+        XCTAssertTrue(DataChannelMessageKind.agentWindowFocusRequest.requiresControlChannelAuthentication)
+
+        let decodedEnvelope = try DataChannelEnvelope.wireDecode(envelope.wireEncode())
+        XCTAssertEqual(decodedEnvelope.kind, .agentWindowFocusRequest)
+        let decoded = try decodedEnvelope.decodeAgentWindowFocusRequest()
+        XCTAssertEqual(decoded, request)
+        XCTAssertEqual(decoded.terminalID, terminalID)
+        XCTAssertEqual(decoded.bundleIdentifier, "com.apple.Safari")
+
+        let defaultTarget = AgentWindowFocusRequestMessage(sessionID: sessionID)
+        let decodedDefault = try DataChannelEnvelope.wireDecode(
+            try DataChannelEnvelope.agentWindowFocusRequest(defaultTarget).wireEncode()
+        ).decodeAgentWindowFocusRequest()
+        XCTAssertEqual(decodedDefault, defaultTarget)
+        XCTAssertNil(decodedDefault.terminalID)
+        XCTAssertNil(decodedDefault.bundleIdentifier)
+    }
+
     func testHostStatusRoundTrip() throws {
         let status = HostStatusMessage(
             hostID: UUID(),
@@ -298,7 +365,7 @@ final class DataChannelMessageTests: XCTestCase {
             .terminalOpen, .terminalReady, .terminalInput, .terminalOutput,
             .terminalResize, .terminalClose, .workspaceListRequest, .workspaceListResponse,
             .workspaceDirectoryRequest, .workspaceDirectoryResponse, .taskPlanEvent,
-            .agentPrompt, .providerSemanticEvent
+            .agentPrompt, .providerSemanticEvent, .agentWindowFocusRequest
         ]
         for kind in allKinds {
             XCTAssertFalse(kind.rawValue.isEmpty, "\(kind) should have non-empty raw value")
@@ -313,7 +380,7 @@ final class DataChannelMessageTests: XCTestCase {
             .terminalOpen, .terminalReady, .terminalInput, .terminalOutput,
             .terminalResize, .terminalClose, .workspaceListRequest, .workspaceListResponse,
             .workspaceDirectoryRequest, .workspaceDirectoryResponse, .taskPlanEvent,
-            .agentPrompt, .providerSemanticEvent
+            .agentPrompt, .providerSemanticEvent, .agentWindowFocusRequest
         ]
         let allKinds: [DataChannelMessageKind] = [
             .controlAuth, .inputCommand, .shortcutCommand, .ping, .pong, .hostStatus, .displayLayout,
@@ -323,7 +390,7 @@ final class DataChannelMessageTests: XCTestCase {
             .terminalOpen, .terminalReady, .terminalInput, .terminalOutput,
             .terminalResize, .terminalClose, .workspaceListRequest, .workspaceListResponse,
             .workspaceDirectoryRequest, .workspaceDirectoryResponse, .taskPlanEvent,
-            .agentPrompt, .providerSemanticEvent
+            .agentPrompt, .providerSemanticEvent, .agentWindowFocusRequest
         ]
         for kind in allKinds {
             XCTAssertEqual(kind.requiresControlChannelAuthentication, authenticated.contains(kind), "Unexpected auth contract for \(kind)")
@@ -341,7 +408,7 @@ final class DataChannelMessageTests: XCTestCase {
             .terminalOpen, .terminalReady, .terminalInput, .terminalOutput,
             .terminalResize, .terminalClose, .workspaceListRequest, .workspaceListResponse,
             .workspaceDirectoryRequest, .workspaceDirectoryResponse, .taskPlanEvent,
-            .agentPrompt, .providerSemanticEvent
+            .agentPrompt, .providerSemanticEvent, .agentWindowFocusRequest
         ] {
             let data = try encoder.encode(kind)
             let decoded = try decoder.decode(DataChannelMessageKind.self, from: data)

@@ -925,6 +925,18 @@ private struct AgentControlRoomView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Agents across connected Macs") {
+                    AgentControlRoomOverview(
+                        model: .shared,
+                        onShowOnMac: { entry in
+                            if !session.requestHostWindowFocus(terminalID: entry.id) {
+                                AgentControlRoomModel.shared.onFocusHostWindow?(entry)
+                            }
+                        }
+                    ) { _ in
+                        onJumpToTerminal()
+                    }
+                }
                 Section("Active session") {
                     HStack(spacing: 12) {
                         Circle()

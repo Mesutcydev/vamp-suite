@@ -8,6 +8,13 @@ import Translation
 #endif
 import UIKit
 
+/// Snapshot source for Screen AI: either the Sync renderer's decoded pixel buffer or
+/// the Screen Sharing (RFB) session's cached `CGImage` frame.
+enum ScreenAIFrameSource {
+    case pixelBuffer(CVPixelBuffer)
+    case image(CGImage)
+}
+
 /// "Screen AI" tools over the live remote stream — all on-device:
 ///  1. Read screen text (Vision OCR) so you can copy text that's otherwise trapped in the video.
 ///  2. Ask about this screen (OCR → on-device Foundation Model).
@@ -19,8 +26,8 @@ import UIKit
 /// image to work on, and on-device-AI availability is shown up front so the LLM tools never
 /// just silently do nothing.
 struct ScreenAIToolsView: View {
-    /// Supplies the current decoded frame (the renderer's latest pixel buffer).
-    let frameProvider: () -> CVPixelBuffer?
+    /// Supplies the current screen snapshot (pixel buffer for Sync, CGImage for RFB).
+    let frameSource: () -> ScreenAIFrameSource?
     /// Sends recognized speech / typed text to the host as keyboard text.
     let onSendText: (String) -> Void
     /// Sends a single key press (full down+up) to the host, e.g. Return (36).
@@ -28,6 +35,34 @@ struct ScreenAIToolsView: View {
     /// When false (View Only), local read/ask/translate remain available while dictation and
     /// automation actions that send input to the Mac are disabled.
     var allowsRemoteInput: Bool = true
+
+    /// Convenience initializer for pixel-buffer sources (Vamp Sync renderer).
+    init(
+        frameProvider: @escaping () -> CVPixelBuffer?,
+        onSendText: @escaping (String) -> Void,
+        onSendKey: @escaping (UInt16) -> Void,
+        allowsRemoteInput: Bool = true
+    ) {
+        self.init(
+            frameSource: { frameProvider().map { ScreenAIFrameSource.pixelBuffer($0) } },
+            onSendText: onSendText,
+            onSendKey: onSendKey,
+            allowsRemoteInput: allowsRemoteInput
+        )
+    }
+
+    /// General initializer accepting a pixel buffer or CGImage snapshot source.
+    init(
+        frameSource: @escaping () -> ScreenAIFrameSource?,
+        onSendText: @escaping (String) -> Void,
+        onSendKey: @escaping (UInt16) -> Void,
+        allowsRemoteInput: Bool = true
+    ) {
+        self.frameSource = frameSource
+        self.onSendText = onSendText
+        self.onSendKey = onSendKey
+        self.allowsRemoteInput = allowsRemoteInput
+    }
 
     @StateObject private var voice = VoiceDictationService()
     @Environment(\.dismiss) private var dismiss
@@ -321,16 +356,22 @@ struct ScreenAIToolsView: View {
 
     /// Grab the current decoded frame into `snapshot` off the main thread.
     private func captureScreen() {
-        guard let pixelBuffer = frameProvider() else { return }
-        isCapturing = true
-        let context = Self.ciContext
-        Task.detached(priority: .userInitiated) {
-            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-            let cg = context.createCGImage(ciImage, from: ciImage.extent)
-            let image = cg.map { UIImage(cgImage: $0) }
-            await MainActor.run {
-                snapshot = image
-                isCapturing = false
+        guard let source = frameSource() else { return }
+        switch source {
+        case .image(let cgImage):
+            snapshot = UIImage(cgImage: cgImage)
+            isCapturing = false
+        case .pixelBuffer(let pixelBuffer):
+            isCapturing = true
+            let context = Self.ciContext
+            Task.detached(priority: .userInitiated) {
+                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                let cg = context.createCGImage(ciImage, from: ciImage.extent)
+                let image = cg.map { UIImage(cgImage: $0) }
+                await MainActor.run {
+                    snapshot = image
+                    isCapturing = false
+                }
             }
         }
     }

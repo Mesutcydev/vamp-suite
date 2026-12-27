@@ -47,12 +47,17 @@ struct MirrorFullscreenStreamView: View {
     @StateObject private var interactionVM: RemoteInteractionViewModel
     @StateObject private var multiDisplay: MultiDisplayRenderer
     @StateObject private var cursorModel = LocalCursorModel()
+    /// Client-side laser pointer: draws a glowing dot/trail at the local cursor position.
+    /// Local-only and visual — it never sends clicks or changes input handling.
+    @State private var isLaserPointerEnabled = false
     @State private var multiActive = false
     @ObservedObject private var sessionCoordinator: ClientSessionCoordinator
     @ObservedObject private var displayLayoutViewModel: DisplayLayoutViewModel
     @State private var activeDeckMode: ControlDeckSurfaceMode? = nil
     @State private var deckDragOffset: CGFloat = 0
     @State private var duoDeckMode: ControlDeckSurfaceMode = .trackpad
+    @AppStorage("control.duo.deckMode.laptop") private var laptopDuoDeckModeRaw = "trackpad"
+    @AppStorage("control.duo.deckMode.book") private var bookDuoDeckModeRaw = "trackpad"
     @State private var isSystemKeyboardVisible = false
     /// Written on the iPhone keyboard, not sent yet. In memory only.
     @State private var composerDraft = ""
@@ -84,6 +89,28 @@ struct MirrorFullscreenStreamView: View {
     private var usesLocalCursor: Bool {
         sessionCoordinator.negotiatedCapabilities?.supportsCursorlessCapture == true
     }
+
+    /// Pointer decorations drawn over the stream surface: the local cursor glyph (when
+    /// the host omits its cursor) and/or the local laser dot and trail. When neither is
+    /// active nothing is rendered, leaving the stream surface unchanged.
+    @ViewBuilder
+    private func pointerOverlay(contentZoom: CGFloat) -> some View {
+        if usesLocalCursor || isLaserPointerEnabled {
+            ZStack {
+                if usesLocalCursor {
+                    LocalCursorOverlay(
+                        cursor: cursorModel,
+                        contentZoom: contentZoom,
+                        pointsPerDesktopPoint: interactionVM.cursorViewPointsPerDesktopPoint
+                    )
+                }
+                if isLaserPointerEnabled {
+                    LaserPointerOverlay(cursor: cursorModel, contentZoom: contentZoom)
+                }
+            }
+        }
+    }
+
     @StateObject private var audioRenderer = ClientAudioRenderer()
     @State private var audioMutedBeforePiPPause: Bool?
     @State private var wasMultiActiveBeforePiP = false
@@ -291,7 +318,8 @@ struct MirrorFullscreenStreamView: View {
             .onChange(of: resolvedFold?.isHalfOpen) { wasHalfOpen, halfOpen in
                 if halfOpen == true {
                     deckLearned = true
-                    duoDeckMode = .trackpad
+                    let raw = resolvedFold?.isVertical == true ? bookDuoDeckModeRaw : laptopDuoDeckModeRaw
+                    duoDeckMode = ControlDeckSurfaceMode(storageValue: raw)
                 } else if wasHalfOpen == true && resolvedFold == nil {
                     // Folded shut onto the Duo cover screen: dismiss floating deck and reset zoom
                     // so the Mac desktop fills the compact cover screen cleanly.
@@ -299,6 +327,13 @@ struct MirrorFullscreenStreamView: View {
                     deckDragOffset = 0
                     viewportZoom = 1.0
                     viewportOffset = .zero
+                }
+            }
+            .onChange(of: duoDeckMode) { _, mode in
+                if currentFold?.isVertical == true {
+                    bookDuoDeckModeRaw = mode.storageValue
+                } else {
+                    laptopDuoDeckModeRaw = mode.storageValue
                 }
             }
             .overlay {
@@ -516,6 +551,12 @@ struct MirrorFullscreenStreamView: View {
 #endif
             audioRenderer.start()
             sessionCoordinator.onAudioFrame = { [weak audioRenderer = audioRenderer] msg in audioRenderer?.receive(msg) }
+            // Consume host cursor-shape updates so the local zero-latency cursor glyph
+            // actually reflects the Mac (I-beam over text, hand over links, etc.).
+            cursorModel.updateShape(sessionCoordinator.remoteCursorShape)
+            sessionCoordinator.onCursorState = { [weak cursorModel] message in
+                cursorModel?.applyCursorState(message)
+            }
             pictureInPicture.onPauseStateChanged = { [weak rendererVM = rendererVM, weak audioRenderer = audioRenderer] paused in
                 rendererVM?.isPresentationPaused = paused
                 if paused {
@@ -653,6 +694,7 @@ struct MirrorFullscreenStreamView: View {
             bluetoothInput.stopObserving()
             audioRenderer.stop()
             sessionCoordinator.onAudioFrame = nil
+            sessionCoordinator.onCursorState = nil
             if !pictureInPicture.isActive && !pictureInPicture.isStarting {
                 rendererVM.isPresentationPaused = false
             }
@@ -1200,9 +1242,8 @@ struct MirrorFullscreenStreamView: View {
                         .frame(width: fitted.width, height: fitted.height)
                 }
                 .overlay {
-                    if usesLocalCursor && !pictureInPicture.isActive {
-                        LocalCursorOverlay(cursor: cursorModel, contentZoom: 1,
-                                           pointsPerDesktopPoint: interactionVM.cursorViewPointsPerDesktopPoint)
+                    if !pictureInPicture.isActive {
+                        pointerOverlay(contentZoom: 1)
                     }
                 }
                 .overlay {
@@ -1527,9 +1568,8 @@ struct MirrorFullscreenStreamView: View {
                 )
                 .frame(width: geo.size.width, height: geo.size.height) // center the fitted picture
                 .overlay {
-                    if usesLocalCursor {
-                        LocalCursorOverlay(cursor: cursorModel, contentZoom: previewZoom,
-                                           pointsPerDesktopPoint: interactionVM.cursorViewPointsPerDesktopPoint)
+                    if usesLocalCursor || isLaserPointerEnabled {
+                        pointerOverlay(contentZoom: previewZoom)
                             .scaleEffect(previewZoom, anchor: .center)
                             .offset(previewOffset)
                     }
@@ -1635,6 +1675,11 @@ struct MirrorFullscreenStreamView: View {
                 annotationStore.isVisible ? String(localized: "Hide Markup") : String(localized: "Annotate"),
                 systemImage: annotationStore.isVisible ? "pencil.slash" : "pencil.tip"
             ) { AppHaptics.selection(); annotationStore.isVisible.toggle() }
+            ControlMenuItem.action(
+                String(localized: "Laser Pointer"),
+                systemImage: "cursorarrow.rays",
+                isChecked: isLaserPointerEnabled
+            ) { AppHaptics.selection(); isLaserPointerEnabled.toggle() }
             ControlMenuItem.action(String(localized: "Terminal"), systemImage: "terminal.fill") { AppHaptics.selection(); isTerminalModePresented = true }
             ControlMenuItem.action(String(localized: "Screen AI"), systemImage: "sparkles") { AppHaptics.selection(); showScreenAITools = true }
             ControlMenuItem.action(String(localized: "Send Clipboard to Mac"), systemImage: "doc.on.clipboard") { AppHaptics.selection(); clipboardSync.pushToHost() }
@@ -1662,6 +1707,16 @@ struct MirrorFullscreenStreamView: View {
                             display.name,
                             systemImage: displayLayoutViewModel.selectedDisplayID == display.id ? "checkmark" : "display"
                         ) { AppHaptics.selection(); requestDisplaySwitch(to: display.id) }
+                    }
+                }
+            }
+            if sessionCoordinator.negotiatedCapabilities?.supportsVirtualDisplayProfiles == true {
+                ControlMenuItem.submenu(String(localized: "Virtual Display"), systemImage: "display.2") {
+                    for preset in VirtualDisplayProfilePreset.allCases where preset != .custom {
+                        ControlMenuItem.action(preset.displayName, systemImage: "display") {
+                            AppHaptics.selection()
+                            requestVirtualDisplayPreset(preset)
+                        }
                     }
                 }
             }
@@ -1908,9 +1963,8 @@ struct MirrorFullscreenStreamView: View {
                 // Cursorless capture: the host omits the macOS cursor from the video,
                 // so the pointer is drawn locally for zero-latency hover feedback. The
                 // overlay carries the viewport's zoom/pan to stay glued under magnify.
-                if usesLocalCursor && !pictureInPicture.isActive {
-                    LocalCursorOverlay(cursor: cursorModel, contentZoom: viewportZoom,
-                                       pointsPerDesktopPoint: interactionVM.cursorViewPointsPerDesktopPoint)
+                if (usesLocalCursor || isLaserPointerEnabled) && !pictureInPicture.isActive {
+                    pointerOverlay(contentZoom: viewportZoom)
                         .scaleEffect(viewportZoom, anchor: .center)
                         .offset(viewportOffset)
                 }
@@ -2144,6 +2198,15 @@ struct MirrorFullscreenStreamView: View {
         }
     }
 
+    private func requestVirtualDisplayPreset(_ preset: VirtualDisplayProfilePreset) {
+        do {
+            _ = try sessionCoordinator.requestVirtualDisplayProfile(preset)
+            showTransientStatus(String(localized: "Requested \(preset.displayName) virtual display"), duration: 2.0)
+        } catch {
+            showTransientStatus(String(localized: "Virtual display request failed"), duration: 2.0)
+        }
+    }
+
     @ControlMenuBuilder
     private var displaysMenuItems: [ControlMenuItem] {
         for display in displayLayoutViewModel.displays {
@@ -2165,6 +2228,16 @@ struct MirrorFullscreenStreamView: View {
     @ControlMenuBuilder
     private var mirrorMoreMenuItems: [ControlMenuItem] {
         switchMacMenuItems
+        if sessionCoordinator.negotiatedCapabilities?.supportsVirtualDisplayProfiles == true {
+            ControlMenuItem.submenu(String(localized: "Virtual Display"), systemImage: "display.2") {
+                for preset in VirtualDisplayProfilePreset.allCases where preset != .custom {
+                    ControlMenuItem.action(preset.displayName, systemImage: "display") {
+                        AppHaptics.selection()
+                        requestVirtualDisplayPreset(preset)
+                    }
+                }
+            }
+        }
         ControlMenuItem.submenu(String(localized: "Picture"), systemImage: "photo.on.rectangle") {
             displayModeMenuItem(.fitDisplay, title: String(localized: "Fit Display"), systemImage: "rectangle.arrowtriangle.2.inward")
             displayModeMenuItem(.fillScreen, title: String(localized: "Fill Screen"), systemImage: "rectangle.arrowtriangle.2.outward")
@@ -2180,6 +2253,11 @@ struct MirrorFullscreenStreamView: View {
             ) { AppHaptics.selection(); annotationStore.isVisible.toggle() }
             ControlMenuItem.action(String(localized: "Screen AI"), systemImage: "sparkles") { AppHaptics.selection(); showScreenAITools = true }
         }
+        ControlMenuItem.action(
+            String(localized: "Laser Pointer"),
+            systemImage: "cursorarrow.rays",
+            isChecked: isLaserPointerEnabled
+        ) { AppHaptics.selection(); isLaserPointerEnabled.toggle() }
         if RemotePictureInPictureController.isSupported {
             ControlMenuItem.action(
                 pictureInPicture.isActive ? String(localized: "Exit Picture in Picture") : String(localized: "Picture in Picture"),
@@ -2653,6 +2731,8 @@ struct MirrorFullscreenStreamView: View {
             mode: mode,
             draft: $composerDraft,
             macName: sessionCoordinator.connectedHostName ?? String(localized: "your Mac"),
+            hostIdentifier: sessionCoordinator.connectedHostFingerprint
+                ?? sessionCoordinator.connectedHostAddress,
             style: style,
             isInputEnabled: effectiveSessionMode != .viewOnly && displayVMRequiresKeyboard,
             isCompactHeight: isCompactHeight,

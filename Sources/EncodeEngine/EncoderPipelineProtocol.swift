@@ -70,6 +70,9 @@ public struct EncoderDiagnostics: Sendable, Hashable {
     public var configuredHeight: Int?
     public var configuredBitrate: Int?
     public var reconfigureCount: Int
+    /// Number of times stale long-term references were explicitly invalidated
+    /// (loss-feedback recovery). Zero on encoders without an LTR path.
+    public var ltrReferenceInvalidations: UInt64
 
     public init(
         encodedFrames: UInt64 = 0,
@@ -80,7 +83,8 @@ public struct EncoderDiagnostics: Sendable, Hashable {
         configuredWidth: Int? = nil,
         configuredHeight: Int? = nil,
         configuredBitrate: Int? = nil,
-        reconfigureCount: Int = 0
+        reconfigureCount: Int = 0,
+        ltrReferenceInvalidations: UInt64 = 0
     ) {
         self.encodedFrames = encodedFrames
         self.keyframes = keyframes
@@ -91,6 +95,7 @@ public struct EncoderDiagnostics: Sendable, Hashable {
         self.configuredHeight = configuredHeight
         self.configuredBitrate = configuredBitrate
         self.reconfigureCount = reconfigureCount
+        self.ltrReferenceInvalidations = ltrReferenceInvalidations
     }
 }
 
@@ -149,6 +154,22 @@ public protocol EncoderPipelineProtocol {
     /// Safe to call at any time; ignored when not encoding.
     func forceKeyframe()
 
+    /// Drop every long-term reference (LTR) the encoder is holding and guarantee
+    /// that the next encoded frame is a fresh IDR (parameter sets included).
+    /// Used when client-reported packet loss invalidates the decoder's reference
+    /// state. Unlike ``forceKeyframe()`` this also clears the encoder's LTR
+    /// acknowledgement state, so a subsequent P frame can never reference a
+    /// frame the client failed to decode.
+    /// Safe to call at any time; ignored when not encoding.
+    func invalidateReferenceFrames()
+
+    /// Confirm that a previously emitted long-term reference (identified by the
+    /// encoder's LTR acknowledgement token) reached the client and may be used
+    /// as a reference. Encoders that do not implement LTR treat this as a no-op;
+    /// without an acknowledgement they must also never use an unacknowledged
+    /// frame as a long-term reference.
+    func acknowledgeLongTermReference(token: Int)
+
     /// Update the encoder's target average bitrate at runtime, without
     /// rebuilding the compression session.  Used to track the WebRTC
     /// bandwidth estimate so the stream adapts to changing network
@@ -189,4 +210,10 @@ public extension EncoderPipelineProtocol {
     func setBitrate(_ bps: Int) {}
     func updateExpectedFrameRate(_ fps: Int) {}
     func setTextSharpness(_ enabled: Bool) {}
+
+    /// Safe fallback for encoders without an explicit LTR path: a forced IDR
+    /// already starts a fresh reference chain, which is the property the loss
+    /// recovery loop needs.
+    func invalidateReferenceFrames() { forceKeyframe() }
+    func acknowledgeLongTermReference(token: Int) {}
 }

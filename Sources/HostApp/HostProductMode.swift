@@ -117,10 +117,13 @@ enum HostProductMode: String, CaseIterable, Sendable {
                 .supportsCursorShape,
                 .supportsBinaryFraming,
                 .supportsQUICTransport,
+                // QUIC is wired and negotiated only when the client advertise it; older
+                // clients continue on the v1 TCP descriptor path.
                 // Always advertise desktop viewing so MacHostsScreen doesn't falsely
                 // label App Store (View Only) Sync as "Apps · Update Sync". Input and
                 // remote control remain strictly gated by MacHostRuntimePolicy.
-                .supportsDesktopControl
+                .supportsDesktopControl,
+                .supportsControlAuthV2
             ]
             if VideoEncoderCapabilities.supportsHardwareHEVCEncode {
                 flags.insert(.supportsHEVC)

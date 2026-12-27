@@ -9,6 +9,11 @@ public protocol LANTransportSecurityConfigurable: AnyObject {
     func configureTransportSecurity(sessionTokenHex: String?)
 }
 
+/// Peer connection providers that need the resolved remote host before preparing a session.
+public protocol RemoteHostConfigurable: AnyObject {
+    func setRemoteHost(_ host: String?)
+}
+
 // MARK: - LAN Session Descriptor (used as SDP payload)
 
 /// JSON-encoded descriptor exchanged via the signaling layer in place of real SDP.
@@ -35,7 +40,7 @@ struct LANSessionDescriptor: Codable, Sendable {
 
 /// Creates `LANPeerConnection` instances for LAN peer-to-peer communication
 /// using Network.framework. Set `remoteHost` before preparing a client session.
-public final class LANPeerConnectionProvider: PeerConnectionProviding, LANTransportSecurityConfigurable, @unchecked Sendable {
+public final class LANPeerConnectionProvider: PeerConnectionProviding, LANTransportSecurityConfigurable, RemoteHostConfigurable, @unchecked Sendable {
     private let lock = NSLock()
     private var _remoteHost: String?
     private var _sessionTokenHex: String?

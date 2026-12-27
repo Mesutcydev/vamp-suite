@@ -1608,6 +1608,9 @@ private struct BrowserProviderSemanticEvent: Encodable {
         case .completed: eventType = "completed"; text = nil
         case .failed(let value): eventType = "failed"; text = value
         case .taskPlan: eventType = "taskPlan"; text = nil
+        case .diff(let summary):
+            eventType = "diff"
+            text = summary.path.map { "\($0)\n\(summary.unifiedDiff)" } ?? summary.unifiedDiff
         }
     }
 }

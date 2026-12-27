@@ -1,6 +1,13 @@
 import SharedProtocol
 import SwiftUI
 
+/// One historical pointer sample for the client-side laser trail. Positions are in the
+/// video surface's view coordinates, the same space `LocalCursorModel.position` uses.
+struct LocalCursorTrailSample {
+    let point: CGPoint
+    let time: TimeInterval
+}
+
 /// Local cursor overlay for cursorless-capture streams.
 ///
 /// When the session negotiates `supportsCursorlessCapture`, the host omits the macOS
@@ -19,12 +26,35 @@ final class LocalCursorModel: ObservableObject {
     @Published private(set) var position: CGPoint?
     /// Current semantic cursor shape synced from the host's `CursorStateMessage.cursorShape`.
     @Published private(set) var shape: CursorShape = .arrow
+    /// Short history of recent cursor positions for the local laser-pointer trail.
+    /// Never published on its own: every append coincides with a `position` publish,
+    /// and the overlay redraws on its own timeline to fade the tail.
+    private(set) var trail: [LocalCursorTrailSample] = []
+
+    /// Trail points older than this are dropped by the overlay; the model keeps a
+    /// bounded window so a long session never accumulates samples.
+    static let trailLifetime: TimeInterval = 0.32
+    private static let maximumTrailSamples = 32
 
     private var clampRect: CGRect = .zero
     private var viewSize: CGSize = .zero
     /// Double-precision position backing `position` so repeated sub-point relative/accelerated
     /// deltas accumulate accurately without rounding drift.
     private var precisePosition: (x: Double, y: Double)?
+
+    private func recordTrailSample(_ point: CGPoint) {
+        let now = Date().timeIntervalSinceReferenceDate
+        trail.append(LocalCursorTrailSample(point: point, time: now))
+        let cutoff = now - Self.trailLifetime
+        if let firstFresh = trail.firstIndex(where: { $0.time >= cutoff }) {
+            if firstFresh > 0 { trail.removeFirst(firstFresh) }
+        } else {
+            trail.removeAll()
+        }
+        if trail.count > Self.maximumTrailSamples {
+            trail.removeFirst(trail.count - Self.maximumTrailSamples)
+        }
+    }
 
     func setSurface(size: CGSize, contentRect: CGRect) {
         guard contentRect.width > 0, contentRect.height > 0 else { return }
@@ -51,6 +81,7 @@ final class LocalCursorModel: ObservableObject {
         if position != clamped {
             position = clamped
         }
+        recordTrailSample(clamped)
     }
 
     /// Relative placement: a Bluetooth-mouse or trackpad delta that was already
@@ -77,6 +108,7 @@ final class LocalCursorModel: ObservableObject {
         if position != next {
             position = next
         }
+        recordTrailSample(next)
     }
 
     /// Updates the rendered cursor glyph to match a host-reported `CursorShape`.
@@ -106,6 +138,7 @@ final class LocalCursorModel: ObservableObject {
     func hide() {
         position = nil
         precisePosition = nil
+        trail.removeAll()
     }
 
     private func clampToContent(_ point: CGPoint) -> CGPoint {
@@ -318,5 +351,109 @@ private struct CursorCrosshairShape: Shape {
         path.move(to: CGPoint(x: pad, y: midY))
         path.addLine(to: CGPoint(x: rect.maxX - pad, y: midY))
         return path
+    }
+}
+import SwiftUI
+
+/// Client-side laser pointer: a glowing red dot with a short fading trail drawn at
+/// the local cursor's surface position.
+///
+/// Purely visual and non-interactive. It reads `LocalCursorModel`, which sessions
+/// already update from trackpad/gesture/hover motion, and never sends input to the
+/// host or intercepts touches — `allowsHitTesting(false)` keeps every gesture
+/// falling through to the control surface exactly as before. Turned off, the view
+/// is not rendered at all, so ordinary sessions are untouched.
+struct LaserPointerOverlay: View {
+    @ObservedObject var cursor: LocalCursorModel
+    /// The video may be magnified by the caller; the dot stays a stable screen-space
+    /// size by dividing through this zoom (the caller rescales the whole overlay,
+    /// matching how `LocalCursorOverlay` behaves).
+    var contentZoom: CGFloat = 1
+
+    private var screenScale: CGFloat { 1 / max(contentZoom, 1) }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: cursor.position == nil)) { _ in
+            Canvas { context, _ in
+                let now = Date().timeIntervalSinceReferenceDate
+                let lifetime = LocalCursorModel.trailLifetime
+                let dotRadius = 7 * screenScale
+
+                // Trail: soft blurred dots that shrink and fade with age.
+                if !cursor.trail.isEmpty {
+                    context.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 2.2 * screenScale))
+                        for sample in cursor.trail {
+                            let age = now - sample.time
+                            guard age >= 0, age <= lifetime else { continue }
+                            let fade = 1 - age / lifetime
+                            let radius = dotRadius * (0.28 + 0.5 * fade)
+                            let rect = CGRect(
+                                x: sample.point.x - radius,
+                                y: sample.point.y - radius,
+                                width: radius * 2,
+                                height: radius * 2
+                            )
+                            layer.fill(
+                                Path(ellipseIn: rect),
+                                with: .color(Color(red: 1, green: 0.12, blue: 0.1).opacity(0.55 * fade))
+                            )
+                        }
+                    }
+                }
+
+                guard let point = cursor.position else { return }
+
+                // Soft outer glow.
+                let glowRadius = dotRadius * 1.6
+                let glowRect = CGRect(
+                    x: point.x - glowRadius,
+                    y: point.y - glowRadius,
+                    width: glowRadius * 2,
+                    height: glowRadius * 2
+                )
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: dotRadius * 1.15))
+                    layer.fill(
+                        Path(ellipseIn: glowRect),
+                        with: .color(Color(red: 1, green: 0.1, blue: 0.08).opacity(0.9))
+                    )
+                }
+
+                // Hot core with a white pin-point center.
+                let coreRadius = dotRadius * 0.6
+                let coreRect = CGRect(
+                    x: point.x - coreRadius,
+                    y: point.y - coreRadius,
+                    width: coreRadius * 2,
+                    height: coreRadius * 2
+                )
+                context.fill(
+                    Path(ellipseIn: coreRect),
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            Color.white,
+                            Color(red: 1, green: 0.55, blue: 0.45),
+                            Color(red: 1, green: 0.06, blue: 0.04)
+                        ]),
+                        center: point,
+                        startRadius: 0,
+                        endRadius: coreRadius
+                    )
+                )
+                let pinRadius = dotRadius * 0.22
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: point.x - pinRadius,
+                        y: point.y - pinRadius,
+                        width: pinRadius * 2,
+                        height: pinRadius * 2
+                    )),
+                    with: .color(.white.opacity(0.95))
+                )
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

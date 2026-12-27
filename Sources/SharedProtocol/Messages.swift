@@ -349,10 +349,14 @@ public struct ErrorMessage: Codable, Hashable, Sendable {
 public struct QualityAdjustMessage: Codable, Hashable, Sendable {
     public var requestedPreset: StreamQualityPreset
     public var reason: String
+    /// Optional client preference for HEVC 4:4:4 text sharpness. Additive/optional so
+    /// older peers ignore it.
+    public var textSharpness: Bool?
 
-    public init(requestedPreset: StreamQualityPreset, reason: String) {
+    public init(requestedPreset: StreamQualityPreset, reason: String, textSharpness: Bool? = nil) {
         self.requestedPreset = requestedPreset
         self.reason = reason
+        self.textSharpness = textSharpness
     }
 }
 
@@ -379,5 +383,30 @@ public struct UnlockPasswordMessage: Codable, Hashable, Sendable {
     public init(sessionID: UUID, password: String) {
         self.sessionID = sessionID
         self.password = password
+    }
+}
+
+/// Client → host: ask the Mac to bring the live GUI window for an agent or
+/// terminal to the front. When `bundleIdentifier` names a running regular app
+/// the host activates that app; otherwise (and for agent CLIs that run inside
+/// the host PTY) it brings the host app's own window forward. Additive and
+/// policy-gated on the host: sandboxed/Store builds and View Only sessions
+/// reject it.
+public struct AgentWindowFocusRequestMessage: Codable, Hashable, Sendable {
+    public var sessionID: UUID
+    public var terminalID: UUID?
+    public var bundleIdentifier: String?
+    public var requestID: UUID
+
+    public init(
+        sessionID: UUID,
+        terminalID: UUID? = nil,
+        bundleIdentifier: String? = nil,
+        requestID: UUID = UUID()
+    ) {
+        self.sessionID = sessionID
+        self.terminalID = terminalID
+        self.bundleIdentifier = bundleIdentifier
+        self.requestID = requestID
     }
 }

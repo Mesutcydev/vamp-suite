@@ -8,6 +8,10 @@ import SharedProtocol
 import SharedUtilities
 import TransportWebRTC
 import os
+#if os(iOS)
+import ActivityKit
+import UserNotifications
+#endif
 
 /// Keeps HDR opt-in. Ultra controls resolution and frame rate; silently coupling it
 /// to HDR makes SDR desktops pass through display-dependent tone mapping and can
@@ -228,7 +232,13 @@ final class ClientSessionCoordinator: ObservableObject {
     }
     @Published private(set) var hostLockState: HostLockState = .unlockedActiveSession
     @Published private(set) var canOfferRemoteUnlock = false
-    @Published private(set) var networkQuality: NetworkQuality = .good
+    @Published private(set) var networkQuality: NetworkQuality = .good {
+        didSet {
+            #if os(iOS)
+            if oldValue != networkQuality { refreshLiveActivity() }
+            #endif
+        }
+    }
     @Published private(set) var lastRoundTripLatencyMs: Double?
     @Published private(set) var packetLossPercent: Double?
     @Published private(set) var tailscaleVPNStatus: VPNStatus = .inactive
@@ -343,12 +353,16 @@ final class ClientSessionCoordinator: ObservableObject {
     private let hdrStreamingExplicitlyEnabled: Bool
     let clientProductRole: ClientProductRole
     private let webRTCSessionManager: any WebRTCSessionManaging
-    private let peerConnectionProvider: LANPeerConnectionProvider
+    private let peerConnectionProvider: any PeerConnectionProviding
     private let eventLogStore: any EventLogStoreProtocol
     private let signalingService: any SessionCoordinatorSignaling
     private let displayLayoutViewModel: DisplayLayoutViewModel
     private let transportRegistry: ActiveTransportRegistry
     private let controlRoomModel: AgentControlRoomModel
+    #if os(iOS)
+    /// Live Activity bridge instantiated once per coordinator (was never instantiated before).
+    private let liveActivity = LiveActivityService()
+    #endif
 
     // Signaling
     private var signalingListenTask: Task<Void, Never>?
@@ -462,7 +476,7 @@ final class ClientSessionCoordinator: ObservableObject {
         hdrStreamingExplicitlyEnabled: Bool = false,
         clientProductRole: ClientProductRole = .remoteControl,
         webRTCSessionManager: any WebRTCSessionManaging,
-        peerConnectionProvider: LANPeerConnectionProvider,
+        peerConnectionProvider: any PeerConnectionProviding,
         eventLogStore: any EventLogStoreProtocol,
         signalingService: any SessionCoordinatorSignaling,
         displayLayoutViewModel: DisplayLayoutViewModel,
@@ -515,7 +529,77 @@ final class ClientSessionCoordinator: ObservableObject {
         }
         startVPNMonitoring()
         self.transportRegistry.register(self)
+        self.controlRoomModel.onResolveApproval = { [weak self] approval, approved in
+            Task { @MainActor [weak self] in
+                self?.sendAgentApprovalInput(approval, approved: approved)
+            }
+        }
+        self.controlRoomModel.onFocusHostWindow = { [weak self] entry in
+            Task { @MainActor [weak self] in
+                self?.requestHostWindowFocus(entry)
+            }
+        }
     }
+
+    #if os(iOS)
+    private func refreshLiveActivity() {
+        guard activeSessionID != nil, let startedAt = sessionStartedAt else { return }
+        liveActivity.update(
+            hostDisplayName: connectedHostName ?? "Mac",
+            quality: networkQuality,
+            startedAt: startedAt,
+            isReconnecting: isReconnectInProgress,
+            agentSummary: controlRoomModel.liveActivitySummary,
+            pendingApprovalCount: controlRoomModel.pendingApprovals.count
+        )
+    }
+    #endif
+
+    /// Approves or denies an agent permission prompt by typing the answer into its PTY.
+    /// The host's provider adapter sees it as the user's terminal response.
+    func sendAgentApprovalInput(_ approval: AgentControlRoomModel.PendingApprovalItem, approved: Bool) {
+        guard activeSessionID != nil else { return }
+        let payload = Data((approved ? "y\n" : "n\n").utf8)
+        let message = TerminalInputMessage(sessionID: approval.sessionID, terminalID: approval.terminalID, data: payload)
+        if let envelope = try? DataChannelEnvelope.terminalInput(message) {
+            try? sendTerminalEnvelope(envelope)
+        }
+    }
+
+    /// Asks the connected host to bring the live GUI window for a Control Room
+    /// entry to the front (the host app window, or a named running app). This is
+    /// what the "Show on Mac" action calls; the host enforces its own
+    /// sandbox/View Only policy when the request arrives.
+    func requestHostWindowFocus(_ entry: AgentControlRoomModel.AgentSessionEntry) {
+        guard let sessionID = activeSessionID, sessionID == entry.sessionID else { return }
+        let message = AgentWindowFocusRequestMessage(
+            sessionID: sessionID,
+            terminalID: entry.id,
+            bundleIdentifier: nil
+        )
+        guard let envelope = try? DataChannelEnvelope.agentWindowFocusRequest(message) else { return }
+        do {
+            try sendTerminalEnvelope(envelope)
+        } catch {
+            logger.notice("Host window focus request deferred: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    #if os(iOS)
+    /// Posts a local notification for a pending agent approval so the user can act
+    /// without the app being in the foreground.
+    private func notifyPendingAgentApproval(command: String?, provider: AgentProviderKind) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        let content = UNMutableNotificationContent()
+        content.title = "\(provider.displayTitle) needs approval"
+        content.body = command?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? command!
+            : "An agent is waiting for your approval."
+        content.sound = .default
+        center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+    #endif
 
     deinit {
         pathMonitor.cancel()
@@ -619,7 +703,7 @@ final class ClientSessionCoordinator: ObservableObject {
             // Set the remote host on the provider so the peer connection knows where to connect
             let connectionHost = StorePrivateNetworkConnectionPolicy.requiresPrivateNetwork
                 ? try await StorePrivateNetworkConnectionPolicy.validatedHost(target.host) : target.host
-            peerConnectionProvider.setRemoteHost(connectionHost)
+            (peerConnectionProvider as? RemoteHostConfigurable)?.setRemoteHost(connectionHost)
 
             // Set stable client identity on the signaling service so the host
             // can recognise us across reconnections (trust gate, pairing).
@@ -1377,6 +1461,9 @@ final class ClientSessionCoordinator: ObservableObject {
         self.lastRoundTripLatencyMs = nil
         self.packetLossPercent = nil
         self.sessionStartedAt = nil
+        #if os(iOS)
+        self.liveActivity.end()
+        #endif
         self.pendingPings.removeAll()
         self.pingLoss = PingLossWindow()
         self.sentPingCount = 0
@@ -1556,6 +1643,11 @@ final class ClientSessionCoordinator: ObservableObject {
             logger.info("Session ready: \(ready.sessionID.uuidString)")
             activeSessionID = ready.sessionID
             negotiatedCapabilities = ready.negotiatedCapabilities
+            // Both sides advertise the flag and the host computes the intersection, so this
+            // is the authoritative signal to switch outbound auth to direction-bound v2 and
+            // hot-path messages to compact binary framing. Inbound still accepts v1 JSON.
+            webRTCSessionManager.usesControlChannelAuthV2 = ready.negotiatedCapabilities.supportsControlAuthV2
+            webRTCSessionManager.usesBinaryHotPathFraming = ready.negotiatedCapabilities.supportsBinaryFraming
             if let lockState = ready.lockState {
                 hostLockState = lockState
             }
@@ -1569,6 +1661,16 @@ final class ClientSessionCoordinator: ObservableObject {
             }
             displayLayoutViewModel.markHostSelectedDisplay(id: ready.selectedDisplayID)
             phase = .waitingForMedia
+            #if os(iOS)
+            liveActivity.start(
+                sessionID: ready.sessionID,
+                hostDisplayName: connectedHostName ?? "Mac",
+                quality: networkQuality,
+                startedAt: sessionStartedAt ?? Date(),
+                agentSummary: controlRoomModel.liveActivitySummary,
+                pendingApprovalCount: controlRoomModel.pendingApprovals.count
+            )
+            #endif
 
         case .permissionBlocked(let blocked):
             guard isAuthenticatedHostSignalingSender(message.envelope.sender) else {
@@ -2100,6 +2202,9 @@ final class ClientSessionCoordinator: ObservableObject {
                                 hostID: self.connectedHostFingerprint ?? self.connectedHostAddress ?? sessionID.uuidString,
                                 hostName: self.connectedHostName ?? "Mac"
                             )
+                            #if os(iOS)
+                            self.refreshLiveActivity()
+                            #endif
                             self.onTaskPlanEvent?(message)
                         }
                     }
@@ -2114,6 +2219,12 @@ final class ClientSessionCoordinator: ObservableObject {
                                 hostID: self.connectedHostFingerprint ?? self.connectedHostAddress ?? sessionID.uuidString,
                                 hostName: self.connectedHostName ?? "Mac"
                             )
+                            #if os(iOS)
+                            if case .permissionRequested(let command) = message.event {
+                                self.notifyPendingAgentApproval(command: command, provider: message.provider)
+                            }
+                            self.refreshLiveActivity()
+                            #endif
                             self.onProviderSemanticEvent?(message)
                         }
                     }
@@ -2619,6 +2730,13 @@ final class ClientSessionCoordinator: ObservableObject {
         sendQualityAdjust(preset, reason: "user_preference", upgrade: true)
     }
 
+    /// Sends the client's HEVC 4:4:4 text-sharpness preference to the host (which
+    /// reconfigures its encoder). Ignored when the host did not negotiate the capability.
+    func setPreferredTextSharpness(_ enabled: Bool) {
+        guard negotiatedCapabilities?.supportsTextSharpness == true else { return }
+        sendQualityAdjust(activeQualityPreset, reason: "text_sharpness", upgrade: true, textSharpness: enabled)
+    }
+
     /// Temporarily step down (or restore) streaming quality for Picture in Picture
     /// without overwriting `lastQualityPreset` so reconnects and PiP exit always
     /// return to the user's preferred preset.
@@ -2639,7 +2757,12 @@ final class ClientSessionCoordinator: ObservableObject {
         }
     }
 
-    private func sendQualityAdjust(_ preset: StreamQualityPreset, reason: String, upgrade: Bool) {
+    private func sendQualityAdjust(
+        _ preset: StreamQualityPreset,
+        reason: String,
+        upgrade: Bool,
+        textSharpness: Bool? = nil
+    ) {
         // The host accepts one quality change per 10 s and drops any other without a reply,
         // so a second pick inside that window showed as applied here while the Mac stayed on
         // the first. Hold it and send the latest choice when the window reopens.
@@ -2650,14 +2773,15 @@ final class ClientSessionCoordinator: ObservableObject {
             qualityAdjustRetryTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 guard let self, !Task.isCancelled, self.activeSessionID == sessionID else { return }
-                self.sendQualityAdjust(preset, reason: reason, upgrade: upgrade)
+                self.sendQualityAdjust(preset, reason: reason, upgrade: upgrade, textSharpness: textSharpness)
             }
             return
         }
         lastQualityAdjustSentAt = Date()
         let msg = QualityAdjustMessage(
             requestedPreset: preset,
-            reason: reason
+            reason: reason,
+            textSharpness: textSharpness
         )
         if let envelope = try? DataChannelEnvelope.qualityAdjust(msg) {
             try? webRTCSessionManager.sendDataMessage(envelope)

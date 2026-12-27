@@ -102,6 +102,14 @@ public protocol WebRTCSessionManaging: AnyObject {
     /// (`0x04` audio, `0x05` input, `0x06` file chunk). Defaults to `false` for v1 peers.
     var usesBinaryHotPathFraming: Bool { get set }
 
+    /// Emits direction-bound v2 control-channel HMACs once negotiated with the peer.
+    /// Inbound verification always accepts v1 and v2, so this only affects outbound.
+    var usesControlChannelAuthV2: Bool { get set }
+
+    /// Selects native NWProtocolQUIC (with transparent v1 TCP fallback) once both peers
+    /// advertised `.supportsQUICTransport` in the signed capability exchange.
+    var preferQUICTransport: Bool { get set }
+
     /// Async stream of incoming data channel messages.
     func receiveDataMessages() -> AsyncStream<DataChannelEnvelope>
 
@@ -174,6 +182,14 @@ public extension WebRTCSessionManaging {
     var inboundControlAuthRejectionCount: UInt64 { 0 }
     var lastInboundControlAuthRejectionReason: ControlChannelAuthRejectionReason? { nil }
     var usesBinaryHotPathFraming: Bool {
+        get { false }
+        set {}
+    }
+    var usesControlChannelAuthV2: Bool {
+        get { false }
+        set {}
+    }
+    var preferQUICTransport: Bool {
         get { false }
         set {}
     }

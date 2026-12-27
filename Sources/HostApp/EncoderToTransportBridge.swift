@@ -266,9 +266,7 @@ final class TaggingEncodedFrameReceiver: EncodedFrameReceiver, @unchecked Sendab
         switch frame.codec {
         case .h264: codec = .h264
         case .hevc: codec = .hevc
-        case .av1:
-            logger.debug("Skipping AV1 frame on secondary display \(self.wireDisplayID): wire codec tag unavailable")
-            return
+        case .av1: codec = .av1
         }
         let videoFrame = VideoFrameData(
             codec: codec,

@@ -17,7 +17,14 @@ final class LiveActivityService {
     /// network-quality updates never race with each other or with session teardown.
     private var pendingOperationTask: Task<Void, Never>?
 
-    func start(sessionID: UUID, hostDisplayName: String, quality: NetworkQuality, startedAt: Date) {
+    func start(
+        sessionID: UUID,
+        hostDisplayName: String,
+        quality: NetworkQuality,
+        startedAt: Date,
+        agentSummary: String? = nil,
+        pendingApprovalCount: Int = 0
+    ) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         cleanupStaleActivities(keeping: sessionID)
 
@@ -28,7 +35,9 @@ final class LiveActivityService {
                 hostDisplayName: hostDisplayName,
                 quality: quality,
                 startedAt: startedAt,
-                isReconnecting: false
+                isReconnecting: false,
+                agentSummary: agentSummary,
+                pendingApprovalCount: pendingApprovalCount
             )
             return
         }
@@ -38,7 +47,9 @@ final class LiveActivityService {
             hostDisplayName: hostDisplayName,
             qualitySummary: quality.summaryText,
             startedAt: startedAt,
-            isReconnecting: false
+            isReconnecting: false,
+            agentSummary: agentSummary,
+            pendingApprovalCount: pendingApprovalCount
         )
         let requested: Activity<RemoteSessionActivityAttributes>?
         if #available(iOS 16.2, *) {
@@ -55,14 +66,18 @@ final class LiveActivityService {
         hostDisplayName: String,
         quality: NetworkQuality,
         startedAt: Date,
-        isReconnecting: Bool
+        isReconnecting: Bool,
+        agentSummary: String? = nil,
+        pendingApprovalCount: Int = 0
     ) {
         guard let activity else { return }
         let state = RemoteSessionActivityAttributes.ContentState(
             hostDisplayName: hostDisplayName,
             qualitySummary: quality.summaryText,
             startedAt: startedAt,
-            isReconnecting: isReconnecting
+            isReconnecting: isReconnecting,
+            agentSummary: agentSummary,
+            pendingApprovalCount: pendingApprovalCount
         )
         enqueueOperation {
             if #available(iOS 16.2, *) {

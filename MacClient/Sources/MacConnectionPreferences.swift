@@ -128,6 +128,9 @@ struct MacSessionWindowTarget: Codable, Hashable, Sendable {
     var hostName: String?
     var displayID: String?
     var kind: Kind = .hosts
+    /// Makes each ⌘N window a distinct `WindowGroup(for:)` value; without it SwiftUI
+    /// deduped identical `.hosts` targets and allowed at most one extra window.
+    var instanceID: UUID?
 
     enum Kind: String, Codable, Hashable, Sendable {
         case hosts

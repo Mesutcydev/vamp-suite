@@ -97,6 +97,26 @@ final class ClientTerminalSessionManager: ObservableObject {
         currentTerminalSize = nil
     }
 
+    /// Asks the host to bring the GUI window for a terminal/agent (or the host
+    /// app window) to the front. Returns false when this manager has no live
+    /// channel, so the Control Room can fall back to the coordinator callback.
+    @discardableResult
+    func requestHostWindowFocus(terminalID: UUID? = nil) -> Bool {
+        guard let sessionID, let sendEnvelope else { return false }
+        let message = AgentWindowFocusRequestMessage(
+            sessionID: sessionID,
+            terminalID: terminalID ?? self.terminalID,
+            bundleIdentifier: nil
+        )
+        guard let envelope = try? DataChannelEnvelope.agentWindowFocusRequest(message) else { return false }
+        do {
+            try sendEnvelope(envelope)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// The transport ended without user action. Keep the terminal identity,
     /// startup context, and local output backlog so a reconnect can reattach
     /// to the same host-side PTY. Deliberately sends NO polite close — the
@@ -110,6 +130,19 @@ final class ClientTerminalSessionManager: ObservableObject {
         // terminalID, startupCommand, workspaceID, workingDirectory,
         // launchExecutable/Arguments, output backlog, and lastObservedSequence
         // are intentionally preserved for the reattach.
+    }
+
+    /// Adopts a host-reported terminal ID discovered in a session snapshot. Used when
+    /// local tab state was rebuilt from the Mac (app relaunch or reconnect) so this tab
+    /// can reattach to the still-running PTY by its stable ID instead of being a ghost
+    /// tab that never sends TerminalOpen and ignores every output/ready/close message.
+    @discardableResult
+    func adoptHostTerminal(terminalID: UUID, cols: UInt16, rows: UInt16) -> Bool {
+        guard sessionID != nil, sendEnvelope != nil else { return false }
+        if let existing = self.terminalID, existing != terminalID { return false }
+        self.terminalID = terminalID
+        currentTerminalSize = (cols: max(20, cols), rows: max(5, rows))
+        return true
     }
 
     /// Reattaches this tab to its preserved host-side PTY after a reconnect.

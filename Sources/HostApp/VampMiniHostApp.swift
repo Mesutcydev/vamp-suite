@@ -1592,6 +1592,7 @@ private struct VampSyncCompanionPopover: View {
         }
         let next = selectable[(index + 1) % selectable.count]
         virtualDisplayPresetRaw = next.rawValue
+        environment.setClamshellVirtualDisplayPreset(next)
     }
 
     private var statuses: [FriendlyPermissionStatus] { permissionsViewModel.statuses }

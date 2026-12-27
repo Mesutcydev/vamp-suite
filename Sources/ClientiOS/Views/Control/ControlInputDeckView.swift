@@ -132,6 +132,25 @@ enum ControlDeckSurfaceMode: Equatable, Hashable {
 
     static let prefersMacKeysKey = "control.keyboard.prefersMacKeys"
 
+    /// Stable string used to persist the Duo deck preference per hinge pose.
+    var storageValue: String {
+        switch self {
+        case .trackpad: return "trackpad"
+        case .keyboard: return "keyboard"
+        case .keyboardAndTrackpad: return "keyboardAndTrackpad"
+        case .systemKeyboard: return "systemKeyboard"
+        }
+    }
+
+    init(storageValue: String) {
+        switch storageValue {
+        case "keyboard": self = .keyboard
+        case "keyboardAndTrackpad": self = .keyboardAndTrackpad
+        case "systemKeyboard": self = .systemKeyboard
+        default: self = .trackpad
+        }
+    }
+
     /// What a Keyboard button opens: the iPhone keyboard, until the person picks the Mac keys.
     static var preferredKeyboard: Self {
         UserDefaults.standard.bool(forKey: prefersMacKeysKey) ? .keyboard : .systemKeyboard
@@ -599,6 +618,9 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     /// Owned by the session, so an unsent draft survives a trip to the trackpad or a closed deck.
     @Binding var draft: String
     let macName: String
+    /// Stable per-host key (fingerprint/address/ID). The composer's Code-mode preference
+    /// is stored per host; keying by display name let two Macs called "Mac" collide.
+    var hostIdentifier: String? = nil
     var style: ControlDeckLayoutStyle = .sheet
     var isInputEnabled: Bool = true
     var isCompactHeight: Bool = false
@@ -648,7 +670,10 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
     @State private var observedKeyboardHeight: CGFloat = 0
 
     private var codeModeDefaultsKey: String {
-        "control.composer.codeMode.\(macName.lowercased())"
+        if let hostIdentifier, !hostIdentifier.isEmpty {
+            return "control.composer.codeMode.host.\(hostIdentifier.lowercased())"
+        }
+        return "control.composer.codeMode.\(macName.lowercased())"
     }
 
     static func estimatedSheetHeight(
@@ -690,6 +715,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         mode: Binding<ControlDeckSurfaceMode>,
         draft: Binding<String>,
         macName: String,
+        hostIdentifier: String? = nil,
         style: ControlDeckLayoutStyle = .sheet,
         isInputEnabled: Bool = true,
         isCompactHeight: Bool = false,
@@ -719,6 +745,7 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
         self._mode = mode
         self._draft = draft
         self.macName = macName
+        self.hostIdentifier = hostIdentifier
         self.style = style
         self.isInputEnabled = isInputEnabled
         self.isCompactHeight = isCompactHeight
@@ -1353,6 +1380,7 @@ extension ControlInputDeckView where LeadingBarContent == EmptyView {
         mode: Binding<ControlDeckSurfaceMode>,
         draft: Binding<String>,
         macName: String,
+        hostIdentifier: String? = nil,
         style: ControlDeckLayoutStyle = .sheet,
         isInputEnabled: Bool = true,
         isCompactHeight: Bool = false,
@@ -1376,6 +1404,7 @@ extension ControlInputDeckView where LeadingBarContent == EmptyView {
             mode: mode,
             draft: draft,
             macName: macName,
+            hostIdentifier: hostIdentifier,
             style: style,
             isInputEnabled: isInputEnabled,
             isCompactHeight: isCompactHeight,
@@ -3040,6 +3069,9 @@ private struct ControlDeckTrackpadGestureView: UIViewRepresentable {
             doubleTapDrag.numberOfTapsRequired = 1
             doubleTapDrag.minimumPressDuration = 0.08
             doubleTapDrag.allowableMovement = 14
+            // The single-tap recognizer must yield to the drag gesture; without this the
+            // tap fired first and the double-tap-drag never recognized.
+            tap.require(toFail: doubleTapDrag)
 
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
             hover.allowedTouchTypes = [
@@ -3242,8 +3274,9 @@ private struct ControlComposerField: View {
                         onLatchedInput: onLatchedInput,
                         onTextViewReady: { activeTextView = $0 },
                         onHardwareChord: { keyCode, modifiers in
-                            // Forward iPad hardware-keyboard chords (Cmd+Tab, Cmd+Space, Esc, Ctrl+Arrows)
-                            _ = onLatchedInput("")
+                            // Forward iPad hardware-keyboard chords (Cmd+Tab, Cmd+Space, Esc, Ctrl+Arrows).
+                            // Do NOT route "" through onLatchedInput here: "" means Backspace, which
+                            // fired modifier+Delete whenever a soft modifier happened to be latched.
                             NotificationCenter.default.post(
                                 name: .controlComposerHardwareChord,
                                 object: nil,

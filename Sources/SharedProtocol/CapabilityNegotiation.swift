@@ -4,6 +4,7 @@ import SharedModels
 public enum VideoCodec: String, Codable, Hashable, Sendable {
     case h264
     case hevc
+    case av1
 }
 
 public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
@@ -25,6 +26,7 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
     public var supportsCursorShape: Bool
     public var supportsVirtualDisplayProfiles: Bool
     public var supportsTextSharpness: Bool
+    public var supportsControlAuthV2: Bool
 
     public init(
         videoCodec: VideoCodec,
@@ -44,7 +46,8 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         supportsQUICTransport: Bool = false,
         supportsCursorShape: Bool = false,
         supportsVirtualDisplayProfiles: Bool = false,
-        supportsTextSharpness: Bool = false
+        supportsTextSharpness: Bool = false,
+        supportsControlAuthV2: Bool = false
     ) {
         self.videoCodec = videoCodec
         self.supportsMultiDisplay = supportsMultiDisplay
@@ -64,6 +67,7 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         self.supportsCursorShape = supportsCursorShape
         self.supportsVirtualDisplayProfiles = supportsVirtualDisplayProfiles
         self.supportsTextSharpness = supportsTextSharpness
+        self.supportsControlAuthV2 = supportsControlAuthV2
     }
 
     /// A host that shares one application window and has no display stream —
@@ -93,6 +97,7 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         case supportsCursorShape
         case supportsVirtualDisplayProfiles
         case supportsTextSharpness
+        case supportsControlAuthV2
     }
 
     public init(from decoder: Decoder) throws {
@@ -115,6 +120,7 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         supportsCursorShape = try container.decodeIfPresent(Bool.self, forKey: .supportsCursorShape) ?? false
         supportsVirtualDisplayProfiles = try container.decodeIfPresent(Bool.self, forKey: .supportsVirtualDisplayProfiles) ?? false
         supportsTextSharpness = try container.decodeIfPresent(Bool.self, forKey: .supportsTextSharpness) ?? false
+        supportsControlAuthV2 = try container.decodeIfPresent(Bool.self, forKey: .supportsControlAuthV2) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -137,6 +143,7 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         try container.encode(supportsCursorShape, forKey: .supportsCursorShape)
         try container.encode(supportsVirtualDisplayProfiles, forKey: .supportsVirtualDisplayProfiles)
         try container.encode(supportsTextSharpness, forKey: .supportsTextSharpness)
+        try container.encode(supportsControlAuthV2, forKey: .supportsControlAuthV2)
     }
 }
 
@@ -146,7 +153,9 @@ public enum CapabilityNegotiator {
         client: HostCapabilityFlags
     ) -> NegotiatedCapabilities? {
         let codec: VideoCodec
-        if host.contains(.supportsHEVC), client.contains(.supportsHEVC) {
+        if host.contains(.supportsAV1), client.contains(.supportsAV1) {
+            codec = .av1
+        } else if host.contains(.supportsHEVC), client.contains(.supportsHEVC) {
             codec = .hevc
         } else if host.contains(.supportsH264), client.contains(.supportsH264) {
             codec = .h264
@@ -176,7 +185,8 @@ public enum CapabilityNegotiator {
             supportsCursorShape: host.contains(.supportsCursorShape) && client.contains(.supportsCursorShape),
             supportsVirtualDisplayProfiles: host.contains(.supportsVirtualDisplayProfiles)
                 && client.contains(.supportsVirtualDisplayProfiles),
-            supportsTextSharpness: host.contains(.supportsTextSharpness) && client.contains(.supportsTextSharpness)
+            supportsTextSharpness: host.contains(.supportsTextSharpness) && client.contains(.supportsTextSharpness),
+            supportsControlAuthV2: host.contains(.supportsControlAuthV2) && client.contains(.supportsControlAuthV2)
         )
     }
 }

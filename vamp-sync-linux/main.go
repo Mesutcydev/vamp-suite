@@ -547,6 +547,18 @@ func (h *host) advertise(path string) error {
 
 var panelMode bool
 
+func checkX11Desktop(input bool) error {
+	d, err := openDesktop()
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	if !d.unlocked() || (input && !d.inputAvailable()) {
+		return errors.New("X11 Screen Saver and, for remote input, XTEST must be available")
+	}
+	return nil
+}
+
 func run() error {
 	base, err := os.UserConfigDir()
 	if err != nil {
@@ -568,7 +580,7 @@ func run() error {
 		return nil
 	}
 	if runtime.GOOS != "linux" {
-		return errors.New("Vamp Sync for Linux requires a Linux X11 desktop")
+		return errors.New("Vamp Sync for Linux requires a Linux desktop session")
 	}
 	if os.Geteuid() == 0 {
 		return errors.New("run from the desktop session as a regular user")
@@ -604,27 +616,14 @@ func run() error {
 	}
 	guard := &desktopGuard{id: os.Getenv("XDG_SESSION_ID"), display: os.Getenv("DISPLAY"), loginctl: loginctl, sessionType: sessionType}
 	guard.active.Store(guard.check(ctx))
+	x11GuardFallback := false
 	if !guard.active.Load() && detectedBackend == backendWayland && hasDisplay {
 		guard.sessionType = "x11"
-		guard.active.Store(guard.check(ctx))
+		x11GuardFallback = guard.check(ctx)
+		guard.active.Store(x11GuardFallback)
 	}
 	if !guard.active.Load() {
 		return errors.New("an active, unlocked local logind session is required")
-	}
-	if hasDisplay {
-		d, err := openDesktop()
-		if err != nil {
-			if detectedBackend != backendWayland {
-				return err
-			}
-			hasDisplay = false
-		} else {
-			ready := d.unlocked() && (!*input || d.inputAvailable())
-			d.close()
-			if !ready && detectedBackend != backendWayland {
-				return errors.New("X11 Screen Saver and, for remote input, XTEST must be available")
-			}
-		}
 	}
 	var clipboardTool string
 	if *clipboard {
@@ -651,7 +650,23 @@ func run() error {
 		return err
 	}
 	encoder := probeVideoEncoder(ctx, ffmpeg)
-	backend, fellBackToX11, err := selectCaptureBackend(os.Getenv, ffmpeg, encoder, nil, hasDisplay)
+	sessionEnv := os.Getenv
+	if x11GuardFallback {
+		sessionEnv = func(key string) string {
+			if key == "XDG_SESSION_TYPE" {
+				return "x11"
+			}
+			return os.Getenv(key)
+		}
+	}
+	if detectSessionBackend(sessionEnv) == backendX11 {
+		if err := checkX11Desktop(*input); err != nil {
+			return err
+		}
+	}
+	backend, fellBackToX11, err := chooseSessionDesktop(sessionEnv, ffmpeg, encoder, hasDisplay, nil, func() bool {
+		return checkX11Desktop(*input) == nil
+	})
 	if err != nil {
 		return err
 	}

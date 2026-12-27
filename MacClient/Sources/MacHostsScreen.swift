@@ -18,6 +18,7 @@ struct MacHostsScreen: View {
     @ObservedObject private var hostsVM: HostsListViewModel
     @ObservedObject private var coordinator: ClientSessionCoordinator
     @StateObject private var trustedVM: ClientTrustedHostsViewModel
+    @Environment(\.openWindow) private var openWindow
 
     @State private var tab: Tab = .macs
     /// Store screenshots launch with `-VampSampleHosts YES`: the real interface with fictional Macs,
@@ -370,6 +371,16 @@ struct MacHostsScreen: View {
                                 else { hostsVM.saveHost(row.id) }
                             }
                         )
+                        .contextMenu {
+                            Button("Open in New Window") {
+                                openWindow(value: MacSessionWindowTarget(
+                                    hostID: row.endpoint.metadata.hostID,
+                                    hostName: nicknames.displayName(for: row.endpoint),
+                                    kind: .syncSession,
+                                    instanceID: UUID()
+                                ))
+                            }
+                        }
                     }
 
                     if !Self.usesSampleHosts {
@@ -756,6 +767,16 @@ struct MacHostsScreen: View {
                     showsScreenSharingSheet = true
                 }
                 .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
+            }
+            .contextMenu {
+                Button("Open in New Window") {
+                    openWindow(value: MacSessionWindowTarget(
+                        hostID: saved.id,
+                        hostName: saved.displayName,
+                        kind: .screenSharing,
+                        instanceID: UUID()
+                    ))
+                }
             }
         }
         .padding(14)

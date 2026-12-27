@@ -137,11 +137,13 @@ func (s *inputState) button(window uint32, button int, down bool) bool {
 }
 
 func (s *inputState) release() {
-	for code := range s.keyRefs {
-		s.key(0, code, false)
-	}
-	for button := range s.buttons {
-		s.button(0, button, false)
+	if s.d != nil {
+		for code := range s.keyRefs {
+			s.key(0, code, false)
+		}
+		for button := range s.buttons {
+			s.button(0, button, false)
+		}
 	}
 	clear(s.keys)
 	clear(s.keyRefs)

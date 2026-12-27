@@ -48,6 +48,19 @@ struct RemoteSessionLiveActivityWidget: Widget {
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(2)
+
+                if let summary = context.state.agentSummary, !summary.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: context.state.pendingApprovalCount > 0 ? "exclamationmark.triangle.fill" : "sparkles")
+                            .foregroundStyle(context.state.pendingApprovalCount > 0 ? Color.orange : Color.white.opacity(0.75))
+                        Text(context.state.pendingApprovalCount > 0
+                             ? "\(summary) · \(context.state.pendingApprovalCount) pending"
+                             : summary)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                }
             }
             .padding(16)
             .widgetURL(URL(string: "vampcontrol://session"))

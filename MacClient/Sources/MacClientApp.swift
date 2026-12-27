@@ -157,12 +157,14 @@ struct MacClientApp: App {
                 assistant.disconnect()
                 screenSharing.disconnect()
                 await environment.sessionCoordinator.endSession()
+                await ActiveTransportRegistry.shared.disconnectAll(reason: "ageGate")
             },
             onGateStateChanged: { state in
                 menuBarController.setGateBlocked(state.isBlockingInteraction)
                 if state.isBlockingInteraction {
                     assistant.disconnect()
                     screenSharing.disconnect()
+                    Task { await ActiveTransportRegistry.shared.disconnectAll(reason: "ageGate") }
                 }
             }
         )
@@ -171,7 +173,10 @@ struct MacClientApp: App {
     private func disconnectAllTransports() {
         assistant.disconnect()
         screenSharing.disconnect()
-        Task { await environment.sessionCoordinator.endSession() }
+        Task {
+            await environment.sessionCoordinator.endSession()
+            await ActiveTransportRegistry.shared.disconnectAll(reason: "ageGate")
+        }
     }
 }
 
@@ -300,7 +305,7 @@ private struct MacNewWindowCommand: View {
 
     var body: some View {
         Button("New Window") {
-            openWindow(value: MacSessionWindowTarget(kind: .hosts))
+            openWindow(value: MacSessionWindowTarget(kind: .hosts, instanceID: UUID()))
         }
         .keyboardShortcut("n", modifiers: .command)
     }

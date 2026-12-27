@@ -445,6 +445,7 @@ struct MacScreenSharingRemoteView: View {
     @ObservedObject var model: MacScreenSharingSessionModel
     @ObservedObject private var session: RFBClientSession
     @State private var showsEditSheet = false
+    @State private var showsScreenAI = false
     @State private var showsConnectionDetails = false
     @State private var showsStats = true
     @State private var confirmBiometricUnlock = false
@@ -476,6 +477,41 @@ struct MacScreenSharingRemoteView: View {
         loadedPreferenceKey = key
     }
 
+    private var transportRegistrationID: String {
+        "rfb-mac-\(ObjectIdentifier(model).hashValue)"
+    }
+
+    private func registerActiveTransport() {
+        let id = transportRegistrationID
+        let modelRef = model
+        let rfbSession = session
+        ActiveTransportRegistry.shared.register(
+            id: id,
+            kind: .screenSharingRFB,
+            snapshotProvider: { [weak modelRef, weak rfbSession] in
+                guard let rfbSession else { return nil }
+                let isConnected: Bool
+                switch rfbSession.state {
+                case .connected: isConnected = true
+                case .disconnected: return nil
+                default: isConnected = false
+                }
+                return ActiveRemoteSessionSummary(
+                    id: id,
+                    transport: .screenSharingRFB,
+                    hostName: modelRef?.activeHost?.displayName ?? (rfbSession.desktopName.isEmpty ? nil : rfbSession.desktopName),
+                    isStreamingVideo: rfbSession.latestFrame != nil,
+                    isConnectingOrReconnecting: !isConnected,
+                    isViewOnly: rfbSession.isViewOnly,
+                    startedAt: nil
+                )
+            },
+            disconnectHandler: { [weak modelRef] _ in
+                modelRef?.disconnect()
+            }
+        )
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -496,6 +532,10 @@ struct MacScreenSharingRemoteView: View {
             if !MacDistributionPolicy.allowsRemoteChanges && !session.isViewOnly {
                 session.isViewOnly = true
             }
+            registerActiveTransport()
+        }
+        .onDisappear {
+            ActiveTransportRegistry.shared.unregister(id: transportRegistrationID)
         }
         .onChange(of: preferenceKey) { _ in loadPreferences() }
         .onChange(of: preferences) { value in
@@ -553,6 +593,25 @@ struct MacScreenSharingRemoteView: View {
                 onSessionBlocked: {}
             )
         }
+        .sheet(isPresented: $showsScreenAI) {
+            MacScreenAIView(
+                frameSource: { session.latestFrame.map { ScreenAIFrameSource.image($0) } },
+                canRunPlan: { !effectiveViewOnly },
+                readinessMessage: {
+                    if !MacDistributionPolicy.allowsRemoteChanges { return "App Store edition is View Only." }
+                    if session.isViewOnly { return "Turn off View Only to run automated steps." }
+                    return nil
+                },
+                onSendText: { text in
+                    guard !effectiveViewOnly else { return }
+                    session.sendText(text)
+                },
+                onSendKey: { keyCode in
+                    guard !effectiveViewOnly else { return }
+                    session.sendMacKeyTap(keyCode: keyCode)
+                }
+            )
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -595,7 +654,7 @@ struct MacScreenSharingRemoteView: View {
                             viewOnly: effectiveViewOnly
                         ),
                         keyboardFocused: true,
-                        unavailable: ["File transfer", "Terminal", "Screen AI", "Remote audio"]
+                        unavailable: ["File transfer", "Terminal", "Remote audio"]
                     )
                 }
             }
@@ -641,6 +700,8 @@ struct MacScreenSharingRemoteView: View {
                         Label("Actual Size", systemImage: displayMode == .actualSize ? "checkmark" : "1.magnifyingglass")
                     }
                     Divider()
+                    Button("Screen AI…") { showsScreenAI = true }
+                        .disabled(session.latestFrame == nil)
                     Button("Save Screenshot…", action: captureScreenshot)
                         .disabled(session.latestFrame == nil)
                     Toggle("Show live stats", isOn: $showsStats)
@@ -747,6 +808,15 @@ struct MacScreenSharingRemoteView: View {
                 .help(!MacDistributionPolicy.allowsRemoteChanges
                       ? "App Store edition is View Only"
                       : (session.isViewOnly ? "Click to enable remote control" : "Click to switch to View Only"))
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showsScreenAI = true
+                } label: {
+                    Label("Screen AI", systemImage: "sparkles")
+                }
+                .disabled(session.latestFrame == nil)
+                .help("Read text, ask about, or translate the remote screen")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {

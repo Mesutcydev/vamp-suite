@@ -233,10 +233,13 @@ struct ScreenSharingSessionView: View {
     @State private var activeDeckMode: ControlDeckSurfaceMode? = nil
     @State private var deckDragOffset: CGFloat = 0
     @State private var duoDeckMode: ControlDeckSurfaceMode = .trackpad
+    @AppStorage("control.duo.deckMode.laptop") private var laptopDuoDeckModeRaw = "trackpad"
+    @AppStorage("control.duo.deckMode.book") private var bookDuoDeckModeRaw = "trackpad"
     @State private var isSystemKeyboardVisible = false
     /// Written on the iPhone keyboard, not sent yet. In memory only.
     @State private var composerDraft = ""
     @State private var showsShortcuts = false
+    @State private var showsScreenAITools = false
     @State private var adjustsViewport = false
     @State private var controlsHidden = false
     @State private var fillScreen = false
@@ -306,6 +309,42 @@ struct ScreenSharingSessionView: View {
     private var isConnected: Bool {
         if case .connected = session.state { return true }
         return false
+    }
+
+    /// Stable key for `ActiveTransportRegistry` so the age-gate / usage-cap
+    /// disconnectAll path reaches this RFB session, not just Vamp Sync.
+    private var transportRegistrationID: String {
+        "rfb-ios-\(ObjectIdentifier(session).hashValue)"
+    }
+
+    private func registerActiveTransport() {
+        let id = transportRegistrationID
+        let rfbSession = session
+        ActiveTransportRegistry.shared.register(
+            id: id,
+            kind: .screenSharingRFB,
+            snapshotProvider: { [weak rfbSession] in
+                guard let rfbSession else { return nil }
+                let isConnected: Bool
+                switch rfbSession.state {
+                case .connected: isConnected = true
+                case .disconnected: return nil
+                default: isConnected = false
+                }
+                return ActiveRemoteSessionSummary(
+                    id: id,
+                    transport: .screenSharingRFB,
+                    hostName: rfbSession.desktopName.isEmpty ? nil : rfbSession.desktopName,
+                    isStreamingVideo: rfbSession.latestFrame != nil,
+                    isConnectingOrReconnecting: !isConnected,
+                    isViewOnly: rfbSession.isViewOnly,
+                    startedAt: nil
+                )
+            },
+            disconnectHandler: { [weak rfbSession] _ in
+                rfbSession?.disconnect()
+            }
+        )
     }
 
     private var routeLabel: String {
@@ -415,7 +454,9 @@ struct ScreenSharingSessionView: View {
             .onChange(of: resolvedFold?.isHalfOpen) { wasHalfOpen, halfOpen in
                 if halfOpen == true {
                     deckLearned = true
-                    duoDeckMode = .trackpad
+                    // Restore the deck the user last chose for this hinge pose (book vs laptop).
+                    let raw = resolvedFold?.isVertical == true ? bookDuoDeckModeRaw : laptopDuoDeckModeRaw
+                    duoDeckMode = ControlDeckSurfaceMode(storageValue: raw)
                 } else if wasHalfOpen == true && resolvedFold == nil {
                     // Folded shut onto the Duo cover screen: dismiss floating deck and reset zoom
                     // so the live Mac desktop stays unobstructed on the cover display.
@@ -426,10 +467,19 @@ struct ScreenSharingSessionView: View {
                     viewportOffset = .zero
                 }
             }
+            .onChange(of: duoDeckMode) { _, mode in
+                if resolvedFold?.isVertical == true {
+                    bookDuoDeckModeRaw = mode.storageValue
+                } else {
+                    laptopDuoDeckModeRaw = mode.storageValue
+                }
+            }
         }
         .ignoresSafeArea(.container)
         .defersSystemGestures(on: .bottom)
         .statusBarHidden(controlsHidden)
+        .onAppear { registerActiveTransport() }
+        .onDisappear { ActiveTransportRegistry.shared.unregister(id: transportRegistrationID) }
         .task {
             #if SCREENSHOTS
             if UserDefaults.standard.bool(forKey: "VampScreenshotShowsShortcuts") {
@@ -595,6 +645,20 @@ struct ScreenSharingSessionView: View {
             if let img = shareScreenshotImage {
                 ControlShareSheet(items: [img])
             }
+        }
+        .sheet(isPresented: $showsScreenAITools) {
+            ScreenAIToolsView(
+                frameSource: { session.latestFrame.map { .image($0) } },
+                onSendText: { text in
+                    guard !session.isViewOnly else { return }
+                    session.sendText(text)
+                },
+                onSendKey: { keyCode in
+                    guard !session.isViewOnly else { return }
+                    session.sendMacKeyTap(keyCode: keyCode)
+                },
+                allowsRemoteInput: !session.isViewOnly
+            )
         }
         .sheet(isPresented: $showsBluetoothStatus) {
             BluetoothInputStatusView(controller: bluetoothInput) { showsBluetoothStatus = false }
@@ -990,15 +1054,10 @@ struct ScreenSharingSessionView: View {
             #endif
 
             if session.latestFrame != nil {
-                ZStack {
-                    ControlPictureOutline(rect: pictureRect)
-                    if annotationStore.isVisible {
-                        AnnotationCanvasOverlay(store: annotationStore)
-                    }
-                }
-                .scaleEffect(viewportZoom, anchor: .center)
-                .offset(viewportOffset)
-                .frame(width: containerSize.width, height: containerSize.height)
+                ControlPictureOutline(rect: pictureRect)
+                    .scaleEffect(viewportZoom, anchor: .center)
+                    .offset(viewportOffset)
+                    .frame(width: containerSize.width, height: containerSize.height)
             }
 
             if let cursorImage = session.cursorImage, !pictureInPicture.isActive {
@@ -1164,6 +1223,16 @@ struct ScreenSharingSessionView: View {
                         }
                     }
                 )
+            }
+
+            if session.latestFrame != nil, annotationStore.isVisible, !pictureInPicture.isActive {
+                // Markup must sit ABOVE the gesture/trackpad layers: those views span the
+                // whole surface and consume every touch, which made the canvas and its
+                // Clear/Done buttons unreachable while it lived underneath them.
+                AnnotationCanvasOverlay(store: annotationStore)
+                    .scaleEffect(viewportZoom, anchor: .center)
+                    .offset(viewportOffset)
+                    .frame(width: containerSize.width, height: containerSize.height)
             }
         }
     }
@@ -1721,6 +1790,14 @@ struct ScreenSharingSessionView: View {
             AppHaptics.selection()
             annotationStore.isVisible.toggle()
         }
+        ControlMenuItem.action(
+            String(localized: "Screen AI…"),
+            systemImage: "sparkles",
+            isDisabled: session.latestFrame == nil
+        ) {
+            AppHaptics.selection()
+            showsScreenAITools = true
+        }
         ControlMenuItem.action(String(localized: "Share Screenshot"), systemImage: "square.and.arrow.up") {
             AppHaptics.selection()
             if let frame = session.latestFrame {
@@ -2108,6 +2185,7 @@ struct ScreenSharingSessionView: View {
             mode: mode,
             draft: $composerDraft,
             macName: currentHost.displayName,
+            hostIdentifier: currentHost.id.uuidString,
             style: style,
             isInputEnabled: isConnected && !session.isViewOnly,
             isCompactHeight: isCompactHeight,

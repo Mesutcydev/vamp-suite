@@ -117,6 +117,26 @@ final class MacTerminalWorkspaceModel: ObservableObject {
         }
     }
 
+    /// Asks the host to bring the live GUI window for a Control Room entry (or
+    /// the host app window) to the front. Returns false when there is no live
+    /// channel, so the overview can fall back to the coordinator callback.
+    @discardableResult
+    func requestHostWindowFocus(terminalID: UUID? = nil) -> Bool {
+        guard let sessionID, let sendEnvelope else { return false }
+        let message = AgentWindowFocusRequestMessage(
+            sessionID: sessionID,
+            terminalID: terminalID,
+            bundleIdentifier: nil
+        )
+        guard let envelope = try? DataChannelEnvelope.agentWindowFocusRequest(message) else { return false }
+        do {
+            try sendEnvelope(envelope)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func ensureInitialTabAndSync() {
         requestSessionSync()
         if tabs.isEmpty {
@@ -219,10 +239,17 @@ final class MacTerminalWorkspaceModel: ObservableObject {
             )
             register(tab)
             tab.session.activate(sessionID: sessionID, send: sendEnvelope)
-            // Note: we can't force `terminalID` from outside `ClientTerminalSessionManager`;
-            // record metadata so Control Room surfaces it and user can reopen or switch cleanly.
+            // Adopt the host's stable terminal ID: without it the tab is a ghost — it can
+            // never reattachIfNeeded, and output/ready/close routing (keyed by terminalID)
+            // silently ignores it after an app relaunch.
+            tab.session.adoptHostTerminal(
+                terminalID: remoteTerminal.terminalID,
+                cols: remoteTerminal.cols,
+                rows: remoteTerminal.rows
+            )
             if selectedTabID == nil {
                 selectedTabID = tab.id
+                reattachIfNeeded(tab)
             }
         }
     }
@@ -488,6 +515,27 @@ struct MacTerminalScreen: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("AGENT CONTROL ROOM")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.55))
+                    AgentControlRoomOverview(
+                        model: .shared,
+                        onShowOnMac: { entry in
+                            if !workspace.requestHostWindowFocus(terminalID: entry.id) {
+                                AgentControlRoomModel.shared.onFocusHostWindow?(entry)
+                            }
+                        }
+                    ) { entry in
+                        if let tab = workspace.tabs.first(where: { $0.session.terminalID == entry.id }) {
+                            workspace.selectTab(tab.id)
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("ACTIVE & DETACHED TERMINALS")

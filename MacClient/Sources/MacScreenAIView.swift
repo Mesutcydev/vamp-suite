@@ -88,11 +88,18 @@ enum MacScreenAIKeyMapping {
     }
 }
 
+/// Snapshot source for Screen AI: either the Sync renderer's decoded pixel buffer or
+/// the Screen Sharing (RFB) session's cached `CGImage` frame.
+enum ScreenAIFrameSource {
+    case pixelBuffer(CVPixelBuffer)
+    case image(CGImage)
+}
+
 /// "Screen AI" for the Mac client — on-device OCR (read/copy/translate text off the live
 /// remote screen), ask-about-screen, and a confirm-first automation agent. Reuses the shared
 /// `Diagnostics` Foundation-Models / Vision services.
 struct MacScreenAIView: View {
-    let frameProvider: () -> CVPixelBuffer?
+    let frameSource: () -> ScreenAIFrameSource?
     let canRunPlan: () -> Bool
     let readinessMessage: () -> String?
     let onSendText: (String) -> Void
@@ -119,17 +126,34 @@ struct MacScreenAIView: View {
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     init(
+        frameSource: @escaping () -> ScreenAIFrameSource?,
+        canRunPlan: @escaping () -> Bool = { true },
+        readinessMessage: @escaping () -> String? = { nil },
+        onSendText: @escaping (String) -> Void,
+        onSendKey: @escaping (UInt16) -> Void
+    ) {
+        self.frameSource = frameSource
+        self.canRunPlan = canRunPlan
+        self.readinessMessage = readinessMessage
+        self.onSendText = onSendText
+        self.onSendKey = onSendKey
+    }
+
+    /// Convenience initializer for pixel-buffer sources (Vamp Sync renderer).
+    init(
         frameProvider: @escaping () -> CVPixelBuffer?,
         canRunPlan: @escaping () -> Bool = { true },
         readinessMessage: @escaping () -> String? = { nil },
         onSendText: @escaping (String) -> Void,
         onSendKey: @escaping (UInt16) -> Void
     ) {
-        self.frameProvider = frameProvider
-        self.canRunPlan = canRunPlan
-        self.readinessMessage = readinessMessage
-        self.onSendText = onSendText
-        self.onSendKey = onSendKey
+        self.init(
+            frameSource: { frameProvider().map { ScreenAIFrameSource.pixelBuffer($0) } },
+            canRunPlan: canRunPlan,
+            readinessMessage: readinessMessage,
+            onSendText: onSendText,
+            onSendKey: onSendKey
+        )
     }
 
     private var aiUnavailableReason: String? {
@@ -289,9 +313,16 @@ struct MacScreenAIView: View {
     }
 
     private func captureScreen() {
-        guard let pixelBuffer = frameProvider() else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cg = Self.ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
+        guard let source = frameSource() else { return }
+        let cgImage: CGImage?
+        switch source {
+        case .image(let image):
+            cgImage = image
+        case .pixelBuffer(let pixelBuffer):
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            cgImage = Self.ciContext.createCGImage(ciImage, from: ciImage.extent)
+        }
+        guard let cg = cgImage else { return }
         snapshotCG = cg
         snapshot = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }

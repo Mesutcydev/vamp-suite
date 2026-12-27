@@ -305,4 +305,65 @@ final class ProviderSemanticAdapterTests: XCTestCase {
         let events = adapter.consume(Data("Line one\r\nLine two\r\n".utf8), sessionID: sessionID, terminalID: terminalID)
         XCTAssertTrue(events.contains(.messageDelta("Line one\nLine two\n")))
     }
+
+    func testClaudeAdapterEmitsBoundedDiffFromEditToolResult() throws {
+        let adapter = ClaudeAdapter()
+        let diff = """
+        --- a/Sources/App.swift
+        +++ b/Sources/App.swift
+        @@ -1,2 +1,2 @@
+        -let a = 1
+        +let a = 2
+        """
+        let record: [String: Any] = [
+            "type": "user",
+            "message": [
+                "content": [
+                    ["type": "tool_result", "tool_use_id": "toolu_1", "content": diff]
+                ]
+            ]
+        ]
+        var line = try JSONSerialization.data(withJSONObject: record)
+        line.append(0x0A)
+
+        let events = adapter.consume(line, sessionID: sessionID, terminalID: terminalID)
+        let diffs = events.compactMap { event -> DiffSummary? in
+            if case .diff(let summary) = event { return summary }
+            return nil
+        }
+        let summary = try XCTUnwrap(diffs.first)
+        XCTAssertEqual(summary.path, "Sources/App.swift")
+        XCTAssertTrue(summary.unifiedDiff.contains("+let a = 2"))
+        XCTAssertFalse(summary.unifiedDiff.contains("+let a = 3"))
+
+        // Repeating the same tool result must not duplicate the diff event.
+        let repeated = adapter.consume(line, sessionID: sessionID, terminalID: terminalID)
+        XCTAssertFalse(repeated.contains {
+            if case .diff = $0 { return true }
+            return false
+        })
+    }
+
+    func testDiffIsNotClaimedForAssistantProseOrNonDiffToolOutput() throws {
+        let adapter = ClaudeAdapter()
+        let diffLikeProse = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b"
+        let assistant: [String: Any] = [
+            "type": "assistant",
+            "message": ["content": [["type": "text", "text": diffLikeProse]]]
+        ]
+        let toolResult: [String: Any] = [
+            "type": "user",
+            "message": ["content": [["type": "tool_result", "content": "Updated the file."]]]
+        ]
+        var data = Data()
+        for record in [assistant, toolResult] {
+            data.append(try JSONSerialization.data(withJSONObject: record))
+            data.append(0x0A)
+        }
+        let events = adapter.consume(data, sessionID: sessionID, terminalID: terminalID)
+        XCTAssertFalse(events.contains {
+            if case .diff = $0 { return true }
+            return false
+        })
+    }
 }

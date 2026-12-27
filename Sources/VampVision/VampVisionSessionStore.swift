@@ -12,8 +12,19 @@ import TransportWebRTC
 import VideoToolbox
 import os
 
+private enum VampVisionConnectError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let message): return message
+        }
+    }
+}
+
 /// Coordinates Bonjour discovery, authenticated signaling/WebRTC transport,
-/// remote application listing, and spatial window stream targeting on visionOS.
+/// signed host key exchange with fingerprint pinning, remote application listing,
+/// spatial window stream targeting, and opt-in pointer/keyboard input.
 @MainActor
 final class VampVisionSessionStore: ObservableObject {
     @Published private(set) var discoveredHosts: [ResolvedHostEndpoint] = []
@@ -25,13 +36,23 @@ final class VampVisionSessionStore: ObservableObject {
     @Published private(set) var latestFrameSize: CGSize = CGSize(width: 1280, height: 800)
     @Published private(set) var framesDecodedCount: UInt64 = 0
     @Published private(set) var statusBanner: String?
+    @Published private(set) var pendingHostConfirmation: VampVisionPendingHostConfirmation?
+    @Published private(set) var trustedHostFingerprint: String?
+    @Published private(set) var trustRevision: Int = 0
+    @Published private(set) var streamGeometry: VampVisionStreamGeometry?
+    @Published private(set) var isInputEnabled = false
+    @Published private(set) var isDragLocked = false
+    @Published private(set) var hostBlocksInput = false
+    @Published private(set) var inputError: String?
 
     let identityService: CryptoIdentityService
     let clientIdentity: ClientIdentity
+    let inputController: VampVisionInputController
 
     private let browser = BonjourHostDiscoveryBrowser()
     private let eventLogStore = InMemoryEventLogStore()
     private let decoder = VampVisionVideoDecoder()
+    private let trustStore = VampVisionTrustStore()
     private let logger = Logger(subsystem: "com.mesutcy.remotedesktop.vision", category: "SessionStore")
 
     private var discoveryTask: Task<Void, Never>?
@@ -43,6 +64,15 @@ final class VampVisionSessionStore: ObservableObject {
     private var peerConnectionProvider: LANPeerConnectionProvider?
     private var sessionManager: WebRTCSessionManager?
     private var activeSessionID: UUID?
+
+    // Signed key exchange / trust state for the connection in flight.
+    private var expectedHostFingerprint: String?
+    private var expectedSessionTokenHex: String?
+    private var pendingHostKeyNonce: Data?
+    private var receivedHostKeyBundle: SignedHostKeyBundle?
+    private var hostKeyExchangeVerified = false
+    private var hostConfirmationAccepted = false
+    private var offerSentForSessionID: UUID?
 
     init() {
         let identity = CryptoIdentityService(tag: "com.mesutcy.remotedesktop.vision.identity")
@@ -58,6 +88,13 @@ final class VampVisionSessionStore: ObservableObject {
             appVersion: appVersion,
             publicKeyFingerprint: fingerprint
         )
+        let controller = VampVisionInputController()
+        self.inputController = controller
+        controller.onFailure = { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.inputError = message
+            }
+        }
 
         decoder.onDecodedImage = { [weak self] image, width, height in
             Task { @MainActor [weak self] in
@@ -160,6 +197,22 @@ final class VampVisionSessionStore: ObservableObject {
         applications = []
         latestFrameImage = nil
         framesDecodedCount = 0
+        streamGeometry = nil
+        isInputEnabled = false
+        isDragLocked = false
+        hostBlocksInput = false
+        inputError = nil
+        inputController.setEnabled(false)
+        inputController.detach()
+        pendingHostConfirmation = nil
+        trustedHostFingerprint = nil
+        expectedHostFingerprint = nil
+        expectedSessionTokenHex = nil
+        pendingHostKeyNonce = nil
+        receivedHostKeyBundle = nil
+        hostKeyExchangeVerified = false
+        hostConfirmationAccepted = false
+        offerSentForSessionID = nil
         decoder.reset()
         connectionState = .idle
 
@@ -175,6 +228,7 @@ final class VampVisionSessionStore: ObservableObject {
         let hostName = endpoint.metadata.displayName
         connectionState = .connecting(hostName: hostName)
         statusBanner = nil
+        inputError = nil
 
         let sessionID = UUID()
         activeSessionID = sessionID
@@ -182,41 +236,83 @@ final class VampVisionSessionStore: ObservableObject {
         let signaling = BonjourSignalingService()
         signaling.identityService = identityService
         signaling.enforceSignedMessages = true
-        signaling.localPeer = SignalingPeer(
-            id: clientIdentity.id,
-            role: .client,
-            displayName: clientIdentity.displayName,
-            publicKeyFingerprint: clientIdentity.publicKeyFingerprint
-        )
-
-        let connectPort: UInt16
-        if let tlsPort = endpoint.metadata.secureTLSPort,
-           let fingerprint = endpoint.metadata.publicKeyFingerprint,
-           !fingerprint.isEmpty {
-            signaling.requireTLS = true
-            signaling.connectionPIN = fingerprint
-            connectPort = tlsPort
-        } else {
-            signaling.requireTLS = false
-            connectPort = endpoint.port
-        }
+        signaling.localPeer = clientPeer()
+        signaling.requireTLS = false
+        signaling.connectionPIN = nil
 
         let provider = LANPeerConnectionProvider()
         provider.setRemoteHost(endpoint.hostname)
-
-        let tokenBytes = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        let sessionTokenHex = tokenBytes.map { String(format: "%02x", $0) }.joined()
-        provider.configureTransportSecurity(sessionTokenHex: sessionTokenHex)
-
         let manager = WebRTCSessionManager(peerConnectionProvider: provider, configuration: .lanDefault)
-        manager.configureControlChannelAuth(sessionTokenHex: sessionTokenHex)
 
         self.signalingService = signaling
         self.peerConnectionProvider = provider
         self.sessionManager = manager
 
+        let trusted = trustStore.trustedHost(matching: endpoint)
+        let pinnedFingerprint = trusted?.fingerprint
+        let advertisedRaw = endpoint.metadata.publicKeyFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let advertisedFingerprint = VampVisionTrustStore.normalizedFingerprint(advertisedRaw)
+
         do {
-            try await signaling.connect(host: endpoint.hostname, port: connectPort)
+            // A pinned fingerprint is the trust anchor; only fall back to the
+            // (attacker-influenceable) advertisement for first-time TLS-PSK.
+            let tlsFingerprint = pinnedFingerprint ?? advertisedFingerprint
+            if !advertisedRaw.isEmpty, advertisedFingerprint == nil, pinnedFingerprint == nil {
+                throw VampVisionConnectError.message("The Mac advertised an invalid secure identity. Update Vamp Sync on that Mac, then try again.")
+            }
+
+            let connectTimeout = signalingConnectTimeout(for: endpoint)
+            if let fingerprint = tlsFingerprint {
+                let tlsPort = endpoint.metadata.secureTLSPort ?? RemoteDesktopConstants.defaultTLSSignalingPort
+                signaling.requireTLS = true
+                signaling.connectionPIN = fingerprint
+                do {
+                    try await withTimeout(seconds: connectTimeout) {
+                        try await signaling.connect(host: endpoint.hostname, port: tlsPort)
+                    }
+                } catch {
+                    // A host that has a TLS identity is TLS-capable; refuse to
+                    // silently downgrade to plaintext on a handshake failure.
+                    signaling.requireTLS = false
+                    signaling.connectionPIN = nil
+                    signaling.disconnect()
+                    throw VampVisionConnectError.message("Secure connection to the Mac failed. Make sure Vamp Sync is open and up to date on that Mac, then try again.")
+                }
+            } else {
+                signaling.requireTLS = false
+                signaling.connectionPIN = nil
+                try await withTimeout(seconds: connectTimeout) {
+                    try await signaling.connect(host: endpoint.hostname, port: endpoint.port)
+                }
+            }
+
+            // The listener must be live before the key request so a fast bundle
+            // reply cannot be missed.
+            startSignalingListener(
+                signaling: signaling,
+                manager: manager,
+                endpoint: endpoint,
+                sessionID: sessionID
+            )
+            startDataChannelListener(manager: manager)
+            startVideoFrameListener(manager: manager)
+
+            // Authenticate the host's sealing key — and on first contact the Mac
+            // itself — before anything secret is sent. Nil means an older host.
+            let hostSealingKey = try await exchangeHostKey(
+                signaling: signaling,
+                endpoint: endpoint,
+                sessionID: sessionID,
+                trusted: trusted
+            )
+
+            let tokenData = ConnectionSecurity.generateSessionToken()
+            let sessionTokenHex = ConnectionSecurity.tokenToHex(tokenData)
+            expectedSessionTokenHex = sessionTokenHex
+            provider.configureTransportSecurity(sessionTokenHex: sessionTokenHex)
+            manager.configureControlChannelAuth(sessionTokenHex: sessionTokenHex)
+            inputController.attach(sessionID: sessionID, webRTC: manager)
+
             try await manager.prepareSession(id: sessionID, role: .client)
 
             var offer = try await manager.createOffer(
@@ -225,30 +321,35 @@ final class VampVisionSessionStore: ObservableObject {
                 displayID: nil
             )
             offer.clientCapabilities = Self.clientCapabilities()
-            if let kapkData = endpoint.metadata.keyAgreementPublicKey,
-               let recipientKey = try? P256.KeyAgreement.PublicKey(x963Representation: kapkData),
-               let sealed = try? SessionTokenSealing.seal(Data(sessionTokenHex.utf8), to: recipientKey) {
+            if let hostSealingKey {
+                // The host proved this key is its own. Seal to it or do not
+                // connect: there is no plaintext fallback for a host that
+                // completed the signed key exchange.
+                guard let sealed = try? SessionTokenSealing.seal(tokenData, to: hostSealingKey) else {
+                    throw VampVisionConnectError.message("Could not secure the connection to the Mac. Try again.")
+                }
+                offer.sealedSessionToken = sealed
+                offer.sessionToken = nil
+            } else if let kapkData = endpoint.metadata.keyAgreementPublicKey,
+                      let recipientKey = try? P256.KeyAgreement.PublicKey(x963Representation: kapkData),
+                      let sealed = try? SessionTokenSealing.seal(tokenData, to: recipientKey) {
+                // Older Vamp Sync without the signed exchange: the advertised key
+                // is unsigned, so this only blinds a passive observer. The user
+                // already accepted the legacy pairing above.
                 offer.sealedSessionToken = sealed
                 offer.sessionToken = nil
             } else {
+                // Older Vamp Sync that predates sealing.
+                offer.sealedSessionToken = nil
                 offer.sessionToken = sessionTokenHex
+                _ = SessionTokenSealing.recordLegacyPlaintextTokenFallback(peerDescription: endpoint.metadata.displayName)
             }
 
             let envelope = SignalingEnvelope(
                 protocolVersion: RemoteDesktopConstants.protocolVersion,
                 sessionID: sessionID,
-                sender: SignalingPeer(
-                    id: clientIdentity.id,
-                    role: .client,
-                    displayName: clientIdentity.displayName,
-                    publicKeyFingerprint: clientIdentity.publicKeyFingerprint
-                ),
-                recipient: SignalingPeer(
-                    id: endpoint.metadata.hostID,
-                    role: .host,
-                    displayName: endpoint.metadata.displayName,
-                    publicKeyFingerprint: endpoint.metadata.publicKeyFingerprint
-                ),
+                sender: clientPeer(),
+                recipient: hostPeer(for: endpoint),
                 event: .offer(offer)
             )
             let message = VersionedSignalingMessage(
@@ -256,10 +357,8 @@ final class VampVisionSessionStore: ObservableObject {
                 envelope: envelope
             )
 
-            startSignalingListener(signaling: signaling, manager: manager, endpoint: endpoint)
-            startDataChannelListener(manager: manager)
-            startVideoFrameListener(manager: manager)
-
+            // Set before the send: a fast host's answer can arrive while it is in flight.
+            offerSentForSessionID = sessionID
             try await signaling.sendSignalingMessage(message)
             await eventLogStore.append(
                 EventLogItem(
@@ -268,6 +367,8 @@ final class VampVisionSessionStore: ObservableObject {
                     message: "Sent session offer to \(hostName)"
                 )
             )
+        } catch is CancellationError {
+            logger.debug("Connection attempt cancelled for \(hostName)")
         } catch {
             logger.error("Connection failed for \(hostName): \(error.localizedDescription)")
             disconnect()
@@ -275,46 +376,341 @@ final class VampVisionSessionStore: ObservableObject {
         }
     }
 
+    // MARK: - Signed Key Exchange
+
+    /// Ask the Mac for its signed key bundle and decide, under
+    /// `VampVisionHostKeyExchangePolicy`, how this connection may proceed.
+    /// Returns the authenticated sealing key, or nil for a Mac whose Vamp Sync
+    /// predates the exchange. Throws when the connection must not proceed.
+    private func exchangeHostKey(
+        signaling: BonjourSignalingService,
+        endpoint: ResolvedHostEndpoint,
+        sessionID: UUID,
+        trusted: VampVisionTrustedHost?
+    ) async throws -> P256.KeyAgreement.PublicKey? {
+        let nonce = ConnectionSecurity.generateSessionToken()
+        receivedHostKeyBundle = nil
+        pendingHostKeyNonce = nonce
+        defer { pendingHostKeyNonce = nil }
+
+        let request = VersionedSignalingMessage(
+            minimumProtocolVersion: 1,
+            envelope: SignalingEnvelope(
+                protocolVersion: RemoteDesktopConstants.protocolVersion,
+                sessionID: sessionID,
+                sender: clientPeer(),
+                recipient: hostPeer(for: endpoint),
+                event: .hostKeyRequest(HostKeyRequestMessage(nonce: nonce))
+            )
+        )
+        try await signaling.sendSignalingMessage(request)
+
+        let deadline = Date().addingTimeInterval(VampVisionHostKeyExchangePolicy.timeout(for: trusted))
+        while receivedHostKeyBundle == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try ensureStillConnecting(sessionID)
+        }
+
+        let hostName = endpoint.metadata.displayName
+        var acknowledgedOlderHost = false
+        while true {
+            var sealingKey: P256.KeyAgreement.PublicKey?
+            let reply: VampVisionHostKeyExchangePolicy.Reply
+            if let bundle = receivedHostKeyBundle {
+                if let verified = SessionTokenSealing.verifyKeyBundle(bundle, nonce: nonce) {
+                    sealingKey = verified.keyAgreementKey
+                    reply = .verified(fingerprint: verified.fingerprint)
+                } else {
+                    reply = .invalid
+                }
+            } else {
+                reply = .none
+            }
+
+            switch VampVisionHostKeyExchangePolicy.evaluate(reply: reply, trusted: trusted) {
+            case .verified(let fingerprint, let needsConfirmation):
+                if needsConfirmation {
+                    try await confirmHostWithUser(
+                        hostName: hostName,
+                        fingerprint: fingerprint,
+                        sessionID: sessionID
+                    )
+                }
+                expectedHostFingerprint = fingerprint
+                trustedHostFingerprint = fingerprint
+                hostKeyExchangeVerified = true
+                return sealingKey
+
+            case .legacy(let needsConfirmation):
+                if needsConfirmation, !acknowledgedOlderHost {
+                    try await confirmHostWithUser(
+                        hostName: hostName,
+                        fingerprint: nil,
+                        sessionID: sessionID
+                    )
+                    acknowledgedOlderHost = true
+                    // A slow Mac may have answered while the user was reading:
+                    // look again instead of falling back for an updated host.
+                    continue
+                }
+                hostKeyExchangeVerified = false
+                expectedHostFingerprint = trusted?.fingerprint
+                    ?? VampVisionTrustStore.normalizedFingerprint(endpoint.metadata.publicKeyFingerprint)
+                logger.notice("Host did not answer the key request; using the older handshake")
+                await eventLogStore.append(EventLogItem(
+                    severity: .warning,
+                    category: "Trust",
+                    message: "\(hostName) runs an older Vamp Sync without the signed key exchange. Update Vamp Sync on that Mac."
+                ))
+                return nil
+
+            case .rejected(let message):
+                await eventLogStore.append(EventLogItem(
+                    severity: .warning,
+                    category: "Trust",
+                    message: "Stopped connecting to \(hostName): \(message)"
+                ))
+                throw VampVisionConnectError.message(message)
+            }
+        }
+    }
+
+    private func confirmHostWithUser(hostName: String, fingerprint: String?, sessionID: UUID) async throws {
+        hostConfirmationAccepted = false
+        pendingHostConfirmation = VampVisionPendingHostConfirmation(hostName: hostName, fingerprint: fingerprint)
+        defer { pendingHostConfirmation = nil }
+        let deadline = Date().addingTimeInterval(300)
+        while !hostConfirmationAccepted {
+            guard Date() < deadline else {
+                throw VampVisionConnectError.message("Pairing was not confirmed in time. Connect again when you can compare the Mac's fingerprint.")
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            try ensureStillConnecting(sessionID)
+        }
+    }
+
+    private func ensureStillConnecting(_ sessionID: UUID) throws {
+        guard activeSessionID == sessionID, case .connecting = connectionState else {
+            throw CancellationError()
+        }
+    }
+
+    /// The user compared the fingerprint (or accepted an older Vamp Sync).
+    func confirmPendingHost() {
+        guard pendingHostConfirmation != nil else { return }
+        hostConfirmationAccepted = true
+    }
+
+    /// Declines the pending pairing and stops the connection attempt.
+    func cancelPendingHostConfirmation() {
+        guard let confirmation = pendingHostConfirmation else { return }
+        pendingHostConfirmation = nil
+        hostConfirmationAccepted = false
+        disconnect()
+        connectionState = .failed("Connection to \(confirmation.hostName) was cancelled.")
+    }
+
+    // MARK: - Trust Store UI Helpers
+
+    func trustedRecord(for endpoint: ResolvedHostEndpoint) -> VampVisionTrustedHost? {
+        trustStore.trustedHost(matching: endpoint)
+    }
+
+    func forgetTrustedHost(_ endpoint: ResolvedHostEndpoint) {
+        trustStore.forget(matching: endpoint)
+        trustRevision &+= 1
+        if connectedHost?.id == endpoint.id {
+            trustedHostFingerprint = nil
+        }
+        statusBanner = "Forgot the saved identity for \(endpoint.metadata.displayName). The next connection will ask you to confirm its fingerprint."
+    }
+
     // MARK: - Listeners
 
     private func startSignalingListener(
         signaling: BonjourSignalingService,
         manager: WebRTCSessionManager,
-        endpoint: ResolvedHostEndpoint
+        endpoint: ResolvedHostEndpoint,
+        sessionID: UUID
     ) {
         signalingTask = Task { [weak self] in
             guard let self else { return }
             do {
                 for try await message in signaling.incomingSignalingMessages() {
                     guard !Task.isCancelled else { break }
-                    switch message.envelope.event {
-                    case .answer(let answer):
-                        try await manager.applyRemoteAnswer(answer)
-                        self.connectedHost = endpoint
-                        self.connectionState = .connected(hostName: endpoint.metadata.displayName)
-                        self.refreshApplicationList()
-                    case .iceCandidate(let candidate):
-                        try? await manager.addRemoteCandidate(candidate)
-                    case .sessionReady:
-                        self.connectedHost = endpoint
-                        self.connectionState = .connected(hostName: endpoint.metadata.displayName)
-                        self.refreshApplicationList()
-                    case .permissionBlocked(let blocked):
-                        self.statusBanner = blocked.reason == .captureFailure
-                            ? "Host capture failed to start."
-                            : "Mac host requires Screen Recording permission."
-                    case .hostBusy:
-                        self.connectionState = .failed("\(endpoint.metadata.displayName) is currently busy with another session.")
-                    default:
-                        break
-                    }
+                    await self.handleSignalingMessage(
+                        message,
+                        sessionID: sessionID,
+                        endpoint: endpoint,
+                        manager: manager
+                    )
+                }
+                if !Task.isCancelled, self.activeSessionID == sessionID,
+                   case .connecting = self.connectionState {
+                    await self.failConnection("The Mac closed the connection before the session was ready.")
                 }
             } catch {
                 if !Task.isCancelled {
-                    self.connectionState = .failed(error.localizedDescription)
+                    await self.failConnection(error.localizedDescription)
                 }
             }
         }
+    }
+
+    private func handleSignalingMessage(
+        _ message: VersionedSignalingMessage,
+        sessionID: UUID,
+        endpoint: ResolvedHostEndpoint,
+        manager: WebRTCSessionManager
+    ) async {
+        guard activeSessionID == sessionID else { return }
+        if let envelopeSessionID = message.envelope.sessionID, envelopeSessionID != sessionID {
+            return
+        }
+        let event = message.envelope.event
+        // Until the offer is out, the only event a host has reason to send is
+        // its signed key bundle. A host not yet verified cannot steer the session.
+        guard offerSentForSessionID == sessionID || event.kind == .hostKeyBundle else {
+            logger.debug("Ignoring \(event.kind.rawValue, privacy: .public) before offer")
+            return
+        }
+
+        switch event {
+        case .hostKeyBundle(let bundle):
+            guard message.envelope.sender.role == .host else {
+                logger.warning("Ignoring hostKeyBundle from non-host sender")
+                return
+            }
+            if let pendingHostKeyNonce, bundle.nonce == pendingHostKeyNonce {
+                receivedHostKeyBundle = bundle
+            }
+
+        case .answer(let answer):
+            guard message.envelope.sender.role == .host else {
+                logger.warning("Ignoring answer from non-host sender")
+                return
+            }
+            let claimed = VampVisionTrustStore.normalizedFingerprint(message.envelope.sender.publicKeyFingerprint)
+            if let expected = expectedHostFingerprint, !expected.isEmpty {
+                guard claimed == expected else {
+                    logger.warning("Rejected answer due to host fingerprint mismatch")
+                    await failConnection(
+                        "This Mac's identity changed since you last connected. If you reinstalled the Mac host, forget the saved Mac and reconnect; otherwise don't proceed."
+                    )
+                    return
+                }
+            }
+            guard answer.sessionID == sessionID else { return }
+            if let echoed = answer.sessionToken,
+               let expected = expectedSessionTokenHex,
+               echoed != expected {
+                await failConnection("Host session token mismatch.")
+                return
+            }
+            if let claimed {
+                persistVerifiedIdentity(endpoint: endpoint, sender: message.envelope.sender, fingerprint: claimed)
+            }
+            do {
+                try await manager.applyRemoteAnswer(answer)
+                connectedHost = endpoint
+                connectionState = .connected(hostName: endpoint.metadata.displayName)
+                updateInputControllerAvailability()
+                refreshApplicationList()
+            } catch {
+                await failConnection(error.localizedDescription)
+            }
+
+        case .iceCandidate(let candidate):
+            guard isAuthenticatedHostSender(message.envelope.sender) else {
+                logger.warning("Ignoring iceCandidate from unverified signaling sender")
+                return
+            }
+            guard candidate.sessionID == sessionID else { return }
+            try? await manager.addRemoteCandidate(candidate)
+
+        case .sessionReady(let ready):
+            guard isAuthenticatedHostSender(message.envelope.sender) else {
+                logger.warning("Ignoring sessionReady from unverified signaling sender")
+                return
+            }
+            guard ready.sessionID == sessionID else { return }
+            connectedHost = endpoint
+            connectionState = .connected(hostName: endpoint.metadata.displayName)
+            updateInputControllerAvailability()
+            refreshApplicationList()
+
+        case .permissionBlocked(let blocked):
+            guard isAuthenticatedHostSender(message.envelope.sender) else { return }
+            guard blocked.sessionID == sessionID else { return }
+            statusBanner = blocked.reason == .captureFailure
+                ? "Host capture failed to start."
+                : "Mac host requires Screen Recording permission."
+
+        case .hostBusy:
+            guard isAuthenticatedHostSender(message.envelope.sender) else { return }
+            let name = endpoint.metadata.displayName
+            await failConnection("\(name) is currently busy with another session.")
+
+        default:
+            break
+        }
+    }
+
+    private func persistVerifiedIdentity(
+        endpoint: ResolvedHostEndpoint,
+        sender: SignalingPeer,
+        fingerprint: String
+    ) {
+        var updated = endpoint
+        updated.metadata.hostID = sender.id
+        updated.metadata.publicKeyFingerprint = fingerprint
+        if let record = trustStore.recordVerifiedIdentity(
+            endpoint: updated,
+            hostID: sender.id,
+            publicKeyFingerprint: fingerprint,
+            signedKeyExchange: hostKeyExchangeVerified
+        ) {
+            trustedHostFingerprint = record.fingerprint
+            expectedHostFingerprint = record.fingerprint
+            trustRevision &+= 1
+        }
+    }
+
+    private func isAuthenticatedHostSender(_ sender: SignalingPeer) -> Bool {
+        guard sender.role == .host else { return false }
+        if let expected = expectedHostFingerprint, !expected.isEmpty {
+            return VampVisionTrustStore.normalizedFingerprint(sender.publicKeyFingerprint) == expected
+        }
+        return true
+    }
+
+    private func failConnection(_ message: String) async {
+        disconnect()
+        connectionState = .failed(message)
+    }
+
+    private func clientPeer() -> SignalingPeer {
+        SignalingPeer(
+            id: clientIdentity.id,
+            role: .client,
+            displayName: clientIdentity.displayName,
+            publicKeyFingerprint: clientIdentity.publicKeyFingerprint
+        )
+    }
+
+    private func hostPeer(for endpoint: ResolvedHostEndpoint) -> SignalingPeer {
+        SignalingPeer(
+            id: endpoint.metadata.hostID,
+            role: .host,
+            displayName: endpoint.metadata.displayName,
+            publicKeyFingerprint: endpoint.metadata.publicKeyFingerprint
+        )
+    }
+
+    private func signalingConnectTimeout(for endpoint: ResolvedHostEndpoint) -> TimeInterval {
+        endpoint.metadata.appVersion == "unknown"
+            ? RemoteDesktopConstants.manualSignalingConnectTimeout
+            : RemoteDesktopConstants.signalingConnectTimeout
     }
 
     private func startDataChannelListener(manager: WebRTCSessionManager) {
@@ -358,15 +754,58 @@ final class VampVisionSessionStore: ObservableObject {
                 requestApplicationList(offset: nextOffset)
             }
         case .streamTargetSwitch:
-            if let result = try? envelope.decodeStreamTargetSwitchResult(),
-               result.status == .failed {
-                statusBanner = result.reason ?? "The streamed window closed or could not be targeted."
+            handleStreamTargetSwitchResult(envelope)
+        case .hostStatus:
+            guard let status = try? envelope.decodeHostStatus() else { return }
+            let sessionBlocked = status.sessionMode?.blocksRemoteInput ?? false
+            let locked = status.lockState?.blocksRemoteInput ?? false
+            let blocked = sessionBlocked || locked
+            if blocked != hostBlocksInput {
+                hostBlocksInput = blocked
+                if blocked, isInputEnabled {
+                    isInputEnabled = false
+                    statusBanner = locked
+                        ? "The Mac is locked; control is disabled."
+                        : "The Mac is in View Only mode; control is disabled."
+                }
+                updateInputControllerAvailability()
             }
         case .error:
             if let err = try? envelope.decodeError() {
                 statusBanner = err.message
             }
         default:
+            break
+        }
+    }
+
+    private func handleStreamTargetSwitchResult(_ envelope: DataChannelEnvelope) {
+        guard let result = try? envelope.decodeStreamTargetSwitchResult() else { return }
+        switch result.status {
+        case .failed, .rejected:
+            if result.status == .failed {
+                statusBanner = result.reason ?? "The streamed window closed or could not be targeted."
+            }
+            streamGeometry = nil
+            inputController.setWindow(nil)
+            isInputEnabled = false
+            updateInputControllerAvailability()
+        case .completed:
+            guard let width = result.width, let height = result.height, width > 0, height > 0,
+                  let scale = result.scaleFactor, scale.isFinite, scale > 0 else { return }
+            let geometry = VampVisionStreamGeometry(
+                windowID: result.resolvedTarget.identifier,
+                pointWidth: Double(width),
+                pointHeight: Double(height),
+                scaleFactor: scale
+            )
+            streamGeometry = geometry
+            inputController.setWindow(geometry)
+            if let reason = result.reason, !reason.isEmpty {
+                statusBanner = reason
+            }
+            updateInputControllerAvailability()
+        case .accepted:
             break
         }
     }
@@ -394,8 +833,16 @@ final class VampVisionSessionStore: ObservableObject {
 
     func focusSpatialTarget(_ target: VampVisionWindowTarget) {
         guard let sessionID = activeSessionID, let manager = sessionManager else { return }
+        let changedTarget = activeWindowTarget?.id != target.id
         activeWindowTarget = target
         statusBanner = nil
+        if changedTarget {
+            // The host streams one window at a time; never keep old input geometry
+            // or an enabled control state pointed at a window that is going away.
+            setInputEnabled(false)
+            streamGeometry = nil
+            inputController.setWindow(nil)
+        }
         let request = StreamTargetSwitchRequestMessage(
             sessionID: sessionID,
             target: target.streamTarget,
@@ -419,11 +866,120 @@ final class VampVisionSessionStore: ObservableObject {
         }
     }
 
+    // MARK: - Input Control
+
+    /// Whether the local toggle can currently turn control on.
+    var canEnableInput: Bool {
+        connectionState.isConnected
+            && activeWindowTarget != nil
+            && streamGeometry != nil
+            && !hostBlocksInput
+    }
+
+    func setInputEnabled(_ enabled: Bool) {
+        guard enabled else {
+            isInputEnabled = false
+            updateInputControllerAvailability()
+            return
+        }
+        guard canEnableInput else {
+            let reason: String
+            if hostBlocksInput {
+                reason = "The Mac is in View Only mode or locked; control stays off."
+            } else if streamGeometry == nil {
+                reason = "Waiting for the Mac to publish the window size before control can start."
+            } else {
+                reason = "Focus a streamed Mac window before turning on control."
+            }
+            statusBanner = reason
+            isInputEnabled = false
+            updateInputControllerAvailability()
+            return
+        }
+        inputError = nil
+        isInputEnabled = true
+        updateInputControllerAvailability()
+    }
+
+    func toggleInput() {
+        setInputEnabled(!isInputEnabled)
+    }
+
+    private func updateInputControllerAvailability() {
+        let enabled = isInputEnabled && canEnableInput
+        inputController.setEnabled(enabled)
+        if !enabled { isDragLocked = false }
+    }
+
+    func updateInputViewSize(_ size: CGSize) {
+        inputController.setViewSize(size)
+    }
+
+    // Pointer forwarding — every entry point refuses to send unless control is on.
+    func click(at viewPoint: CGPoint) {
+        guard isInputEnabled else { return }
+        inputController.click(at: viewPoint)
+    }
+
+    func doubleClick(at viewPoint: CGPoint) {
+        guard isInputEnabled else { return }
+        inputController.doubleClick(at: viewPoint)
+    }
+
+    func pointerMoved(at viewPoint: CGPoint) {
+        guard isInputEnabled else { return }
+        inputController.pointerMoved(at: viewPoint)
+    }
+
+    func pointerEnded() {
+        guard isInputEnabled else { return }
+        inputController.pointerEnded()
+    }
+
+    func rightClick() {
+        guard isInputEnabled else { return }
+        inputController.rightClickAtLastPointer()
+    }
+
+    func toggleDragLock() {
+        guard isInputEnabled else { return }
+        inputController.toggleDragLockAtLastPointer()
+        isDragLocked = inputController.isDragLocked
+    }
+
+    func scrollByLines(_ lines: Double) {
+        guard isInputEnabled else { return }
+        inputController.scrollByLines(lines)
+    }
+
+    // Keyboard forwarding.
+    func sendTextInput(_ text: String) {
+        guard isInputEnabled else { return }
+        inputError = nil
+        inputController.sendText(text)
+    }
+
+    func sendSpecialKey(_ keyCode: UInt16, modifiers: KeyboardModifierFlags = []) {
+        guard isInputEnabled else { return }
+        inputController.sendKeyPress(keyCode: keyCode, modifiers: modifiers)
+    }
+
+    func sendKeyDown(_ keyCode: UInt16, modifiers: KeyboardModifierFlags = []) {
+        guard isInputEnabled else { return }
+        inputController.sendKeyDown(keyCode: keyCode, modifiers: modifiers)
+    }
+
+    func sendKeyUp(_ keyCode: UInt16, modifiers: KeyboardModifierFlags = []) {
+        guard isInputEnabled else { return }
+        inputController.sendKeyUp(keyCode: keyCode, modifiers: modifiers)
+    }
+
     private static func clientCapabilities() -> HostCapabilityFlags {
         var flags: HostCapabilityFlags = [
             .supportsH264,
             .supportsAppStreaming,
-            .supportsVideoFragmentation
+            .supportsVideoFragmentation,
+            .supportsSignedKeyExchange
         ]
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) {
             flags.insert(.supportsHEVC)

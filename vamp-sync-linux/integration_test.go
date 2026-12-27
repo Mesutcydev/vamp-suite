@@ -36,12 +36,40 @@ func pskClient(t *testing.T, address, identity string, key []byte) testPSK {
 	if tool := os.Getenv("VAMP_TEST_PSK_CLIENT"); tool != "" {
 		return startTestClient(t, tool, address, identity, hex.EncodeToString(key))
 	}
-	openssl, err := exec.LookPath("openssl")
-	if err != nil {
-		t.Skip("OpenSSL CLI unavailable")
-	}
+	openssl := opensslPSKClient(t)
 	return startTestClient(t, openssl, "s_client", "-quiet", "-tls1_2", "-cipher", "PSK-AES256-GCM-SHA384",
 		"-psk_identity", identity, "-psk", hex.EncodeToString(key), "-connect", address)
+}
+
+// opensslPSKClient returns an OpenSSL CLI that supports the TLS 1.2 external
+// PSK cipher. macOS ships LibreSSL as /usr/bin/openssl without this cipher, so
+// prefer a Homebrew OpenSSL when the default binary cannot run the handshake.
+func opensslPSKClient(t *testing.T) string {
+	t.Helper()
+	var candidates []string
+	if path, err := exec.LookPath("openssl"); err == nil {
+		candidates = append(candidates, path)
+	}
+	candidates = append(candidates, "/opt/homebrew/bin/openssl", "/usr/local/bin/openssl")
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		if _, err := os.Stat(candidate); err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		out, err := exec.CommandContext(ctx, candidate, "ciphers", "-v", "PSK-AES256-GCM-SHA384").Output()
+		cancel()
+		if err == nil && strings.Contains(string(out), "PSK-AES256-GCM-SHA384") &&
+			strings.Contains(string(out), "TLSv1.2") {
+			return candidate
+		}
+	}
+	t.Skip("OpenSSL CLI with TLS 1.2 PSK cipher support unavailable")
+	return ""
 }
 
 func startTestClient(t *testing.T, binary string, args ...string) testPSK {

@@ -251,9 +251,17 @@ struct MacShellView: View {
     }
 
     private func applyInitialTargetIfNeeded() {
-        guard !didApplyInitialTarget, let target = initialTarget, target.kind == .syncSession,
-              let hostID = target.hostID else { return }
+        guard !didApplyInitialTarget, let target = initialTarget else { return }
         didApplyInitialTarget = true
+        if target.kind == .screenSharing, let hostID = target.hostID,
+           let saved = screenSharing.library.savedHosts.first(where: { $0.id == hostID }) {
+            let password = screenSharing.library.savedPassword(for: saved.id) ?? ""
+            if !password.isEmpty || saved.authMode == .none {
+                screenSharing.connect(host: saved, password: password)
+            }
+            return
+        }
+        guard target.kind == .syncSession, let hostID = target.hostID else { return }
         Task {
             await environment.sharedHostsViewModel.start()
             if let row = environment.sharedHostsViewModel.displayHosts.first(where: { $0.endpoint.metadata.hostID == hostID }) {

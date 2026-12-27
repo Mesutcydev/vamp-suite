@@ -7,6 +7,41 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.6 (build 103), Vamp Control iOS 4.1.5 (build 96), Vamp Control macOS 2.1.4 (build 84), Vamp Stream 1.0 (build 18), Vamp Vision 1.0.0 (build 2)
+
+- Transport: sessions now negotiate native QUIC (TLS 1.3, with the existing TCP
+  transport kept as an automatic fallback for older peers), enable binary
+  hot-path framing when both ends advertise it, and emit direction-bound v2
+  control-channel authentication. Hosts only offer QUIC to clients that
+  advertise it in their signed offer.
+- Streaming: client loss reports now drive an LTR-aware recovery loop — loss
+  spikes force a fresh IDR/reference refresh (rate-limited to once a second and
+  shared with keyframe repair requests) and recovery state clears after loss
+  falls. AV1 and HEVC 4:4:4 Text Sharpness are negotiated from real hardware
+  capabilities, and macOS clients apply remote cursor shapes (and draw a
+  client-side laser pointer) without disturbing host input.
+- Displays: virtual display profiles can be requested from Control (iPad 4:3,
+  3:2, iPhone, Duo, widescreen, laptop, ultrawide HiDPI, custom); clamshell
+  sessions keep the Mac awake while streaming.
+- Agents: Control Room shows live agent sessions, task plans, permission
+  approvals and diff previews; approve or deny from iPhone or Mac, receive
+  approval notifications, follow the current agent in Live Activities, and use
+  “Show on Mac” to bring the host GUI window forward. Agent window-focus
+  requests are rejected on View Only, locked and sandboxed hosts.
+- Vamp Control iOS: Screen Sharing sessions get Screen AI, Markup is reachable
+  above the gesture layers, Code mode is remembered per Mac, hardware keyboard
+  chords no longer send Backspace, and the age gate disconnects Screen Sharing
+  and Vamp Assistant transports as well as Sync.
+- Vamp Control macOS: Picture in Picture for remote sessions, Screen AI in
+  Screen Sharing and App Store builds, Share Screenshot, “Open in New Window”
+  for Sync and Screen Sharing hosts, accessibility prompting for system
+  shortcut capture, and Terminal snapshot tabs reattach after relaunch.
+- Linux host: Wayland capture uses the asynchronous XDG desktop portal without
+  opening X11, and desktop resizes are announced to the client with the
+  existing display-configuration message.
+- Vamp Vision: signed host key exchange with fingerprint confirmation and
+  pinning, legacy-host confirmation, and opt-in pointer/keyboard forwarding.
+
 ### Vamp Sync 4.0.4 (build 101), Vamp Control iOS 4.1.3 (build 90), Vamp Control macOS 2.1.2 (build 82)
 
 - Streaming: small updates go out at once, the host holds only the newest picture when the

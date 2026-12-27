@@ -76,6 +76,9 @@ final class HostPerformanceStateController: ObservableObject {
         return profile.effectivePreset
     }
 
+    /// The client-requested preset currently applied (nil before the first request).
+    var currentActivePreset: StreamQualityPreset? { activePreset }
+
     func resetActivePreset() {
         activePreset = nil
         recomputeProfile()

@@ -36,6 +36,18 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     /// an earlier session or preset never ratchets into a brand-new session.
     private var lastRequestedBitrate: Int?
     private var shouldForceNextFrameKeyframe = false
+    /// `true` only when the active compression session accepted the LTR
+    /// properties (hardware HEVC). Gates the LTR frame options and token tracking.
+    private var ltrEnabled = false
+    /// Set by ``invalidateReferenceFrames()`` on an LTR session: the next frame
+    /// additionally carries `kVTEncodeFrameOptionKey_ForceLTRRefresh`.
+    private var shouldForceLTRRefresh = false
+    /// LTR acknowledgement tokens emitted on the output callback that the client
+    /// has not confirmed, plus tokens the client has confirmed (via
+    /// ``acknowledgeLongTermReference(token:)``). Both are bounded.
+    private var pendingLTRTokens: [Int] = []
+    private var acknowledgedLTRTokens: [Int] = []
+    private static let maxTrackedLTRTokens = 4
     /// Consecutive encode failures; a short run forces a keyframe to re-sync.
     private var consecutiveEncodeErrors = 0
     private var stateContinuations: [UUID: AsyncStream<EncoderState>.Continuation] = [:]
@@ -222,6 +234,10 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             self.sessionGeneration &+= 1
             self.lastRequestedBitrate = nil
             self.consecutiveSessionRebuilds = 0
+            self.ltrEnabled = false
+            self.shouldForceLTRRefresh = false
+            self.pendingLTRTokens.removeAll(keepingCapacity: true)
+            self.acknowledgedLTRTokens.removeAll(keepingCapacity: true)
             return current
         }
         if let s {
@@ -237,7 +253,49 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     }
 
     public func forceKeyframe() {
-        lock.withLock { shouldForceNextFrameKeyframe = true }
+        lock.withLock {
+            shouldForceNextFrameKeyframe = true
+            shouldForceLTRRefresh = false
+            // A forced IDR starts a fresh reference chain; tokens from the old
+            // chain can no longer be used as long-term references.
+            pendingLTRTokens.removeAll(keepingCapacity: true)
+            acknowledgedLTRTokens.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// Loss-feedback recovery for the LTR path: force an IDR *and* tell the
+    /// encoder to abandon every long-term reference (clearing acknowledged and
+    /// unacknowledged tokens) so no later P frame can reference a picture the
+    /// client reported losing. With no acknowledged token left the encoder's
+    /// LTR refresh encodes an IDR — the safe fallback.
+    public func invalidateReferenceFrames() {
+        lock.withLock {
+            shouldForceNextFrameKeyframe = true
+            if ltrEnabled {
+                shouldForceLTRRefresh = true
+                _encoderDiagnostics.ltrReferenceInvalidations += 1
+            } else {
+                shouldForceLTRRefresh = false
+            }
+            pendingLTRTokens.removeAll(keepingCapacity: true)
+            acknowledgedLTRTokens.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// Client confirmed delivery of an LTR frame; allow the encoder to use it as
+    /// a long-term reference. Ignored when LTR is not active. Callers must not
+    /// acknowledge a token from a frame the client failed to decode — use
+    /// ``invalidateReferenceFrames()`` instead.
+    public func acknowledgeLongTermReference(token: Int) {
+        lock.withLock {
+            guard ltrEnabled else { return }
+            pendingLTRTokens.removeAll { $0 == token }
+            guard !acknowledgedLTRTokens.contains(token) else { return }
+            acknowledgedLTRTokens.append(token)
+            if acknowledgedLTRTokens.count > Self.maxTrackedLTRTokens {
+                acknowledgedLTRTokens.removeFirst(acknowledgedLTRTokens.count - Self.maxTrackedLTRTokens)
+            }
+        }
     }
 
     public func setTextSharpness(_ enabled: Bool) {
@@ -303,26 +361,41 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // Atomically snapshot state, session, generation, and configuration so this
         // background encode call can't race a MainActor stopEncoding/buildSession or
         // tag stale flushed frames with a newer session's metadata.
-        let snapshot = lock.withLock { () -> (VTCompressionSession, EncoderConfiguration, UInt64, Bool)? in
+        let snapshot = lock.withLock { () -> (VTCompressionSession, EncoderConfiguration, UInt64, Bool, Bool, [Int])? in
             guard _encoderState == .encoding,
                   let session = self.session,
                   let cfg = self.configuration else { return nil }
             let forceKF = shouldForceNextFrameKeyframe
             if forceKF { shouldForceNextFrameKeyframe = false }
-            return (session, cfg, sessionGeneration, forceKF)
+            let forceLTRRefresh = ltrEnabled && shouldForceLTRRefresh
+            shouldForceLTRRefresh = false
+            let acknowledged = ltrEnabled ? acknowledgedLTRTokens : []
+            return (session, cfg, sessionGeneration, forceKF, forceLTRRefresh, acknowledged)
         }
-        guard let (session, configSnapshot, generationSnapshot, forceKeyframe) = snapshot else {
+        guard let (session, configSnapshot, generationSnapshot, forceKeyframe, forceLTRRefresh, acknowledgedLTRTokens) = snapshot else {
             throw EncoderError.notEncoding
         }
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             throw EncoderError.noImageBuffer
         }
-        let frameProperties: CFDictionary?
+        var frameOptions: [String: Any] = [:]
         if forceKeyframe {
-            frameProperties = [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary
-        } else {
-            frameProperties = nil
+            frameOptions[kVTEncodeFrameOptionKey_ForceKeyFrame as String] = true
         }
+        if forceLTRRefresh || !acknowledgedLTRTokens.isEmpty {
+            if #available(macOS 12.0, *) {
+                if forceLTRRefresh {
+                    // Loss-feedback recovery: drop long-term references and let the
+                    // encoder emit a fresh reference (an IDR when none is acknowledged).
+                    frameOptions[kVTEncodeFrameOptionKey_ForceLTRRefresh as String] = kCFBooleanTrue
+                }
+                if !acknowledgedLTRTokens.isEmpty {
+                    frameOptions[kVTEncodeFrameOptionKey_AcknowledgedLTRTokens as String] =
+                        acknowledgedLTRTokens.map { NSNumber(value: $0) }
+                }
+            }
+        }
+        let frameProperties: CFDictionary? = frameOptions.isEmpty ? nil : frameOptions as CFDictionary
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let dur = CMSampleBufferGetDuration(sampleBuffer)
         let fallbackDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, configSnapshot.expectedFrameRate)))
@@ -391,20 +464,22 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
 
     // MARK: - Session Setup
 
+    @discardableResult
     private func setSessionProperty(
         _ session: VTCompressionSession,
         key: CFString,
         value: CFTypeRef?,
         label: String,
         ignoreUnsupported: Bool = false
-    ) {
+    ) -> Bool {
         let status = VTSessionSetProperty(session, key: key, value: value)
-        guard status != noErr else { return }
+        guard status != noErr else { return true }
         if ignoreUnsupported {
             logger.debug("Optional VideoToolbox property \(label, privacy: .public) not applied (OSStatus \(status))")
         } else {
             logger.warning("VTSessionSetProperty(\(label, privacy: .public)) failed (OSStatus \(status))")
         }
+        return false
     }
 
     private func buildSession(configuration: EncoderConfiguration) throws {
@@ -413,6 +488,10 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
             self.session = nil
             self.sessionGeneration &+= 1
             self.configuration = configuration
+            self.ltrEnabled = false
+            self.shouldForceLTRRefresh = false
+            self.pendingLTRTokens.removeAll(keepingCapacity: true)
+            self.acknowledgedLTRTokens.removeAll(keepingCapacity: true)
             return current
         }
         if let existing { VTCompressionSessionInvalidate(existing) }
@@ -467,13 +546,35 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         let maxKFDuration = Double(max(1, configuration.maxKeyframeInterval)) / Double(max(1, configuration.expectedFrameRate))
         setSessionProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: NSNumber(value: maxKFDuration), label: "MaxKeyFrameIntervalDuration")
 
-        // Enable LTR & bounded reference buffer count where hardware supports them
-        // to improve packet-loss resilience on wireless/relay links.
-        if #available(macOS 12.0, *) {
-            setSessionProperty(created, key: kVTCompressionPropertyKey_EnableLTR, value: kCFBooleanTrue, label: "EnableLTR", ignoreUnsupported: true)
-        }
-        if #available(macOS 13.0, *) {
-            setSessionProperty(created, key: kVTCompressionPropertyKey_ReferenceBufferCount, value: NSNumber(value: 2), label: "ReferenceBufferCount", ignoreUnsupported: true)
+        // Long-term references are only wired for the hardware HEVC encoder (Main /
+        // Main10). H.264, AV1 and the 4:4:4 text-sharpness profile stay on the
+        // regular IDR/GOP path, and if the encoder rejects EnableLTR we fall back
+        // to that path (ltrEnabled stays false) rather than half-enabling LTR.
+        let ltrEligible = configuration.codec == .hevc
+            && !configuration.textSharpness
+            && VideoEncoderCapabilities.supportsHardwareHEVCEncode
+        var ltrActive = false
+        if ltrEligible {
+            if #available(macOS 12.0, *) {
+                ltrActive = setSessionProperty(
+                    created,
+                    key: kVTCompressionPropertyKey_EnableLTR,
+                    value: kCFBooleanTrue,
+                    label: "EnableLTR",
+                    ignoreUnsupported: true
+                )
+            }
+            if ltrActive, #available(macOS 13.0, *) {
+                // Bounded reference pool (current + one long-term reference) keeps
+                // encoder memory flat; sizing is advisory so a reject is not fatal.
+                _ = setSessionProperty(
+                    created,
+                    key: kVTCompressionPropertyKey_ReferenceBufferCount,
+                    value: NSNumber(value: 2),
+                    label: "ReferenceBufferCount",
+                    ignoreUnsupported: true
+                )
+            }
         }
 
         // NOTE: deliberately NOT setting kVTCompressionPropertyKey_DataRateLimits.
@@ -545,6 +646,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // freshly-built preset bitrate already stands.
         let pendingBitrate = lock.withLock { () -> Int? in
             self.session = created
+            self.ltrEnabled = ltrActive
             return self.lastRequestedBitrate
         }
         if let pendingBitrate, pendingBitrate > 0 {
@@ -571,6 +673,26 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
                                           attachmentModeOut: nil) as? Bool
             return !(notSync ?? false)
         }()
+
+        // Track the LTR acknowledgement token the encoder attaches to an LTR
+        // frame. Nothing acknowledges it automatically: the client has no token
+        // echo path, so an epoch is only acknowledged through
+        // `acknowledgeLongTermReference(token:)` once delivery is confirmed.
+        if #available(macOS 12.0, *) {
+            if let token = CMGetAttachment(
+                sampleBuffer,
+                key: kVTSampleAttachmentKey_RequireLTRAcknowledgementToken,
+                attachmentModeOut: nil
+            ) as? NSNumber {
+                lock.withLock {
+                    guard ltrEnabled else { return }
+                    pendingLTRTokens.append(token.intValue)
+                    if pendingLTRTokens.count > Self.maxTrackedLTRTokens {
+                        pendingLTRTokens.removeFirst(pendingLTRTokens.count - Self.maxTrackedLTRTokens)
+                    }
+                }
+            }
+        }
 
         var lengthAtOffset = 0
         var totalLength = 0

@@ -399,7 +399,11 @@ final class FakeEncoderPipeline: EncoderPipelineProtocol, @unchecked Sendable {
         }
     }
 
-    func forceKeyframe() {}
+    func forceKeyframe() {
+        lock.withLock { forceKeyframeCount += 1 }
+    }
+
+    private(set) var forceKeyframeCount = 0
 
     func emitFrame(
         codec: EncodedFrameCodec = .h264,

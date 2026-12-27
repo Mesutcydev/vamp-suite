@@ -110,6 +110,19 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
         try persist()
     }
 
+    /// Synchronous snapshot of whether any non-revoked trusted peer exists, read straight
+    /// from disk without hopping through the actor. Used at launch to settle the legacy
+    /// plaintext-token policy BEFORE the signaling listener starts, closing the window
+    /// where a fast offer raced the async settle.
+    public nonisolated func hasAnyTrustedPeerOnDisk() -> Bool {
+        guard FileManager.default.fileExists(atPath: fileURL.path),
+              let data = try? Data(contentsOf: fileURL),
+              let stored = try? JSONDecoder().decode([TrustedPeer].self, from: data) else {
+            return false
+        }
+        return stored.contains { !$0.isRevoked }
+    }
+
     // MARK: - Persistence
 
     private func loadIfNeeded() throws {

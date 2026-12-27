@@ -70,7 +70,7 @@ public struct QUICSessionDescriptor: Codable, Sendable, Hashable {
 /// support QUIC; when `preferQUIC == false` (or when a remote answer carries a v1 TCP
 /// descriptor with no `quicPort`), connections fall back seamlessly to `LANPeerConnection`.
 @available(macOS 13.0, iOS 16.0, *)
-public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTransportSecurityConfigurable, @unchecked Sendable {
+public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTransportSecurityConfigurable, RemoteHostConfigurable, @unchecked Sendable {
     private let lock = NSLock()
     private var _remoteHost: String?
     private var _sessionTokenHex: String?

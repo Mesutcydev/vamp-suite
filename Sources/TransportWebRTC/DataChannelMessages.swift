@@ -68,6 +68,9 @@ public enum DataChannelMessageKind: String, Codable, Hashable, Sendable {
     case agentPrompt
     /// Host → client: provider-native semantic output for Chat/task cards.
     case providerSemanticEvent
+    /// Client → host: bring the host GUI window (or a named running app) to
+    /// the front for a Control Room agent/terminal entry.
+    case agentWindowFocusRequest
     /// Client → host: resumable-session sync — replay journaled semantic
     /// events after the given sequence and send the current snapshot.
     case sessionSyncRequest
@@ -101,7 +104,7 @@ public enum DataChannelMessageKind: String, Codable, Hashable, Sendable {
              .workspaceListResponse, .workspaceDirectoryRequest,
              .workspaceDirectoryResponse, .workspaceAccessRequest,
              .workspaceAccessResponse, .taskPlanEvent, .agentPrompt,
-             .providerSemanticEvent, .sessionSyncRequest, .sessionSnapshot,
+             .providerSemanticEvent, .agentWindowFocusRequest, .sessionSyncRequest, .sessionSnapshot,
              .sessionSyncEvent, .applicationList, .streamTargetSwitch, .applicationClose:
             return true
         default:
@@ -491,6 +494,14 @@ extension DataChannelEnvelope {
         )
     }
 
+    public static func agentWindowFocusRequest(_ message: AgentWindowFocusRequestMessage) throws -> DataChannelEnvelope {
+        DataChannelEnvelope(
+            kind: .agentWindowFocusRequest,
+            sessionID: message.sessionID,
+            payload: try makeEncoder().encode(message)
+        )
+    }
+
     public static func sessionSyncRequest(_ message: SessionSyncRequestMessage) throws -> DataChannelEnvelope {
         DataChannelEnvelope(
             kind: .sessionSyncRequest,
@@ -692,6 +703,10 @@ extension DataChannelEnvelope {
 
     public func decodeProviderSemanticEvent() throws -> ProviderSemanticEventMessage {
         try Self.makeDecoder().decode(ProviderSemanticEventMessage.self, from: payload)
+    }
+
+    public func decodeAgentWindowFocusRequest() throws -> AgentWindowFocusRequestMessage {
+        try Self.makeDecoder().decode(AgentWindowFocusRequestMessage.self, from: payload)
     }
 
     public func decodeSessionSyncRequest() throws -> SessionSyncRequestMessage {

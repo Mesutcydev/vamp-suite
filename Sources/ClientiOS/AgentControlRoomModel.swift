@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import SharedModels
 import SharedProtocol
+import SwiftUI
 
 /// Aggregates live persistent terminal and coding-agent sessions (Claude, Codex,
 /// OpenCode, Gemini, etc.), semantic turn status, `SessionTaskPlan` progress, and
@@ -92,6 +93,9 @@ final class AgentControlRoomModel: ObservableObject {
         var turnStatus: AgentTurnStatus
         var latestMessagePreview: String?
         var latestThinkingPreview: String?
+        /// Latest bounded unified diff emitted by a provider edit tool, if any.
+        var latestDiff: String? = nil
+        var latestDiffPath: String? = nil
         var failureReason: String?
         var taskPlan: SessionTaskPlan?
         var pendingApproval: PendingApprovalItem?
@@ -137,6 +141,9 @@ final class AgentControlRoomModel: ObservableObject {
 
     /// Optional callback invoked when a Control Room view approves or denies a pending item.
     var onResolveApproval: ((PendingApprovalItem, Bool) -> Void)?
+    /// Optional callback invoked when the user taps "Show on Mac" for an entry.
+    /// `ClientSessionCoordinator` wires this to an authenticated host request.
+    var onFocusHostWindow: ((AgentSessionEntry) -> Void)?
 
     private var entriesByTerminalID: [UUID: AgentSessionEntry] = [:]
     private var taskCoordinators: [UUID: SessionTaskCoordinator] = [:]
@@ -374,6 +381,9 @@ final class AgentControlRoomModel: ObservableObject {
             entry.turnStatus = .awaitingApproval
         case .sessionIdentifier(let identifier):
             entry.providerSessionIdentifier = identifier
+        case .diff(let summary):
+            entry.latestDiff = summary.unifiedDiff
+            entry.latestDiffPath = summary.path
         case .completed:
             entry.turnStatus = .completed
             entry.pendingApproval = nil
@@ -534,6 +544,178 @@ final class AgentControlRoomModel: ObservableObject {
 
     private static func providerLabel(_ provider: AgentProviderKind) -> String {
         switch provider {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .openCode: return "OpenCode"
+        case .gemini: return "Gemini"
+        case .grok: return "Grok"
+        case .pi: return "Pi"
+        case .commandCode: return "CommandCode"
+        case .kimi: return "Kimi"
+        case .qwen: return "Qwen"
+        case .aider: return "Aider"
+        }
+    }
+}
+
+/// Shared Agent Control Room panel rendered from `AgentControlRoomModel`. Used by
+/// both the iOS Terminal sheet and the macOS Terminal window so the live host
+/// terminal / task-plan / approval data is actually visible (it previously had no
+/// consumer view on either platform).
+struct AgentControlRoomOverview: View {
+    @ObservedObject var model: AgentControlRoomModel
+    /// Optional override for the "Show on Mac" action. When nil the overview
+    /// falls back to `model.onFocusHostWindow`, which `ClientSessionCoordinator`
+    /// wires to an authenticated host window-focus request (iOS + macOS).
+    var onShowOnMac: ((AgentControlRoomModel.AgentSessionEntry) -> Void)? = nil
+    var onJumpToTerminal: ((AgentControlRoomModel.AgentSessionEntry) -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if model.sessions.isEmpty && model.pendingApprovals.isEmpty {
+                Text("No active agents yet.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !model.pendingApprovals.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Pending approvals", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    ForEach(model.pendingApprovals) { approval in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(approval.hostName) · \(approval.provider?.displayTitle ?? "Agent")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(approval.command)
+                                .font(.system(.footnote, design: .monospaced))
+                                .lineLimit(3)
+                            HStack(spacing: 8) {
+                                Button("Approve") {
+                                    model.resolveApproval(id: approval.id, approved: true)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                Button("Deny", role: .destructive) {
+                                    model.resolveApproval(id: approval.id, approved: false)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+
+            if !model.sessions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Agent sessions · \(model.runningAgentCount) running")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(model.sessions) { entry in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button {
+                                onJumpToTerminal?(entry)
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Circle()
+                                        .fill(entry.needsAttention ? Color.orange : (entry.isRunning ? Color.green : Color.secondary))
+                                        .frame(width: 8, height: 8)
+                                        .padding(.top, 5)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(entry.providerDisplayName) · \(entry.title)")
+                                            .font(.callout.weight(.semibold))
+                                        Text(entry.turnStatus.label
+                                             + (entry.taskProgressSummary.map { " · \($0) tasks" } ?? ""))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if let preview = entry.latestMessagePreview, !preview.isEmpty {
+                                            Text(preview)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(2)
+                                        }
+                                        if let diff = entry.latestDiff, !diff.isEmpty {
+                                            diffPreview(diff, path: entry.latestDiffPath)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if let showOnMac = onShowOnMac ?? model.onFocusHostWindow {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        showOnMac(entry)
+                                    } label: {
+                                        Label("Show on Mac", systemImage: "macwindow")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.bottom, 8)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Compact, bounded unified-diff preview for one Control Room entry.
+    @ViewBuilder
+    private func diffPreview(_ diff: String, path: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.text.magnifyingglass")
+                Text(path ?? "Diff")
+                    .lineLimit(1)
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            ForEach(Array(Self.diffPreviewLines(diff).enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(Self.diffLineColor(line))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.top, 3)
+    }
+
+    private static func diffPreviewLines(_ diff: String, limit: Int = 5) -> [String] {
+        diff.components(separatedBy: "\n")
+            .prefix(limit)
+            .map { String($0.prefix(140)) }
+    }
+
+    private static func diffLineColor(_ line: String) -> Color {
+        if line.hasPrefix("+++") || line.hasPrefix("---") { return .secondary }
+        if line.hasPrefix("+") { return .green }
+        if line.hasPrefix("-") { return .red }
+        if line.hasPrefix("@@") { return .blue }
+        return .secondary
+    }
+}
+
+extension AgentProviderKind {
+    var displayTitle: String {
+        switch self {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .openCode: return "OpenCode"

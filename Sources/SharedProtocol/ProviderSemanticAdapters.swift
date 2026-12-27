@@ -1,5 +1,41 @@
 import Foundation
 
+/// Bounded unified-diff summary emitted by a provider adapter when an agent
+/// edit tool input or result contains an actual unified diff/patch. Text is
+/// truncated to a fixed budget so one huge patch cannot bloat the control
+/// channel or the session journal.
+public struct DiffSummary: Codable, Equatable, Hashable, Sendable {
+    public static let maxUnifiedDiffCharacters = 12_000
+
+    public let path: String?
+    public let unifiedDiff: String
+
+    public init(path: String?, unifiedDiff: String) {
+        let trimmedPath = path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.path = (trimmedPath?.isEmpty == false) ? trimmedPath : nil
+        self.unifiedDiff = Self.bounded(unifiedDiff)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path, unifiedDiff
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedPath = try container.decodeIfPresent(String.self, forKey: .path)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.path = (decodedPath?.isEmpty == false) ? decodedPath : nil
+        self.unifiedDiff = Self.bounded(try container.decode(String.self, forKey: .unifiedDiff))
+    }
+
+    private static func bounded(_ raw: String) -> String {
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .trimmingCharacters(in: .newlines)
+        guard normalized.count > maxUnifiedDiffCharacters else { return normalized }
+        return String(normalized.prefix(maxUnifiedDiffCharacters)) + "\n… (diff truncated)"
+    }
+}
+
 /// Provider-native semantic events emitted before terminal rendering. These
 /// events are intentionally independent from VT cells: an alternate-screen
 /// repaint can never become a Chat message or mutate a task plan.
@@ -9,6 +45,10 @@ public enum ProviderSemanticEvent: Codable, Equatable, Sendable {
     case taskPlan(SessionTaskEvent)
     case permissionRequested(String?)
     case sessionIdentifier(String)
+    /// One conservative, bounded unified-diff extract from an agent edit tool
+    /// input/result. Additive case: older peers simply fail to decode and drop
+    /// the event; existing cases are unchanged.
+    case diff(DiffSummary)
     case completed
     case failed(String?)
 }
@@ -132,6 +172,9 @@ class BaseProviderAdapter: @unchecked Sendable {
     private var currentPlanID: UUID?
     private var currentTasks: [SessionTask] = []
     private var lastSessionIdentifier: String?
+    /// Recently emitted diff texts so a tool input/result pair that repeats the
+    /// same patch does not produce duplicate `diff` events in one turn.
+    private var recentDiffKeys: [String] = []
 
     func sessionIdentifierEvent(_ value: String?) -> ProviderSemanticEvent? {
         guard let value, !value.isEmpty, value != lastSessionIdentifier else { return nil }
@@ -270,6 +313,138 @@ class BaseProviderAdapter: @unchecked Sendable {
         )
     }
 
+    // MARK: - Conservative diff extraction
+
+    /// Keys whose string contents are part of a tool input or tool result.
+    private static let toolContextKeys: Set<String> = [
+        "tool_use_result", "tool_result", "tool_output", "toolResponse",
+        "patch", "diff", "unified_diff", "unifiedDiff"
+    ]
+
+    /// Extracts bounded unified diffs from tool-related values in one provider
+    /// record. Deliberately conservative: a string must carry real unified-diff
+    /// headers (`--- `, `+++ `) and a hunk header (`@@ `), and it must live in a
+    /// tool input/result subtree — ordinary assistant prose is never scanned.
+    func diffEvents(from object: [String: Any]) -> [ProviderSemanticEvent] {
+        var summaries: [DiffSummary] = []
+        var seen = Set<String>()
+        Self.collectDiffSummaries(from: object, toolContext: false, into: &summaries, seen: &seen)
+        var events: [ProviderSemanticEvent] = []
+        for summary in summaries {
+            let key = "\(summary.path ?? "")\u{0}\(summary.unifiedDiff)"
+            if recentDiffKeys.contains(key) { continue }
+            recentDiffKeys.append(key)
+            if recentDiffKeys.count > 8 {
+                recentDiffKeys.removeFirst(recentDiffKeys.count - 8)
+            }
+            events.append(.diff(summary))
+        }
+        return events
+    }
+
+    private static func isToolRelated(_ object: [String: Any]) -> Bool {
+        let type = string(object["type"])?.lowercased() ?? ""
+        if ["tool_use", "tool_result", "function_call", "function_call_output",
+            "custom_tool_call", "custom_tool_call_output"].contains(type) {
+            return true
+        }
+        if object["tool_use_result"] != nil { return true }
+        let name = string(object["name"])?.lowercased()
+            ?? string(object["tool"])?.lowercased()
+            ?? string(object["tool_name"])?.lowercased()
+            ?? string(object["toolName"])?.lowercased()
+            ?? ""
+        let tokens = ["edit", "write", "patch", "diff", "apply", "replace"]
+        return tokens.contains { name.contains($0) }
+    }
+
+    private static func collectDiffSummaries(
+        from value: Any,
+        toolContext: Bool,
+        into found: inout [DiffSummary],
+        seen: inout Set<String>
+    ) {
+        if let text = value as? String {
+            guard toolContext, let summary = parseUnifiedDiff(text) else { return }
+            guard seen.insert(summary.unifiedDiff).inserted else { return }
+            found.append(summary)
+            return
+        }
+        if let array = value as? [Any] {
+            for item in array {
+                collectDiffSummaries(from: item, toolContext: toolContext, into: &found, seen: &seen)
+            }
+            return
+        }
+        guard let object = value as? [String: Any] else { return }
+        let context = toolContext || isToolRelated(object)
+        for (key, nested) in object {
+            collectDiffSummaries(
+                from: nested,
+                toolContext: context || toolContextKeys.contains(key),
+                into: &found,
+                seen: &seen
+            )
+        }
+    }
+
+    /// Requires unified-diff headers and at least one hunk header. Accepts text
+    /// that embeds a diff inside surrounding tool output by slicing from the
+    /// first diff header line.
+    static func parseUnifiedDiff(_ raw: String) -> DiffSummary? {
+        guard raw.contains("@@") else { return nil }
+        let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = text.components(separatedBy: "\n")
+        var startIndex: Int?
+        var hasMinusHeader = false
+        var hasPlusHeader = false
+        var hasHunkHeader = false
+        var minusPath: String?
+        var plusPath: String?
+        var gitPath: String?
+
+        for (index, line) in lines.enumerated() {
+            if line.hasPrefix("diff --git ") {
+                if startIndex == nil { startIndex = index }
+                if gitPath == nil { gitPath = diffPathFromGitHeader(line) }
+            } else if line.hasPrefix("--- ") {
+                hasMinusHeader = true
+                if startIndex == nil { startIndex = index }
+                if minusPath == nil { minusPath = diffPath(line, prefix: "--- ") }
+            } else if line.hasPrefix("+++ ") {
+                hasPlusHeader = true
+                if startIndex == nil { startIndex = index }
+                if plusPath == nil { plusPath = diffPath(line, prefix: "+++ ") }
+            } else if line.hasPrefix("@@ ") || line.hasPrefix("@@@ ") {
+                hasHunkHeader = true
+            }
+        }
+        guard hasMinusHeader, hasPlusHeader, hasHunkHeader, let startIndex else { return nil }
+        let diffText = lines[startIndex...].joined(separator: "\n")
+        return DiffSummary(path: plusPath ?? minusPath ?? gitPath, unifiedDiff: diffText)
+    }
+
+    private static func diffPath(_ line: String, prefix: String) -> String? {
+        var value = String(line.dropFirst(prefix.count))
+        if let tab = value.firstIndex(of: "\t") { value = String(value[..<tab]) }
+        value = value.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty, value != "/dev/null" else { return nil }
+        if value.hasPrefix("a/") || value.hasPrefix("b/") {
+            value = String(value.dropFirst(2))
+        }
+        return value.isEmpty ? nil : value
+    }
+
+    private static func diffPathFromGitHeader(_ line: String) -> String? {
+        let parts = line.split(separator: " ").map(String.init)
+        guard parts.count >= 4 else { return nil }
+        let candidate = parts.last(where: { $0.hasPrefix("b/") }) ?? parts.last
+        guard let candidate, candidate != "/dev/null" else { return nil }
+        return candidate.hasPrefix("b/") || candidate.hasPrefix("a/")
+            ? String(candidate.dropFirst(2))
+            : candidate
+    }
+
     static func string(_ value: Any?) -> String? {
         switch value {
         case let value as String: return value
@@ -311,6 +486,7 @@ public final class GrokAdapter: ProviderSemanticAdapter, @unchecked Sendable {
         case "error": events.append(.failed(BaseProviderAdapter.string(object["message"]) ?? BaseProviderAdapter.string(object["data"])))
         default: break
         }
+        events += base.diffEvents(from: object)
         return events
     }
 }
@@ -338,6 +514,7 @@ public final class OpenCodeAdapter: ProviderSemanticAdapter, @unchecked Sendable
             events.append(.completed)
         }
         if type == "error" { events.append(.failed(BaseProviderAdapter.string(object["error"]) ?? BaseProviderAdapter.string(object["message"]))) }
+        events += base.diffEvents(from: object)
         return events
     }
 }
@@ -401,6 +578,7 @@ public final class ClaudeAdapter: ProviderSemanticAdapter, @unchecked Sendable {
                 events.append(.completed)
             }
         }
+        events += base.diffEvents(from: object)
         return events
     }
 
@@ -442,6 +620,7 @@ public final class CodexAdapter: ProviderSemanticAdapter, @unchecked Sendable {
         if type == "turn.failed" || type == "error" {
             events.append(.failed(BaseProviderAdapter.string(object["message"]) ?? BaseProviderAdapter.string(BaseProviderAdapter.nested(object, "error", "message"))))
         }
+        events += base.diffEvents(from: object)
         return events
     }
 }
@@ -476,6 +655,7 @@ public final class PiAdapter: ProviderSemanticAdapter, @unchecked Sendable {
         if type == "error" {
             events.append(.failed(BaseProviderAdapter.string(object["message"]) ?? BaseProviderAdapter.string(object["error"])))
         }
+        events += base.diffEvents(from: object)
         return events
     }
 }
@@ -548,6 +728,7 @@ public final class KimiAdapter: ProviderSemanticAdapter, @unchecked Sendable {
         let type = BaseProviderAdapter.string(object["type"])?.lowercased()
         if type == "error" { events.append(.failed(BaseProviderAdapter.string(object["message"]) ?? BaseProviderAdapter.string(object["error"]))) }
         if type == "end" || type == "completed" || type == "result" { events.append(.completed) }
+        events += base.diffEvents(from: object)
         return events
     }
 
@@ -611,6 +792,7 @@ public final class QwenAdapter: ProviderSemanticAdapter, @unchecked Sendable {
                 : .completed)
         }
         if type == "error" { events.append(.failed(BaseProviderAdapter.string(object["message"]) ?? BaseProviderAdapter.string(object["error"]))) }
+        events += base.diffEvents(from: object)
         return events
     }
 
@@ -691,6 +873,7 @@ public final class GeminiAdapter: ProviderSemanticAdapter, @unchecked Sendable {
             }
         }
         if type == "error" { events.append(.failed(BaseProviderAdapter.string(object["message"]) ?? BaseProviderAdapter.string(object["error"]))) }
+        events += base.diffEvents(from: object)
         return events
     }
 }
