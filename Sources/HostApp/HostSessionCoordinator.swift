@@ -946,10 +946,12 @@ final class HostSessionCoordinator: ObservableObject {
         let clientCaps = offer.clientCapabilities ?? []
         webRTCSessionManager.usesControlChannelAuthV2 = clientCaps.contains(.supportsControlAuthV2)
             && !sessionToken.isLegacyPlaintext
-        // Keep the TCP/TLS transport as the production path; QUIC and binary framing
-        // are negotiated only after a live handshake validation lands.
-        webRTCSessionManager.usesBinaryHotPathFraming = false
-        webRTCSessionManager.preferQUICTransport = false
+        webRTCSessionManager.usesBinaryHotPathFraming = clientCaps.contains(.supportsBinaryFraming)
+            && !sessionToken.isLegacyPlaintext
+        // Only offer QUIC when the client's signed offer explicitly advertises it; older
+        // clients receive the normal v1 TCP descriptor. QUIC itself falls back per-answer.
+        webRTCSessionManager.preferQUICTransport = clientCaps.contains(.supportsQUICTransport)
+            && !sessionToken.isLegacyPlaintext
         // Set only now that this offer owns the session: releasing the previous device's session
         // above clears the flag, and an offer declined above must not change it for that device.
         activeClientUsesLegacyToken = sessionToken.isLegacyPlaintext
@@ -2234,7 +2236,9 @@ final class HostSessionCoordinator: ObservableObject {
             flags.insert(.supportsAV1)
         }
         flags.insert(.supportsCursorShape)
+        flags.insert(.supportsBinaryFraming)
         flags.insert(.supportsControlAuthV2)
+        flags.insert(.supportsQUICTransport)
         #if !VAMP_APP_STORE
         if ClamshellVirtualDisplayService.isSupportedNonIsolated {
             flags.insert(.supportsVirtualDisplayProfiles)

@@ -58,7 +58,10 @@ final class VampVisionSessionStore: ObservableObject {
     private var discoveryTask: Task<Void, Never>?
     private var signalingTask: Task<Void, Never>?
     private var dataChannelTask: Task<Void, Never>?
+    private var dataChannelStateTask: Task<Void, Never>?
+    private var keepaliveTask: Task<Void, Never>?
     private var videoFrameTask: Task<Void, Never>?
+    private var sentControlAuthForSessionID: UUID?
 
     private var signalingService: BonjourSignalingService?
     private var peerConnectionProvider: LANPeerConnectionProvider?
@@ -183,8 +186,13 @@ final class VampVisionSessionStore: ObservableObject {
         signalingTask = nil
         dataChannelTask?.cancel()
         dataChannelTask = nil
+        dataChannelStateTask?.cancel()
+        dataChannelStateTask = nil
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
         videoFrameTask?.cancel()
         videoFrameTask = nil
+        sentControlAuthForSessionID = nil
 
         let manager = sessionManager
         let signaling = signalingService
@@ -295,6 +303,7 @@ final class VampVisionSessionStore: ObservableObject {
                 sessionID: sessionID
             )
             startDataChannelListener(manager: manager)
+            startDataChannelStateObserver(manager: manager, sessionID: sessionID)
             startVideoFrameListener(manager: manager)
 
             // Authenticate the host's sealing key — and on first contact the Mac
@@ -723,6 +732,45 @@ final class VampVisionSessionStore: ObservableObject {
         }
     }
 
+    private func startDataChannelStateObserver(manager: WebRTCSessionManager, sessionID: UUID) {
+        dataChannelStateTask?.cancel()
+        dataChannelStateTask = Task { [weak self] in
+            guard let self else { return }
+            for await state in manager.dataChannelStateUpdates() {
+                guard !Task.isCancelled, self.activeSessionID == sessionID else { break }
+                guard state == .open else { continue }
+                if self.sentControlAuthForSessionID != sessionID,
+                   let token = self.expectedSessionTokenHex,
+                   let authEnvelope = try? DataChannelEnvelope.controlAuth(
+                       ControlChannelAuthMessage(sessionID: sessionID, sessionToken: token)
+                   ) {
+                    do {
+                        try manager.sendDataMessage(authEnvelope)
+                        self.sentControlAuthForSessionID = sessionID
+                    } catch {
+                        self.logger.warning("Failed to send controlAuth on open: \(error.localizedDescription)")
+                    }
+                }
+                self.refreshApplicationList()
+                self.startKeepaliveLoop(manager: manager, sessionID: sessionID)
+            }
+        }
+    }
+
+    private func startKeepaliveLoop(manager: WebRTCSessionManager, sessionID: UUID) {
+        guard keepaliveTask == nil else { return }
+        keepaliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, !Task.isCancelled, self.activeSessionID == sessionID else { break }
+                guard manager.dataChannelState == .open else { continue }
+                if let envelope = try? DataChannelEnvelope.ping(PingMessage()) {
+                    try? manager.sendDataMessage(envelope)
+                }
+            }
+        }
+    }
+
     private func startVideoFrameListener(manager: WebRTCSessionManager) {
         videoFrameTask = Task { [weak self] in
             guard let self else { return }
@@ -769,6 +817,12 @@ final class VampVisionSessionStore: ObservableObject {
                         : "The Mac is in View Only mode; control is disabled."
                 }
                 updateInputControllerAvailability()
+            }
+        case .ping:
+            if let ping = try? envelope.decodePing(),
+               let manager = sessionManager,
+               let pongEnvelope = try? DataChannelEnvelope.pong(PongMessage(id: ping.id, sentAt: ping.sentAt)) {
+                try? manager.sendDataMessage(pongEnvelope)
             }
         case .error:
             if let err = try? envelope.decodeError() {

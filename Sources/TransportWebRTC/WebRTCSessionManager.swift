@@ -1164,8 +1164,8 @@ private final class PeerConnectionDelegateAdapter: PeerConnectionDelegate, @unch
             manager._videoChannel = channel
             manager._videoChannelDelegateAdapter = videoDelegate
             manager.lock.unlock()
-            manager.logger.info("Remote video data channel opened")
-            manager.updateVideoChannelState(.open)
+            manager.logger.info("Remote video data channel opened (state=\(channel.readyState.rawValue))")
+            manager.updateVideoChannelState(channel.readyState)
         } else {
             let channelDelegate = DataChannelDelegateAdapter(manager: manager)
             channel.setDelegate(channelDelegate)

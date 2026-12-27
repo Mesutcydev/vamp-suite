@@ -172,7 +172,9 @@ final class ClientAppEnvironment: ObservableObject {
         let browser = BonjourHostDiscoveryBrowser()
         let signalingService = BonjourSignalingService()
         signalingService.identityService = cryptoIdentity
-        let peerConnectionProvider: any PeerConnectionProviding = LANPeerConnectionProvider()
+        let provider = QUICPeerConnectionProvider(fallbackProvider: LANPeerConnectionProvider())
+        provider.preferQUIC = true
+        let peerConnectionProvider: any PeerConnectionProviding = provider
         let webRTCSessionManager = WebRTCSessionManager(peerConnectionProvider: peerConnectionProvider)
         let displayLayoutViewModel = DisplayLayoutViewModel()
         let eventLogStore = PersistentEventLogStore()

@@ -23,6 +23,9 @@ public struct QUICSessionDescriptor: Codable, Sendable, Hashable {
     public var supportsDatagrams: Bool
     public var supportsZeroRTT: Bool
     public var alpn: String
+    /// Lowercase hex SHA-256 digest of the host's ephemeral QUIC TLS 1.3 leaf certificate.
+    /// Delivered inside the host's signed signaling answer and pinned by the client's TLS verifier.
+    public var serverCertificateSHA256: String?
 
     public init(
         dataPort: UInt16? = nil,
@@ -32,8 +35,9 @@ public struct QUICSessionDescriptor: Codable, Sendable, Hashable {
         channels: [String],
         channelTags: [String: UInt8]? = nil,
         supportsDatagrams: Bool = true,
-        supportsZeroRTT: Bool = true,
-        alpn: String = QUICPeerConnection.alpnProtocol
+        supportsZeroRTT: Bool = false,
+        alpn: String = QUICPeerConnection.alpnProtocol,
+        serverCertificateSHA256: String? = nil
     ) {
         self.dataPort = dataPort
         self.quicPort = quicPort
@@ -44,6 +48,7 @@ public struct QUICSessionDescriptor: Codable, Sendable, Hashable {
         self.supportsDatagrams = supportsDatagrams
         self.supportsZeroRTT = supportsZeroRTT
         self.alpn = alpn
+        self.serverCertificateSHA256 = serverCertificateSHA256
     }
 
     public func encoded() -> String {
@@ -63,8 +68,9 @@ public struct QUICSessionDescriptor: Codable, Sendable, Hashable {
 
 // MARK: - QUIC Peer Connection Provider
 
-/// Native `Network.framework` `NWProtocolQUIC` peer connection provider (TLS 1.3 + 0-RTT
-/// resumption + independent streams & datagrams) with a safe TCP fallback contract.
+/// Native `Network.framework` `NWProtocolQUIC` peer connection provider (TLS 1.3 +
+/// certificate-pinned ephemeral P-256 identity + independent streams & datagrams) with
+/// automatic TCP fallback when UDP/QUIC is blocked or a remote peer answers v1 TCP.
 ///
 /// By default `preferQUIC` is `false` until capability negotiation confirms both peers
 /// support QUIC; when `preferQUIC == false` (or when a remote answer carries a v1 TCP
@@ -76,8 +82,10 @@ public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTrans
     private var _sessionTokenHex: String?
     private var _preferQUIC: Bool = false
     private var _enableDatagrams: Bool = true
-    private var _allowZeroRTT: Bool = true
+    private var _allowZeroRTT: Bool = false
+    private var _quicConnectTimeout: TimeInterval = 3.0
     private var _localIdentity: sec_identity_t?
+    private var _localCertificateSHA256: String?
     private let fallbackProvider: LANPeerConnectionProvider
 
     /// When true, the host listener binds a fixed port instead of an ephemeral port.
@@ -107,9 +115,14 @@ public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTrans
         fallbackProvider.configureTransportSecurity(sessionTokenHex: sessionTokenHex)
     }
 
-    /// Configure an optional TLS 1.3 `sec_identity_t` for QUIC server/mutual authentication.
-    public func configureLocalIdentity(_ identity: sec_identity_t?) {
-        lock.withLock { _localIdentity = identity }
+    /// Configure an optional TLS 1.3 `sec_identity_t` (and its leaf certificate SHA-256 hex)
+    /// for QUIC server authentication. When omitted, `QUICPeerConnection` generates an ephemeral
+    /// in-memory P-256 identity automatically.
+    public func configureLocalIdentity(_ identity: sec_identity_t?, certificateSHA256Hex: String? = nil) {
+        lock.withLock {
+            _localIdentity = identity
+            _localCertificateSHA256 = certificateSHA256Hex
+        }
     }
 
     /// Enable or disable QUIC after peer capability negotiation.
@@ -126,9 +139,17 @@ public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTrans
     }
 
     /// Enables TLS 1.3 session tickets / resumption for 0-RTT fast reconnect.
+    /// Defaults to `false` for maximum compatibility with ephemeral session identities.
     public var allowZeroRTT: Bool {
         get { lock.withLock { _allowZeroRTT } }
         set { lock.withLock { _allowZeroRTT = newValue } }
+    }
+
+    /// Maximum time the client waits for the QUIC handshake before falling back to the
+    /// advertised TCP `dataPort`.
+    public var quicConnectTimeout: TimeInterval {
+        get { lock.withLock { _quicConnectTimeout } }
+        set { lock.withLock { _quicConnectTimeout = max(0.2, newValue) } }
     }
 
     public func makePeerConnection(
@@ -136,7 +157,7 @@ public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTrans
         delegate: any PeerConnectionDelegate
     ) throws -> any PeerConnectionProtocol {
         let state = lock.withLock {
-            (_remoteHost, _sessionTokenHex, _preferQUIC, _enableDatagrams, _allowZeroRTT, _localIdentity)
+            (_remoteHost, _sessionTokenHex, _preferQUIC, _enableDatagrams, _allowZeroRTT, _localIdentity, _localCertificateSHA256, _quicConnectTimeout)
         }
         guard state.2 else {
             return try fallbackProvider.makePeerConnection(configuration: configuration, delegate: delegate)
@@ -148,6 +169,8 @@ public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTrans
             enableDatagrams: state.3,
             allowZeroRTT: state.4,
             localIdentity: state.5,
+            localCertificateSHA256: state.6,
+            quicConnectTimeout: state.7,
             fallbackProvider: fallbackProvider,
             fallbackConfiguration: configuration,
             delegate: delegate
@@ -163,13 +186,15 @@ public final class QUICPeerConnectionProvider: PeerConnectionProviding, LANTrans
 ///   each travel over independent QUIC bidirectional streams without head-of-line blocking from video.
 /// - **Datagrams**: video (`0x01`) and audio (`0x04`) use QUIC datagrams when `enableDatagrams == true`,
 ///   or independent QUIC streams when `enableDatagrams == false`.
-/// - **Safe TCP fallback**: if `setRemoteDescription` receives a v1 `LANSessionDescriptor` without
-///   `quicPort` (peer did not negotiate QUIC), the connection transparently delegates to
-///   `LANPeerConnection` so v1 interoperability is preserved.
+/// - **Safe TCP fallback**:
+///   1. If `setRemoteDescription` receives a v1 `LANSessionDescriptor` without `quicPort`,
+///      the connection immediately delegates to `LANPeerConnection`.
+///   2. In `createAnswer()`, the host starts both a QUIC UDP listener (`quicPort`) and a TCP
+///      fallback listener (`dataPort`). If QUIC fails or times out on the client (e.g. UDP
+///      blocked), the client transparently falls back to `dataPort`.
 @available(macOS 13.0, iOS 16.0, *)
 public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecurityConfigurable, TransportReliabilityReporting, BinaryHotPathTransporting, @unchecked Sendable {
     public static let alpnProtocol = "vamp-wire-v2"
-    private static let tlsPSKIdentity = Data("vamp-quic-v2".utf8)
     private static let maxPendingAcceptedGroups = 4
     private static let frameHeaderSize = 5
     private static let maxFramePayloadBytes = 16_777_216
@@ -182,7 +207,9 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     private var sessionTokenHex: String?
     private let enableDatagrams: Bool
     private let allowZeroRTT: Bool
-    private let localIdentity: sec_identity_t?
+    private var localIdentity: sec_identity_t?
+    private var localCertificateSHA256: String?
+    private let quicConnectTimeout: TimeInterval
     private let fallbackProvider: LANPeerConnectionProvider
     private let fallbackConfiguration: WebRTCConfiguration
     private let logger = Logger(subsystem: "com.remotedesktop.transport", category: "QUICPeerConn")
@@ -192,14 +219,23 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     private var connectionGroup: NWConnectionGroup?
     private var pendingGroups: [ObjectIdentifier: NWConnectionGroup] = [:]
     private var pendingGroupTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var clientConnectTimeoutTimer: DispatchWorkItem?
     private var streamsByTag: [UInt8: NWConnection] = [:]
     private var datagramConnection: NWConnection?
     private var listenerPort: UInt16?
     private var isClosed = false
+    private var quicEstablished = false
+    private var didNotifyClientChannelsOpen = false
     var pendingHandshakeTimeout: TimeInterval = 5.0
 
-    // Transparent TCP fallback when remote peer answers with a v1 descriptor
+    // Transparent TCP fallback (used on client when peer answers v1 or QUIC fails/times out,
+    // and on host as a standby listener advertised via `dataPort` in QUICSessionDescriptor).
     private var activeTCPFallback: (any PeerConnectionProtocol)?
+    private var clientTCPFallbackDelegate: ClientTCPFallbackDelegate?
+    private var standbyHostTCPFallback: (any PeerConnectionProtocol)?
+    private var standbyHostTCPDelegate: HostTCPFallbackDelegate?
+    private var fallbackChannelsByLabel: [String: any DataChannelProtocol] = [:]
+    private var fallbackChannelBridges: [String: HostTCPFallbackChannelBridge] = [:]
 
     // PeerConnectionProtocol state
     private var _connectionState: PeerConnectionState = .new
@@ -228,6 +264,8 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         enableDatagrams: Bool,
         allowZeroRTT: Bool,
         localIdentity: sec_identity_t?,
+        localCertificateSHA256: String? = nil,
+        quicConnectTimeout: TimeInterval = 3.0,
         fallbackProvider: LANPeerConnectionProvider,
         fallbackConfiguration: WebRTCConfiguration,
         delegate: any PeerConnectionDelegate
@@ -238,12 +276,15 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         self.enableDatagrams = enableDatagrams
         self.allowZeroRTT = allowZeroRTT
         self.localIdentity = localIdentity
+        self.localCertificateSHA256 = localCertificateSHA256
+        self.quicConnectTimeout = quicConnectTimeout
         self.fallbackProvider = fallbackProvider
         self.fallbackConfiguration = fallbackConfiguration
         self.delegate = delegate
     }
 
     deinit {
+        clientConnectTimeoutTimer?.cancel()
         listener?.cancel()
         pendingGroupTimers.values.forEach { $0.cancel() }
         pendingGroups.values.forEach { $0.cancel() }
@@ -251,32 +292,32 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         datagramConnection?.cancel()
         connectionGroup?.cancel()
         activeTCPFallback?.close()
+        standbyHostTCPFallback?.close()
     }
 
     public func configureTransportSecurity(sessionTokenHex: String?) {
-        let fallback = lock.withLock { () -> (any PeerConnectionProtocol)? in
+        let (activeFallback, standbyFallback) = lock.withLock { () -> ((any PeerConnectionProtocol)?, (any PeerConnectionProtocol)?) in
             self.sessionTokenHex = sessionTokenHex
-            return activeTCPFallback
+            return (activeTCPFallback, standbyHostTCPFallback)
         }
-        (fallback as? LANTransportSecurityConfigurable)?.configureTransportSecurity(sessionTokenHex: sessionTokenHex)
+        (activeFallback as? LANTransportSecurityConfigurable)?.configureTransportSecurity(sessionTokenHex: sessionTokenHex)
+        (standbyFallback as? LANTransportSecurityConfigurable)?.configureTransportSecurity(sessionTokenHex: sessionTokenHex)
     }
 
-    // MARK: - QUIC Parameters (TLS 1.3 + 0-RTT + Streams/Datagrams)
+    // MARK: - QUIC Parameters (TLS 1.3 + Pinned Ephemeral Identity + Streams/Datagrams)
 
-    public static func makeQUICParameters(
-        sessionTokenHex: String?,
-        localIdentity: sec_identity_t? = nil,
-        allowZeroRTT: Bool = true,
-        isDatagram: Bool = false
-    ) throws -> NWParameters {
+    private static func validateSessionToken(_ sessionTokenHex: String?) throws {
         guard let sessionTokenHex,
               let token = DataChannelEnvelope.tokenFromHex(sessionTokenHex),
               token.count == 32 else {
             throw WebRTCSessionError.invalidState("A valid 32-byte session token is required for QUIC transport.")
         }
+    }
 
+    private static func makeBaseQUICOptions(isDatagram: Bool = false) -> NWProtocolQUIC.Options {
         let quicOptions = NWProtocolQUIC.Options(alpn: [alpnProtocol])
-        quicOptions.direction = .bidirectional
+        // Do NOT set `direction` on the tunnel/group-level NWProtocolQUIC.Options;
+        // `direction` is configured on individual stream options in `makeStreamOptions`.
         quicOptions.isDatagram = isDatagram
         quicOptions.idleTimeout = 15_000
         quicOptions.initialMaxData = 16 * 1024 * 1024
@@ -284,18 +325,53 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         quicOptions.initialMaxStreamDataBidirectionalRemote = 4 * 1024 * 1024
         quicOptions.initialMaxStreamsBidirectional = 16
         quicOptions.initialMaxStreamsUnidirectional = 8
+        return quicOptions
+    }
 
+    public static func makeQUICServerParameters(
+        sessionTokenHex: String?,
+        localIdentity: sec_identity_t,
+        allowZeroRTT: Bool = false,
+        isDatagram: Bool = false
+    ) throws -> NWParameters {
+        try validateSessionToken(sessionTokenHex)
+        let quicOptions = makeBaseQUICOptions(isDatagram: isDatagram)
         let secOptions = quicOptions.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(secOptions, .TLSv13)
         sec_protocol_options_set_tls_tickets_enabled(secOptions, allowZeroRTT)
         sec_protocol_options_set_tls_resumption_enabled(secOptions, allowZeroRTT)
-        if let localIdentity {
-            sec_protocol_options_set_local_identity(secOptions, localIdentity)
+        sec_protocol_options_set_local_identity(secOptions, localIdentity)
+
+        let params = NWParameters(quic: quicOptions)
+        params.includePeerToPeer = true
+        params.allowLocalEndpointReuse = true
+        return params
+    }
+
+    public static func makeQUICClientParameters(
+        sessionTokenHex: String?,
+        expectedServerCertSHA256: String?,
+        allowZeroRTT: Bool = false,
+        isDatagram: Bool = false
+    ) throws -> NWParameters {
+        try validateSessionToken(sessionTokenHex)
+        guard let expectedPin = expectedServerCertSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              expectedPin.count == 64,
+              expectedPin.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            throw WebRTCSessionError.invalidState("A valid 64-hex server certificate SHA-256 pin is required for QUIC transport.")
         }
-        let psk = token.withUnsafeBytes { DispatchData(bytes: $0) }
-        let identity = tlsPSKIdentity.withUnsafeBytes { DispatchData(bytes: $0) }
-        sec_protocol_options_add_pre_shared_key(secOptions, psk as __DispatchData, identity as __DispatchData)
-        sec_protocol_options_set_peer_authentication_required(secOptions, true)
+
+        let quicOptions = makeBaseQUICOptions(isDatagram: isDatagram)
+        let secOptions = quicOptions.securityProtocolOptions
+        sec_protocol_options_set_min_tls_protocol_version(secOptions, .TLSv13)
+        sec_protocol_options_set_tls_tickets_enabled(secOptions, allowZeroRTT)
+        sec_protocol_options_set_tls_resumption_enabled(secOptions, allowZeroRTT)
+
+        let verifyQueue = DispatchQueue(label: "com.remotedesktop.quic.verify", qos: .userInitiated)
+        sec_protocol_options_set_verify_block(secOptions, { _, trust, complete in
+            let actual = QUICEphemeralIdentity.leafCertificateSHA256Hex(from: trust)
+            complete(actual == expectedPin)
+        }, verifyQueue)
 
         let params = NWParameters(quic: quicOptions)
         params.includePeerToPeer = true
@@ -321,11 +397,12 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     }
 
     public func setBinaryHotPathHandler(_ handler: (@Sendable (BinaryHotPathTag, Data) -> Void)?) {
-        let fallback = lock.withLock { () -> (any PeerConnectionProtocol)? in
+        let (activeFallback, standbyFallback) = lock.withLock { () -> ((any PeerConnectionProtocol)?, (any PeerConnectionProtocol)?) in
             binaryHotPathHandler = handler
-            return activeTCPFallback
+            return (activeTCPFallback, standbyHostTCPFallback)
         }
-        (fallback as? BinaryHotPathTransporting)?.setBinaryHotPathHandler(handler)
+        (activeFallback as? BinaryHotPathTransporting)?.setBinaryHotPathHandler(handler)
+        (standbyFallback as? BinaryHotPathTransporting)?.setBinaryHotPathHandler(handler)
     }
 
     // MARK: - PeerConnectionProtocol
@@ -373,19 +450,21 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     }
 
     public func createAnswer(constraints: MediaConstraints?) async throws -> SessionDescription {
-        let port = try await startQUICListener()
+        let (quicPort, certSHA256) = try await startQUICListener()
+        let fallbackTCPPort = try? await startStandbyTCPFallbackListener(constraints: constraints)
         let (channelLabels, tagMap) = lock.withLock {
             (Array(channels.keys), Dictionary(uniqueKeysWithValues: channels.map { ($0.key, $0.value.channelTag) }))
         }
         let desc = QUICSessionDescriptor(
-            dataPort: nil,
-            quicPort: port,
+            dataPort: fallbackTCPPort,
+            quicPort: quicPort,
             transportProtocol: QUICSessionDescriptor.quicProtocolName,
             sessionID: UUID().uuidString,
             channels: channelLabels,
             channelTags: tagMap,
             supportsDatagrams: enableDatagrams,
-            supportsZeroRTT: allowZeroRTT
+            supportsZeroRTT: allowZeroRTT,
+            serverCertificateSHA256: certSHA256
         )
         return SessionDescription(type: .answer, sdp: desc.encoded())
     }
@@ -403,15 +482,18 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         guard sdp.type == .answer else { return }
 
         // If the remote peer answered with a QUIC descriptor carrying `quicPort`, connect via QUIC.
+        // Do NOT notify delegate channels as open until the QUIC group actually reaches `.ready`.
         if let quicDesc = QUICSessionDescriptor.decoded(from: sdp.sdp),
            quicDesc.isQUICCapable,
            let quicPort = quicDesc.quicPort,
            let host = remoteHost {
-            let snapshot = ensureChannelsFromRemote(quicDesc.channels, tagMap: quicDesc.channelTags)
-            for channel in snapshot.0 {
-                snapshot.1?.peerConnection(self, didOpenDataChannel: channel)
-            }
-            connectQUICGroup(host: host, port: quicPort)
+            _ = ensureChannelsFromRemote(quicDesc.channels, tagMap: quicDesc.channelTags)
+            connectQUICGroup(
+                host: host,
+                port: quicPort,
+                expectedCertSHA256: quicDesc.serverCertificateSHA256,
+                fallbackDescriptor: quicDesc
+            )
             return
         }
 
@@ -461,22 +543,31 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         let group = connectionGroup
         let pending = Array(pendingGroups.values)
         let timers = Array(pendingGroupTimers.values)
+        let connectTimer = clientConnectTimeoutTimer
         let streams = Array(streamsByTag.values)
         let dgram = datagramConnection
         let chs = Array(channels.values)
         let fallback = activeTCPFallback
+        let standby = standbyHostTCPFallback
         listener = nil
         connectionGroup = nil
         pendingGroups.removeAll()
         pendingGroupTimers.removeAll()
+        clientConnectTimeoutTimer = nil
         streamsByTag.removeAll()
         datagramConnection = nil
         channels.removeAll()
         channelsByTag.removeAll()
+        fallbackChannelsByLabel.removeAll()
+        fallbackChannelBridges.removeAll()
         binaryHotPathHandler = nil
         activeTCPFallback = nil
+        clientTCPFallbackDelegate = nil
+        standbyHostTCPFallback = nil
+        standbyHostTCPDelegate = nil
         lock.unlock()
 
+        connectTimer?.cancel()
         for timer in timers { timer.cancel() }
         for ch in chs { ch.transitionState(.closed) }
         for stream in streams { stream.cancel() }
@@ -485,39 +576,207 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         group?.cancel()
         l?.cancel()
         fallback?.close()
+        standby?.close()
         transitionState(.closed)
     }
 
-    // MARK: - Safe TCP Fallback Activation
+    // MARK: - Host Standby TCP Fallback Listener
 
-    private func activateTCPFallback(remoteAnswer: SessionDescription) async throws {
-        guard let del = lock.withLock({ delegate }) else {
-            throw WebRTCSessionError.invalidState("Delegate unavailable for TCP fallback")
+    private func startStandbyTCPFallbackListener(constraints: MediaConstraints?) async throws -> UInt16? {
+        let (token, hotPathHandler, existingChannels) = lock.withLock {
+            (sessionTokenHex, binaryHotPathHandler, Array(channels.values))
         }
-        let (token, localDesc, hotPathHandler) = lock.withLock {
-            (sessionTokenHex, _localDesc, binaryHotPathHandler)
-        }
-        fallbackProvider.setRemoteHost(remoteHost)
         fallbackProvider.configureTransportSecurity(sessionTokenHex: token)
+        let tcpDelegate = HostTCPFallbackDelegate(owner: self)
         let tcpPeer = try fallbackProvider.makePeerConnection(
             configuration: fallbackConfiguration,
-            delegate: del
+            delegate: tcpDelegate
         )
         (tcpPeer as? BinaryHotPathTransporting)?.setBinaryHotPathHandler(hotPathHandler)
-        lock.withLock { activeTCPFallback = tcpPeer }
+
+        var mappedChannels: [String: any DataChannelProtocol] = [:]
+        var bridges: [String: HostTCPFallbackChannelBridge] = [:]
+        for ch in existingChannels {
+            let config: DataChannelConfiguration = ch.label == "video" ? .videoChannel : .controlChannel
+            if let tcpChannel = tcpPeer.createDataChannel(config) {
+                let bridge = HostTCPFallbackChannelBridge(target: ch)
+                tcpChannel.setDelegate(bridge)
+                mappedChannels[ch.label] = tcpChannel
+                bridges[ch.label] = bridge
+            }
+        }
+
+        lock.withLock {
+            standbyHostTCPFallback = tcpPeer
+            standbyHostTCPDelegate = tcpDelegate
+            fallbackChannelsByLabel = mappedChannels
+            fallbackChannelBridges = bridges
+        }
+
+        let answer = try await tcpPeer.createAnswer(constraints: constraints)
+        return LANSessionDescriptor.decoded(from: answer.sdp)?.dataPort
+    }
+
+    fileprivate func promoteStandbyHostTCPFallback(state: PeerConnectionState) {
+        if state == .connected {
+            let (shouldPromote, quicListener, pending, timers) = lock.withLock {
+                () -> (Bool, NWListener?, [NWConnectionGroup], [DispatchWorkItem]) in
+                guard !isClosed, !quicEstablished, let standby = standbyHostTCPFallback else {
+                    return (false, nil, [], [])
+                }
+                activeTCPFallback = standby
+                standbyHostTCPFallback = nil
+                let l = listener
+                listener = nil
+                let p = Array(pendingGroups.values)
+                pendingGroups.removeAll()
+                let t = Array(pendingGroupTimers.values)
+                pendingGroupTimers.removeAll()
+                return (true, l, p, t)
+            }
+            if shouldPromote {
+                logger.info("Client connected via TCP fallback port; promoting standby TCP transport")
+                timers.forEach { $0.cancel() }
+                pending.forEach { $0.cancel() }
+                quicListener?.cancel()
+                transitionState(.connected)
+            }
+        } else {
+            let isActiveFallback = lock.withLock { activeTCPFallback != nil }
+            if isActiveFallback {
+                transitionState(state)
+            }
+        }
+    }
+
+    // MARK: - Client Safe TCP Fallback Activation
+
+    private func activateTCPFallback(remoteAnswer: SessionDescription) async throws {
+        guard lock.withLock({ delegate }) != nil else {
+            throw WebRTCSessionError.invalidState("Delegate unavailable for TCP fallback")
+        }
+        let (token, localDesc, hotPathHandler, closed) = lock.withLock {
+            (sessionTokenHex, _localDesc, binaryHotPathHandler, isClosed)
+        }
+        guard !closed else { return }
+        fallbackProvider.setRemoteHost(remoteHost)
+        fallbackProvider.configureTransportSecurity(sessionTokenHex: token)
+        // Route fallback callbacks through `self` so `WebRTCSessionManager.isCurrentPeerConnection`
+        // recognizes them as belonging to this peer connection.
+        let proxyDelegate = ClientTCPFallbackDelegate(owner: self)
+        let tcpPeer = try fallbackProvider.makePeerConnection(
+            configuration: fallbackConfiguration,
+            delegate: proxyDelegate
+        )
+        (tcpPeer as? BinaryHotPathTransporting)?.setBinaryHotPathHandler(hotPathHandler)
+        lock.withLock {
+            activeTCPFallback = tcpPeer
+            clientTCPFallbackDelegate = proxyDelegate
+            clientConnectTimeoutTimer?.cancel()
+            clientConnectTimeoutTimer = nil
+        }
         if let localDesc {
             try await tcpPeer.setLocalDescription(localDesc)
         }
         try await tcpPeer.setRemoteDescription(remoteAnswer)
     }
 
+    fileprivate func forwardClientTCPFallbackConnectionState(_ state: PeerConnectionState) {
+        guard lock.withLock({ activeTCPFallback != nil }) else { return }
+        let del = lock.withLock { () -> (any PeerConnectionDelegate)? in
+            _connectionState = state
+            return delegate
+        }
+        del?.peerConnection(self, didChangeConnectionState: state)
+    }
+
+    fileprivate func forwardClientTCPFallbackICEConnectionState(_ state: ICEConnectionState) {
+        guard lock.withLock({ activeTCPFallback != nil }) else { return }
+        let del = lock.withLock { () -> (any PeerConnectionDelegate)? in
+            _iceConnectionState = state
+            return delegate
+        }
+        del?.peerConnection(self, didChangeICEConnectionState: state)
+    }
+
+    fileprivate func forwardClientTCPFallbackICEGatheringState(_ state: ICEGatheringState) {
+        guard lock.withLock({ activeTCPFallback != nil }) else { return }
+        lock.withLock({ delegate })?.peerConnection(self, didChangeICEGatheringState: state)
+    }
+
+    fileprivate func forwardClientTCPFallbackICECandidate(_ candidate: ICECandidate) {
+        guard lock.withLock({ activeTCPFallback != nil }) else { return }
+        lock.withLock({ delegate })?.peerConnection(self, didGenerateICECandidate: candidate)
+    }
+
+    fileprivate func forwardClientTCPFallbackOpenDataChannel(_ channel: any DataChannelProtocol) {
+        guard lock.withLock({ activeTCPFallback != nil }) else { return }
+        lock.withLock({ delegate })?.peerConnection(self, didOpenDataChannel: channel)
+    }
+
+    private func triggerClientTCPFallbackIfAvailable(
+        fallbackDescriptor: QUICSessionDescriptor,
+        reason: String
+    ) {
+        let (shouldFallback, oldGroup, timer) = lock.withLock { () -> (Bool, NWConnectionGroup?, DispatchWorkItem?) in
+            guard !isClosed, !quicEstablished, activeTCPFallback == nil else {
+                return (false, nil, nil)
+            }
+            let g = connectionGroup
+            connectionGroup = nil
+            let t = clientConnectTimeoutTimer
+            clientConnectTimeoutTimer = nil
+            return (true, g, t)
+        }
+        timer?.cancel()
+        oldGroup?.cancel()
+        guard shouldFallback else { return }
+
+        guard let dataPort = fallbackDescriptor.dataPort else {
+            logger.error("QUIC failed (\(reason, privacy: .public)) and answer provided no TCP fallback dataPort")
+            transitionState(.failed)
+            return
+        }
+
+        logger.warning("QUIC failed (\(reason, privacy: .public)); falling back to TCP dataPort \(dataPort)")
+        let lanDesc = LANSessionDescriptor(
+            dataPort: dataPort,
+            sessionID: fallbackDescriptor.sessionID,
+            channels: fallbackDescriptor.channels,
+            channelTags: fallbackDescriptor.channelTags
+        )
+        let tcpAnswer = SessionDescription(type: .answer, sdp: lanDesc.encoded())
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.activateTCPFallback(remoteAnswer: tcpAnswer)
+            } catch {
+                self.logger.error("TCP fallback activation failed: \(error.localizedDescription)")
+                self.transitionState(.failed)
+            }
+        }
+    }
+
     // MARK: - Host: QUIC Listener
 
-    private func startQUICListener() async throws -> UInt16 {
+    private func ensureServerIdentity() throws -> (sec_identity_t, String?) {
+        if let existing = lock.withLock({ localIdentity }) {
+            return (existing, lock.withLock({ localCertificateSHA256 }))
+        }
+        let generated = try QUICEphemeralIdentity.generate()
+        lock.withLock {
+            localIdentity = generated.secIdentity
+            localCertificateSHA256 = generated.certificateSHA256Hex
+        }
+        return (generated.secIdentity, generated.certificateSHA256Hex)
+    }
+
+    private func startQUICListener() async throws -> (UInt16, String?) {
         let token = lock.withLock { sessionTokenHex }
-        let params = try Self.makeQUICParameters(
+        let (identity, certSHA256) = try ensureServerIdentity()
+        let params = try Self.makeQUICServerParameters(
             sessionTokenHex: token,
-            localIdentity: localIdentity,
+            localIdentity: identity,
             allowZeroRTT: allowZeroRTT,
             isDatagram: false
         )
@@ -590,7 +849,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             throw error
         }
         lock.withLock { listenerPort = port }
-        return port
+        return (port, certSHA256)
     }
 
     private func acceptConnectionGroup(_ group: NWConnectionGroup) {
@@ -622,6 +881,12 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         }
         queue.asyncAfter(deadline: .now() + timeout, execute: timeoutWorkItem)
 
+        // Network.framework requires a receive handler on NWConnectionGroup before `start(queue:)`
+        // or the group stays silently in `.setup` and never transitions to `.ready`.
+        group.setReceiveHandler(maximumMessageSize: 65536, rejectOversizedMessages: false) { [weak self] _, content, _ in
+            guard let self, let content else { return }
+            self.handleDatagramPayload(content)
+        }
         group.newConnectionHandler = { [weak self] stream in
             self?.handleIncomingStream(stream, on: group)
         }
@@ -629,14 +894,21 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             guard let self else { return }
             switch state {
             case .ready:
-                let (promoted, timer, previousGroup) = self.lock.withLock { () -> (Bool, DispatchWorkItem?, NWConnectionGroup?) in
+                let (promoted, timer, previousGroup, unusedTCP) = self.lock.withLock {
+                    () -> (Bool, DispatchWorkItem?, NWConnectionGroup?, (any PeerConnectionProtocol)?) in
                     let timer = self.pendingGroupTimers.removeValue(forKey: groupID)
-                    guard !self.isClosed, self.pendingGroups.removeValue(forKey: groupID) != nil else {
-                        return (false, timer, nil)
+                    guard !self.isClosed, self.activeTCPFallback == nil, self.pendingGroups.removeValue(forKey: groupID) != nil else {
+                        return (false, timer, nil, nil)
                     }
                     let previous = self.connectionGroup
                     self.connectionGroup = group
-                    return (true, timer, previous)
+                    self.quicEstablished = true
+                    let tcp = self.standbyHostTCPFallback
+                    self.standbyHostTCPFallback = nil
+                    self.standbyHostTCPDelegate = nil
+                    self.fallbackChannelsByLabel.removeAll()
+                    self.fallbackChannelBridges.removeAll()
+                    return (true, timer, previous, tcp)
                 }
                 timer?.cancel()
                 guard promoted else {
@@ -644,7 +916,8 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
                     return
                 }
                 previousGroup?.cancel()
-                self.onGroupEstablished(group)
+                unusedTCP?.close()
+                self.onGroupEstablished(group, isClient: false)
             case .failed(let error):
                 let (wasPending, isActive, timer) = self.lock.withLock { () -> (Bool, Bool, DispatchWorkItem?) in
                     let timer = self.pendingGroupTimers.removeValue(forKey: groupID)
@@ -682,33 +955,58 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
 
     // MARK: - Client: QUIC Multiplex Group Connect
 
-    private func connectQUICGroup(host: String, port: UInt16) {
+    private func connectQUICGroup(
+        host: String,
+        port: UInt16,
+        expectedCertSHA256: String?,
+        fallbackDescriptor: QUICSessionDescriptor
+    ) {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            transitionState(.failed)
+            triggerClientTCPFallbackIfAvailable(fallbackDescriptor: fallbackDescriptor, reason: "invalid QUIC port")
             return
         }
         let token = lock.withLock { sessionTokenHex }
         let params: NWParameters
         do {
-            params = try Self.makeQUICParameters(
+            params = try Self.makeQUICClientParameters(
                 sessionTokenHex: token,
-                localIdentity: localIdentity,
+                expectedServerCertSHA256: expectedCertSHA256,
                 allowZeroRTT: allowZeroRTT,
                 isDatagram: false
             )
         } catch {
             logger.error("QUIC client parameter setup failed: \(error.localizedDescription)")
-            transitionState(.failed)
+            triggerClientTCPFallbackIfAvailable(
+                fallbackDescriptor: fallbackDescriptor,
+                reason: error.localizedDescription
+            )
             return
         }
 
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
         let descriptor = NWMultiplexGroup(to: endpoint)
         let group = NWConnectionGroup(with: descriptor, using: params)
-        lock.withLock { connectionGroup = group }
-        transitionState(.connecting)
-
         let queue = DispatchQueue(label: "com.remotedesktop.quic.client", qos: .userInteractive)
+
+        let timeoutWorkItem = DispatchWorkItem { [weak self] in
+            self?.triggerClientTCPFallbackIfAvailable(
+                fallbackDescriptor: fallbackDescriptor,
+                reason: "QUIC handshake timed out after \(self?.quicConnectTimeout ?? 3.0)s"
+            )
+        }
+        lock.withLock {
+            connectionGroup = group
+            clientConnectTimeoutTimer?.cancel()
+            clientConnectTimeoutTimer = timeoutWorkItem
+        }
+        transitionState(.connecting)
+        queue.asyncAfter(deadline: .now() + quicConnectTimeout, execute: timeoutWorkItem)
+
+        // Required by Network.framework before `start(queue:)` so NWConnectionGroup initiates handshake.
+        group.setReceiveHandler(maximumMessageSize: 65536, rejectOversizedMessages: false) { [weak self] _, content, _ in
+            guard let self, let content else { return }
+            self.handleDatagramPayload(content)
+        }
         group.newConnectionHandler = { [weak self] stream in
             self?.handleIncomingStream(stream, on: group)
         }
@@ -716,15 +1014,35 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             guard let self else { return }
             switch state {
             case .ready:
-                self.onGroupEstablished(group)
+                let (shouldEstablish, timer) = self.lock.withLock { () -> (Bool, DispatchWorkItem?) in
+                    guard !self.isClosed, self.connectionGroup === group, self.activeTCPFallback == nil else {
+                        return (false, nil)
+                    }
+                    self.quicEstablished = true
+                    let t = self.clientConnectTimeoutTimer
+                    self.clientConnectTimeoutTimer = nil
+                    return (true, t)
+                }
+                timer?.cancel()
+                guard shouldEstablish else {
+                    group.cancel()
+                    return
+                }
+                self.onGroupEstablished(group, isClient: true)
             case .failed(let error):
                 self.logger.error("QUIC client group failed: \(error.localizedDescription)")
-                if self.lock.withLock({ self.connectionGroup === group }) {
+                let wasEstablished = self.lock.withLock { self.quicEstablished }
+                if !wasEstablished {
+                    self.triggerClientTCPFallbackIfAvailable(
+                        fallbackDescriptor: fallbackDescriptor,
+                        reason: error.localizedDescription
+                    )
+                } else if self.lock.withLock({ self.connectionGroup === group }) {
                     self.transitionState(.failed)
                 }
                 group.cancel()
             case .cancelled:
-                if self.lock.withLock({ self.connectionGroup === group }) {
+                if self.lock.withLock({ self.connectionGroup === group && self.activeTCPFallback == nil }) {
                     self.transitionState(.closed)
                 }
             default:
@@ -734,7 +1052,7 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         group.start(queue: queue)
     }
 
-    private func onGroupEstablished(_ group: NWConnectionGroup) {
+    private func onGroupEstablished(_ group: NWConnectionGroup, isClient: Bool) {
         if enableDatagrams {
             let dgramOptions = Self.makeStreamOptions(isDatagram: true)
             if let dgramConn = NWConnection(from: group, using: dgramOptions) {
@@ -745,14 +1063,42 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
             }
         }
 
-        let existingChannels = lock.withLock { Array(channels.values) }
-        transitionState(.connected)
+        let (existingChannels, del, notifyOpen) = lock.withLock {
+            () -> ([QUICDataChannel], (any PeerConnectionDelegate)?, Bool) in
+            let shouldNotify = isClient && !didNotifyClientChannelsOpen
+            if shouldNotify { didNotifyClientChannelsOpen = true }
+            return (Array(channels.values), delegate, shouldNotify)
+        }
         for ch in existingChannels {
             ch.transitionState(.open)
+            if notifyOpen {
+                del?.peerConnection(self, didOpenDataChannel: ch)
+            }
         }
+        transitionState(.connected)
     }
 
     // MARK: - Independent Streams & Datagrams Framing
+
+    fileprivate func sendChannelData(
+        label: String,
+        channelTag: UInt8,
+        payload: Data,
+        preferDatagram: Bool,
+        completion: @escaping @Sendable (Error?) -> Void
+    ) -> Bool {
+        if let fallbackChannel = lock.withLock({ activeTCPFallback != nil ? fallbackChannelsByLabel[label] : nil }) {
+            let ok = fallbackChannel.send(payload)
+            completion(ok ? nil : WebRTCSessionError.dataChannelUnavailable)
+            return ok
+        }
+        return sendFramedData(
+            channelTag: channelTag,
+            payload: payload,
+            preferDatagram: preferDatagram,
+            completion: completion
+        )
+    }
 
     fileprivate func sendFramedData(
         channelTag: UInt8,
@@ -830,28 +1176,36 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
         let queue = DispatchQueue(label: "com.remotedesktop.quic.incoming", qos: .userInteractive)
         stream.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
-            if case .ready = state {
-                let isDatagramStream = (stream.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata) != nil
-                _ = isDatagramStream
+            switch state {
+            case .ready:
                 self.receiveStreamFrame(on: stream)
+            case .failed, .cancelled:
+                stream.cancel()
+            default:
+                break
             }
         }
         stream.start(queue: queue)
     }
 
+    private func handleDatagramPayload(_ content: Data) {
+        guard content.count >= Self.frameHeaderSize else { return }
+        let tag = content[content.startIndex]
+        let lenBytes = content[(content.startIndex + 1)..<(content.startIndex + 5)]
+        var lenBE: UInt32 = 0
+        _ = withUnsafeMutableBytes(of: &lenBE) { lenBytes.copyBytes(to: $0) }
+        let payloadLen = Int(UInt32(bigEndian: lenBE))
+        if payloadLen >= 0, content.count >= Self.frameHeaderSize + payloadLen {
+            let payload = Data(content[(content.startIndex + Self.frameHeaderSize)..<(content.startIndex + Self.frameHeaderSize + payloadLen)])
+            dispatchFrame(tag: tag, payload: payload)
+        }
+    }
+
     private func receiveDatagrams(on conn: NWConnection) {
         conn.receiveMessage { [weak self] content, _, _, error in
             guard let self else { return }
-            if let content, content.count >= Self.frameHeaderSize {
-                let tag = content[content.startIndex]
-                let lenBytes = content[(content.startIndex + 1)..<(content.startIndex + 5)]
-                var lenBE: UInt32 = 0
-                _ = withUnsafeMutableBytes(of: &lenBE) { lenBytes.copyBytes(to: $0) }
-                let payloadLen = Int(UInt32(bigEndian: lenBE))
-                if payloadLen >= 0, content.count >= Self.frameHeaderSize + payloadLen {
-                    let payload = Data(content[(content.startIndex + Self.frameHeaderSize)..<(content.startIndex + Self.frameHeaderSize + payloadLen)])
-                    self.dispatchFrame(tag: tag, payload: payload)
-                }
+            if let content {
+                self.handleDatagramPayload(content)
             }
             if error == nil {
                 self.receiveDatagrams(on: conn)
@@ -995,6 +1349,72 @@ public final class QUICPeerConnection: PeerConnectionProtocol, LANTransportSecur
     }
 }
 
+// MARK: - Host Standby TCP Fallback Adapters
+
+@available(macOS 13.0, iOS 16.0, *)
+private final class ClientTCPFallbackDelegate: PeerConnectionDelegate, @unchecked Sendable {
+    private weak var owner: QUICPeerConnection?
+
+    init(owner: QUICPeerConnection) {
+        self.owner = owner
+    }
+
+    func peerConnection(_ pc: any PeerConnectionProtocol, didChangeConnectionState state: PeerConnectionState) {
+        owner?.forwardClientTCPFallbackConnectionState(state)
+    }
+
+    func peerConnection(_ pc: any PeerConnectionProtocol, didChangeICEConnectionState state: ICEConnectionState) {
+        owner?.forwardClientTCPFallbackICEConnectionState(state)
+    }
+
+    func peerConnection(_ pc: any PeerConnectionProtocol, didChangeICEGatheringState state: ICEGatheringState) {
+        owner?.forwardClientTCPFallbackICEGatheringState(state)
+    }
+
+    func peerConnection(_ pc: any PeerConnectionProtocol, didGenerateICECandidate candidate: ICECandidate) {
+        owner?.forwardClientTCPFallbackICECandidate(candidate)
+    }
+
+    func peerConnection(_ pc: any PeerConnectionProtocol, didOpenDataChannel channel: any DataChannelProtocol) {
+        owner?.forwardClientTCPFallbackOpenDataChannel(channel)
+    }
+}
+
+@available(macOS 13.0, iOS 16.0, *)
+private final class HostTCPFallbackDelegate: PeerConnectionDelegate, @unchecked Sendable {
+    private weak var owner: QUICPeerConnection?
+
+    init(owner: QUICPeerConnection) {
+        self.owner = owner
+    }
+
+    func peerConnection(_ pc: any PeerConnectionProtocol, didChangeConnectionState state: PeerConnectionState) {
+        owner?.promoteStandbyHostTCPFallback(state: state)
+    }
+
+    func peerConnection(_ pc: any PeerConnectionProtocol, didChangeICEConnectionState state: ICEConnectionState) {}
+    func peerConnection(_ pc: any PeerConnectionProtocol, didChangeICEGatheringState state: ICEGatheringState) {}
+    func peerConnection(_ pc: any PeerConnectionProtocol, didGenerateICECandidate candidate: ICECandidate) {}
+    func peerConnection(_ pc: any PeerConnectionProtocol, didOpenDataChannel channel: any DataChannelProtocol) {}
+}
+
+@available(macOS 13.0, iOS 16.0, *)
+private final class HostTCPFallbackChannelBridge: DataChannelDelegate, @unchecked Sendable {
+    private weak var target: QUICDataChannel?
+
+    init(target: QUICDataChannel) {
+        self.target = target
+    }
+
+    func dataChannel(_ channel: any DataChannelProtocol, didChangeState state: DataChannelState) {
+        target?.transitionState(state)
+    }
+
+    func dataChannel(_ channel: any DataChannelProtocol, didReceiveData data: Data) {
+        target?.receiveData(data)
+    }
+}
+
 // MARK: - QUIC Data Channel
 
 @available(macOS 13.0, iOS 16.0, *)
@@ -1040,7 +1460,8 @@ public final class QUICDataChannel: DataChannelProtocol, @unchecked Sendable {
         let framedByteCount = UInt64(data.count + 5)
         lock.withLock { _bufferedAmount &+= framedByteCount }
         guard let connection,
-              connection.sendFramedData(
+              connection.sendChannelData(
+                label: label,
                 channelTag: channelTag,
                 payload: data,
                 preferDatagram: preferDatagram,

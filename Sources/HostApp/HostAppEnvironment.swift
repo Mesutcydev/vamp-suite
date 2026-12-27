@@ -821,9 +821,9 @@ final class HostAppEnvironment: ObservableObject {
         #endif
         let signalingService = BonjourSignalingService()
         signalingService.identityService = cryptoIdentity
-        let lanProvider = LANPeerConnectionProvider()
-        lanProvider.useFixedDataPort = true
-        let peerConnectionProvider: any PeerConnectionProviding = lanProvider
+        let provider = QUICPeerConnectionProvider(fallbackProvider: LANPeerConnectionProvider())
+        provider.useFixedDataPort = true
+        let peerConnectionProvider: any PeerConnectionProviding = provider
         let webRTCSessionManager = WebRTCSessionManager(peerConnectionProvider: peerConnectionProvider)
         let trustedPeerStore = PersistentTrustedPeerStore(directory: trustedPeerDirectory)
         let peerTrustGate = PeerTrustGate(store: trustedPeerStore)
