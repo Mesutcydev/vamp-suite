@@ -25,6 +25,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_screenharbor._tcp</string>
+		<string>_screenharbor._tcp.</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>$(VAMP_DISPLAY_NAME) uses the camera to scan private Sync, Assistant, or Companion pairing QR codes.</string>

@@ -1,0 +1,86 @@
+name: VampVision
+
+# Standalone spatial app-window streaming client for visionOS.
+# Discovers Macs over _screenharbor._tcp (LAN/Tailscale), authenticates via the
+# shared TransportWebRTC/Discovery stack, and opens each Mac app window in its
+# own spatial SwiftUI WindowGroup scene.
+# Generated with: xcodegen generate --spec vampvision-project.yml
+
+options:
+  minimumXcodeGenVersion: 2.45.0
+  deploymentTarget:
+    visionOS: "1.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+configs:
+  Debug: debug
+  Release: release
+
+packages:
+  RemoteDesktopTool:
+    path: .
+
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  VampVision:
+    type: application
+    platform: visionOS
+    deploymentTarget: "1.0"
+    sources:
+      - path: Sources/VampVision
+    info:
+      path: Sources/VampVision/Info.plist
+      properties:
+        CFBundleDisplayName: Vamp Vision
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        ITSAppUsesNonExemptEncryption: false
+        NSHumanReadableCopyright: "Copyright © 2026 Vamp contributors."
+        NSLocalNetworkUsageDescription: "Vamp Vision discovers and connects privately to your Macs running Vamp Sync over your local network or Tailscale."
+        NSBonjourServices:
+          - _screenharbor._tcp
+          - _screenharbor._tcp.
+        UIApplicationSceneManifest:
+          UIApplicationPreferredDefaultSceneSessionRole: UIWindowSceneSessionRoleApplication
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations: {}
+    settings:
+      base:
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: 1
+        PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.vision
+        PRODUCT_NAME: Vamp Vision
+        INFOPLIST_FILE: Sources/VampVision/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_APP_INTENTS_METADATA_GENERATION: NO
+    dependencies:
+      - package: RemoteDesktopTool
+        product: SharedModels
+      - package: RemoteDesktopTool
+        product: SharedProtocol
+      - package: RemoteDesktopTool
+        product: SharedUtilities
+      - package: RemoteDesktopTool
+        product: TransportWebRTC
+      - package: RemoteDesktopTool
+        product: Discovery
+      - package: RemoteDesktopTool
+        product: Permissions
+      - package: RemoteDesktopTool
+        product: Diagnostics
+
+schemes:
+  VampVision:
+    build:
+      targets:
+        VampVision: all
+    run:
+      config: Debug
+    archive:
+      config: Release

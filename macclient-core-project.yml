@@ -75,10 +75,6 @@ targets:
           - "VideoFrameDecoderView.swift"
           - "WakeCoordinator.swift"
           - "WakeOnLANService.swift"
-      - path: Sources/SharedUI
-        includes:
-          - "VampSplashView.swift"
-          - "DeclaredAgeRangeGate.swift"
       - path: Sources/ClientiOS/Localizable.xcstrings
     settings:
       base:
@@ -113,6 +109,8 @@ targets:
         product: Diagnostics
       - package: RemoteDesktopTool
         product: Permissions
+      - package: RemoteDesktopTool
+        product: SharedUI
       - package: RemoteDesktopTool
         product: ScreenSharingRFB
       - package: SwiftTerm

@@ -78,10 +78,12 @@ if [[ "$OUTPUT_DIR" != /* ]]; then
   OUTPUT_DIR="$ROOT/$OUTPUT_DIR"
 fi
 
-for tool in xcodebuild codesign ditto hdiutil plutil file otool shasum python3; do
+for tool in xcodegen xcodebuild codesign ditto hdiutil plutil file otool shasum python3; do
   command -v "$tool" >/dev/null 2>&1 || fail "Required tool not found: $tool"
 done
 
+# Regenerate the Xcode project from the authoritative spec before building.
+xcodegen generate --spec "$ROOT/project.yml" --project "$ROOT" >/dev/null
 [[ -d "$PROJECT" ]] || fail "Active Xcode project not found: $PROJECT"
 # `.git` is a directory in a normal checkout and a file in a git worktree; accept
 # both so packaging works from a worktree (all git commands below use `git -C`).
@@ -162,10 +164,21 @@ package_host() {
   cp "$ROOT/NOTICE" "$app/Contents/Resources/NOTICE"
   cp "$ROOT/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
-  # A bare ad-hoc signature keeps direct-distribution hosts unsandboxed. The
-  # full host needs input injection and Terminal Mode; the light host only
-  # needs its loopback/Tailscale terminal surface.
-  codesign --force --sign - --options runtime "$app" >/dev/null
+  # A bare ad-hoc signature keeps direct-distribution hosts unsandboxed.
+  # Re-sign nested Sparkle components inside-out (when bundled) and apply
+  # `--deep` so strict verification succeeds cleanly.
+  local sparkle="$app/Contents/Frameworks/Sparkle.framework"
+  if [[ -d "$sparkle" ]]; then
+    for nested in \
+      "$sparkle/Versions/Current/XPCServices/Installer.xpc" \
+      "$sparkle/Versions/Current/XPCServices/Downloader.xpc" \
+      "$sparkle/Versions/Current/Updater.app" \
+      "$sparkle/Versions/Current/Autoupdate" \
+      "$sparkle"; do
+      [[ -e "$nested" ]] && codesign --force --sign - --options runtime "$nested" >/dev/null
+    done
+  fi
+  codesign --force --deep --sign - --options runtime "$app" >/dev/null
   codesign --verify --deep --strict "$app" >/dev/null
 
   local artifact="$OUTPUT_DIR/${stem}-macOS-${version}-build-${build}-adhoc.zip"
@@ -247,6 +260,7 @@ PY
     rm -rf "$dmg_stage"
     mkdir -p "$dmg_stage"
     ditto --norsrc --noextattr "$app" "$dmg_stage/$app_name.app"
+    ln -s /Applications "$dmg_stage/Applications"
     rm -f "$dmg_artifact" "$dmg_sha_file" "$dmg_manifest" "$dmg_sbom"
     hdiutil create \
       -volname "Vamp Sync" \

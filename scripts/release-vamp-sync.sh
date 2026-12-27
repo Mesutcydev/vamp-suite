@@ -16,6 +16,7 @@ NOTARY_ISSUER="${VAMP_NOTARY_ISSUER:-}"
 ARCHS="${VAMP_HOST_ARCHS:-arm64 x86_64}"
 ACCOUNT="${VAMP_SYNC_SPARKLE_ACCOUNT:-vamp-sync}"
 EXPORTED_APP=""
+USED_EXPORTED_APP=0
 DOWNLOAD_PREFIX=""
 ALLOW_DIRTY=0
 ARCHIVE_ONLY=0
@@ -53,7 +54,7 @@ while [[ $# -gt 0 ]]; do
       case "$1" in
         --identity) IDENTITY="$2" ;;
         --team) TEAM="$2" ;;
-        --exported-app) EXPORTED_APP="$2" ;;
+        --exported-app) EXPORTED_APP="$2"; USED_EXPORTED_APP=1 ;;
         --notary-profile) PROFILE="$2" ;;
         --download-prefix) DOWNLOAD_PREFIX="$2" ;;
         --output-dir) OUTPUT="$2" ;;
@@ -168,23 +169,27 @@ if [[ "$ARCHIVE_ONLY" -eq 0 ]]; then
   NOTARY_ARGS=()
   if [[ -n "$PROFILE" ]]; then
     NOTARY_ARGS=(--keychain-profile "$PROFILE")
-  else
-    [[ -n "$NOTARY_KEY" && -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER" ]] \
-      || fail "Provide --notary-profile or set VAMP_NOTARY_KEY, VAMP_NOTARY_KEY_ID, and VAMP_NOTARY_ISSUER"
+  elif [[ -n "$NOTARY_KEY" && -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER" ]]; then
     NOTARY_ARGS=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
   fi
-  codesign --force --sign "$IDENTITY" --timestamp "$DMG"
-  xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait \
-    --output-format json > "$WORK/dmg-notarization-result.json"
-  python3 - "$WORK/dmg-notarization-result.json" <<'PY'
+  if [[ ${#NOTARY_ARGS[@]} -gt 0 ]]; then
+    codesign --force --sign "$IDENTITY" --timestamp "$DMG"
+    xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait \
+      --output-format json > "$WORK/dmg-notarization-result.json"
+    python3 - "$WORK/dmg-notarization-result.json" <<'PY'
 import json, sys
 result = json.load(open(sys.argv[1]))
 if result.get('status') != 'Accepted':
     raise SystemExit(f"Disk image notarization was not accepted: {result}")
 PY
-  xcrun stapler staple "$DMG"
-  xcrun stapler validate "$DMG"
-  DMG_NOTARIZED=true
+    xcrun stapler staple "$DMG"
+    xcrun stapler validate "$DMG"
+    DMG_NOTARIZED=true
+  elif [[ "$USED_EXPORTED_APP" -eq 1 ]]; then
+    log "Skipping outer DMG notarization (--exported-app without notary credentials)."
+  else
+    fail "Provide --notary-profile or set VAMP_NOTARY_KEY, VAMP_NOTARY_KEY_ID, and VAMP_NOTARY_ISSUER"
+  fi
 fi
 
 for artifact in "$ZIP" "$DMG"; do

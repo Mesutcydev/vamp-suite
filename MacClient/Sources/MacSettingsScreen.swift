@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import SharedModels
+import SharedUI
 import Diagnostics
 import UniformTypeIdentifiers
 

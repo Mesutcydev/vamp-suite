@@ -251,10 +251,8 @@
 		83B5D7192558CA3E88C1DF34 /* SectionHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C3013991D8FBDBA0C07FBAF /* SectionHeader.swift */; };
 		83F8FB157A7272AAEEEA0744 /* AppTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5787382BE4299B35F2C736 /* AppTypography.swift */; };
 		84E718B295B83E86D4B1A04A /* HostWidgetBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCB6FD88ECA4A3C92D9623E3 /* HostWidgetBridge.swift */; };
-		84F7B17B8F84ADD6457A46CF /* HostWakeReadinessCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7033FA86737A2EC951EA729C /* HostWakeReadinessCard.swift */; };
 		84FAA2D08D03D97010407D62 /* AppStreamChromePill.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E4244F396C9FDDC5F3BA6F3 /* AppStreamChromePill.swift */; };
 		85129BBB4C0559111E6DF5F3 /* RemoteControlButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37809E7A41B68DC82F0AF6CF /* RemoteControlButton.swift */; };
-		852EC64A877F129054BB48EC /* VampTerminalHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FE8188B52E9755668DF6FD0 /* VampTerminalHostApp.swift */; };
 		858AA7749F1106C0D4A945B1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 12BCE9D8C3706DAA4BCCDF9E /* Assets.xcassets */; };
 		872D6B385E07594AE4EC5A6C /* ControlMarkGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B026D3C5B460762E41EB77 /* ControlMarkGeometry.swift */; };
 		874822EBF8899B4897E3113A /* HostStreamingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1106DF457830D8DB494D255B /* HostStreamingCoordinator.swift */; };
@@ -331,7 +329,6 @@
 		B232EA2E00975F6602CA9CED /* iOSRemoteLiveActivityExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A6B51C0E9F0BC013841FC89A /* iOSRemoteLiveActivityExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B3150F52451754629C57E30C /* BeetCodeRemoteSessionViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E81C93B72E705A955ECE7D2 /* BeetCodeRemoteSessionViewModel.swift */; };
 		B40ED220DBFA86E6EB31312B /* BackgroundKeepaliveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A43BF316F9B6CDEECCD1B3B /* BackgroundKeepaliveService.swift */; };
-		B489AEE678AB9580404D867A /* VampTerminalHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FE8188B52E9755668DF6FD0 /* VampTerminalHostApp.swift */; };
 		B49493A2B053751E28B1215D /* SharedUI in Frameworks */ = {isa = PBXBuildFile; productRef = C52F16F197C77E2141E475DC /* SharedUI */; };
 		B57E940FFA73926C4B4DD4EF /* ErrorBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20B08817CDBBBAB50311F77 /* ErrorBanner.swift */; };
 		B586A1B3ABA1BA288CE26A4C /* VoiceDictationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE6DF737FA07ABE9131DCF96 /* VoiceDictationService.swift */; };
@@ -416,7 +413,6 @@
 		E1EAC8459FD7EA51E289ED77 /* HostAudioCapturePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18BF2C8A57F76278CA4956F9 /* HostAudioCapturePipeline.swift */; };
 		E2168DCEA6ECFF234BC95703 /* AppShadows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FA85553F6C8482CA6FF0E63 /* AppShadows.swift */; };
 		E23DDB1260579DD2FC85927E /* BluetoothInputStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6E3BA2A37631E61FD31D2FF /* BluetoothInputStatusView.swift */; };
-		E277AFF50C562DDBB496EDCC /* HostShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 178C884EFB23D22459562B8E /* HostShellView.swift */; };
 		E3FC10DBB66CE77BC2B15A24 /* GlassCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED288B6B73F7431046B5BFFB /* GlassCard.swift */; };
 		E498FA944ECCA0DA2C6DC6EB /* HostStreamingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1106DF457830D8DB494D255B /* HostStreamingCoordinator.swift */; };
 		E58CBAB8DA15919EFF1D147E /* AppRadius.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A46FF3E4B99AEEEDADFA95 /* AppRadius.swift */; };
@@ -446,7 +442,6 @@
 		F1DA3DF1ED16435B32661D22 /* AppRadius.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A46FF3E4B99AEEEDADFA95 /* AppRadius.swift */; };
 		F2ED06E4745BCB08DDBEC3D9 /* HostWidgetShared in Frameworks */ = {isa = PBXBuildFile; productRef = 28451E8A9567C87D7011E29E /* HostWidgetShared */; };
 		F3473950716DE1DCA7C66CF1 /* EncoderToTransportBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = EACF4E052F4BBAF1F41178CE /* EncoderToTransportBridge.swift */; };
-		F43A00C4BEBC016D1CD4D47E /* HostShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 178C884EFB23D22459562B8E /* HostShellView.swift */; };
 		F4A5E85F5D184380D38F295C /* SessionStatsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72D596B5C80994C74FE93D17 /* SessionStatsViewModel.swift */; };
 		F4B5572C244F04CD678E2A4F /* ControlOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A416C2EBEFF3FD2C25CB5E42 /* ControlOnboardingView.swift */; };
 		F4D8D10744EB9F3EC1C7A274 /* RemoteSessionControlling.swift in Sources */ = {isa = PBXBuildFile; fileRef = 814B51BAA249F342247D7A82 /* RemoteSessionControlling.swift */; };
@@ -471,7 +466,6 @@
 		FD3730895C5992096AF047BE /* SharedUtilities in Frameworks */ = {isa = PBXBuildFile; productRef = 21EA85C6F9D66B80860FCAF4 /* SharedUtilities */; };
 		FD79DE904CAC9DDD817E0065 /* HostPairedDevicesViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EE684F2D8F67052B6DBB80C /* HostPairedDevicesViewModel.swift */; };
 		FE62EA5E035E52754AB0E3DB /* AppStreamSessionHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0102F6BD3322D82CB432C3 /* AppStreamSessionHelp.swift */; };
-		FF7343408AE5087596F4D100 /* HostWakeReadinessCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7033FA86737A2EC951EA729C /* HostWakeReadinessCard.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1730,12 +1724,10 @@
 				94B30C7F27643EFC1F6C4579 /* HostSessionJournal.swift in Sources */,
 				2761471EFB5B49ABCBD40402 /* HostSessionRecovery.swift in Sources */,
 				D931239C717EA2DAB3CF2D09 /* HostSessionRegistry.swift in Sources */,
-				E277AFF50C562DDBB496EDCC /* HostShellView.swift in Sources */,
 				EDFBC0CE22E0E02A6CAE0D89 /* HostStatusChip.swift in Sources */,
 				E498FA944ECCA0DA2C6DC6EB /* HostStreamingCoordinator.swift in Sources */,
 				5C72439BFBE96586580DBB05 /* HostTerminalService.swift in Sources */,
 				109A01FF89880FF81831859E /* HostWakeReadiness.swift in Sources */,
-				FF7343408AE5087596F4D100 /* HostWakeReadinessCard.swift in Sources */,
 				F95E0872CECC9C870BF0E490 /* HostWatchdog.swift in Sources */,
 				7D20F23C1384EC5E614C6125 /* HostWidgetBridge.swift in Sources */,
 				BCDE20CEFAE8C2993EAF2373 /* LockStateMonitor.swift in Sources */,
@@ -1749,7 +1741,6 @@
 				DCB3A14652C0658DC36B8474 /* VampMiniHostApp.swift in Sources */,
 				9FBC357A1EEC491652348BD3 /* VampSyncMenuStyle.swift in Sources */,
 				DC033940E08421D55665699B /* VampSyncUpdater.swift in Sources */,
-				B489AEE678AB9580404D867A /* VampTerminalHostApp.swift in Sources */,
 				31001B768ACD1D5EAFF06DE2 /* VampTerminalHostShellView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1796,12 +1787,10 @@
 				16EB38BE5D0618EFA4A88AA3 /* HostSessionJournal.swift in Sources */,
 				C2157719B464CF581C251E3B /* HostSessionRecovery.swift in Sources */,
 				ADA42D16667DCC975302DE21 /* HostSessionRegistry.swift in Sources */,
-				F43A00C4BEBC016D1CD4D47E /* HostShellView.swift in Sources */,
 				EC9E26C5B214067E417695CC /* HostStatusChip.swift in Sources */,
 				A0DA9A45DE83BC6D674324DF /* HostStreamingCoordinator.swift in Sources */,
 				12BFC114B8739BA5C4D9AF50 /* HostTerminalService.swift in Sources */,
 				6340A3F62D97CBFB9348CDFF /* HostWakeReadiness.swift in Sources */,
-				84F7B17B8F84ADD6457A46CF /* HostWakeReadinessCard.swift in Sources */,
 				511EF2BC558C661EEA031263 /* HostWatchdog.swift in Sources */,
 				832E07189E1366A1B1E8AF96 /* HostWidgetBridge.swift in Sources */,
 				5FB43FA7FE5822DDD3B37C51 /* LockStateMonitor.swift in Sources */,
@@ -1815,7 +1804,6 @@
 				6A676C78704097D6E5976BAE /* VampMiniHostApp.swift in Sources */,
 				9C25FFD355EE98D6908BDE3C /* VampSyncMenuStyle.swift in Sources */,
 				1B702F81AD709D7552F2A120 /* VampSyncUpdater.swift in Sources */,
-				852EC64A877F129054BB48EC /* VampTerminalHostApp.swift in Sources */,
 				C6BDE734D177B19E4002534D /* VampTerminalHostShellView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1933,6 +1921,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampTerminal.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/VampTerminal-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -1983,7 +1972,6 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 37;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -2047,7 +2035,6 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 37;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -2236,6 +2223,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampTerminal.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/VampTerminal-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2386,7 +2374,6 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 37;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -2416,6 +2403,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampTerminal.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/VampTerminal-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -2543,7 +2531,6 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 37;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -2600,6 +2587,7 @@
 				CODE_SIGN_ENTITLEMENTS = Configuration/VampTerminal.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "Configuration/VampTerminal-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;

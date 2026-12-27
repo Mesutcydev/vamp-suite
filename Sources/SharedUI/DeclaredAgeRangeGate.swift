@@ -351,12 +351,17 @@ private struct DeclaredAgeRangePromptModifier: ViewModifier {
                 var requiredDeclaredAgeRange = false
                 var isEligibleForAgeFeatures = false
 
-                if #available(iOS 26.4, macOS 26.4, *) {
+                #if os(macOS)
+                let features = try await AgeRangeService.shared.requiredRegulatoryFeatures
+                requiredDeclaredAgeRange = features.contains(.declaredAgeRangeRequired)
+                #else
+                if #available(iOS 26.4, *) {
                     let features = try await AgeRangeService.shared.requiredRegulatoryFeatures
                     requiredDeclaredAgeRange = features.contains(.declaredAgeRangeRequired)
                 } else {
                     isEligibleForAgeFeatures = try await AgeRangeService.shared.isEligibleForAgeFeatures
                 }
+                #endif
 
                 try Task.checkCancellation()
 

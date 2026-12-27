@@ -6,6 +6,7 @@ DerivedData/
 ScreenHarbor.xcodeproj/
 MacPair.xcodeproj/
 VampStream.xcodeproj/
+VampVision.xcodeproj/
 build/
 Build/
 .packaging-machost/
@@ -185,7 +186,6 @@ Configuration/*
 !Configuration/ClientiOS-AppStore.entitlements
 !Configuration/ClientiOSLiveActivity-Info.plist
 !Configuration/VampStream.entitlements
-!Configuration/VampStream-AppStore.entitlements
 !Configuration/VampMiniHost.entitlements
 !Configuration/VampMiniHost-Info.plist
 
@@ -206,6 +206,8 @@ Sources/HostApp/Assets.xcassets/.DS_Store
 !scripts/verify-vamp-stream-ipa.py
 !scripts/package-vamp-mini-host.sh
 !scripts/release-vamp-sync.sh
+!scripts/release-control-macos-website.sh
+!scripts/release-macclient-appstore.sh
 !scripts/install-vamp-cli.command
 !scripts/vamp
 !scripts/vamp-linux-host

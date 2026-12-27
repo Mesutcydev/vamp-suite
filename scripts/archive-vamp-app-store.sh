@@ -8,6 +8,7 @@ PRODUCT="${1:-all}"
 TEAM=""
 UNSIGNED=0
 PROFILE=""
+LIVE_ACTIVITY_PROFILE="${VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE:-}"
 SIGNING_IDENTITY="Apple Distribution"
 ARCHIVE_PATH=""
 while [[ $# -gt 0 ]]; do
@@ -15,18 +16,19 @@ while [[ $# -gt 0 ]]; do
     --team) TEAM="${2:?Missing team identifier}"; shift 2 ;;
     --unsigned) UNSIGNED=1; shift ;;
     --distribution-profile) PROFILE="${2:?Missing profile name or UUID}"; shift 2 ;;
+    --live-activity-profile) LIVE_ACTIVITY_PROFILE="${2:?Missing Live Activity profile name or UUID}"; shift 2 ;;
     --signing-identity) SIGNING_IDENTITY="${2:?Missing signing identity}"; shift 2 ;;
     --archive-path) ARCHIVE_PATH="${2:?Missing archive path}"; shift 2 ;;
-    *) echo "Usage: $0 [sync|stream|control|control-ios|all] [--team TEAM_ID | --unsigned] [--distribution-profile NAME_OR_UUID] [--signing-identity IDENTITY] [--archive-path PATH]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [sync|stream|control|control-ios|testflight|all] [--team TEAM_ID | --unsigned] [--distribution-profile NAME_OR_UUID] [--live-activity-profile NAME_OR_UUID] [--signing-identity IDENTITY] [--archive-path PATH]" >&2; exit 2 ;;
   esac
 done
-[[ "$PRODUCT" == sync || "$PRODUCT" == stream || "$PRODUCT" == control || "$PRODUCT" == control-ios || "$PRODUCT" == all ]] || exit 2
-if [[ "$PRODUCT" == all && ( -n "$PROFILE" || -n "$ARCHIVE_PATH" ) ]]; then
+[[ "$PRODUCT" == sync || "$PRODUCT" == stream || "$PRODUCT" == control || "$PRODUCT" == control-ios || "$PRODUCT" == testflight || "$PRODUCT" == all ]] || exit 2
+if [[ "$PRODUCT" == all && ( -n "$PROFILE" || -n "$LIVE_ACTIVITY_PROFILE" || -n "$ARCHIVE_PATH" ) ]]; then
   echo 'Choose one product when supplying a profile or archive path.' >&2; exit 2
 fi
 VERIFY_PROFILE=()
 if [[ "$UNSIGNED" == 1 ]]; then
-  [[ -z "$PROFILE" ]] || { echo '--unsigned cannot use a distribution profile.' >&2; exit 2; }
+  [[ -z "$PROFILE" && -z "$LIVE_ACTIVITY_PROFILE" ]] || { echo '--unsigned cannot use a distribution profile.' >&2; exit 2; }
   SIGNING=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
 else
   [[ -n "$TEAM" ]] || { echo 'Pass your Apple Developer team with --team, or --unsigned for compile verification.' >&2; exit 2; }
@@ -38,8 +40,13 @@ else
       SIGNING+=("VAMP_STREAM_PROFILE_SPECIFIER=$PROFILE")
     elif [[ "$PRODUCT" == sync ]]; then
       SIGNING+=("VAMP_SYNC_DISTRIBUTION_PROFILE=$PROFILE")
-    elif [[ "$PRODUCT" == control-ios ]]; then
+    elif [[ "$PRODUCT" == control-ios || "$PRODUCT" == testflight ]]; then
+      [[ -n "$LIVE_ACTIVITY_PROFILE" ]] || {
+        echo 'Manual control-ios/testflight archiving requires --live-activity-profile (or VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE) for iOSRemoteLiveActivityExtension.' >&2
+        exit 2
+      }
       SIGNING+=("VAMP_CONTROL_IOS_DISTRIBUTION_PROFILE=$PROFILE")
+      SIGNING+=("VAMP_CONTROL_LIVE_ACTIVITY_DISTRIBUTION_PROFILE=$LIVE_ACTIVITY_PROFILE")
     else
       SIGNING+=("PROVISIONING_PROFILE_SPECIFIER=$PROFILE")
     fi
@@ -51,7 +58,9 @@ fi
 cd "$ROOT"
 mkdir -p dist/AppStore
 archive() {
-  local product="$1" spec project scheme configuration destination bundle archive_path
+  local product="$1" spec project scheme configuration destination bundle archive_path verify_product
+  local verify_args=()
+  verify_product="$product"
   if [[ "$product" == sync ]]; then
     spec=project.yml; project=RemoteDesktopToolApps.xcodeproj; scheme=VampSyncAppStore
     configuration=Release; destination='generic/platform=macOS'; bundle='Vamp Sync.app'
@@ -61,6 +70,11 @@ archive() {
   elif [[ "$product" == control-ios ]]; then
     spec=project.yml; project=RemoteDesktopToolApps.xcodeproj; scheme=iOSRemoteAppStore
     configuration=AppStore; destination='generic/platform=iOS'; bundle='Vamp Control iOS.app'
+  elif [[ "$product" == testflight ]]; then
+    spec=project.yml; project=RemoteDesktopToolApps.xcodeproj; scheme=iOSRemoteTestFlight
+    configuration=TestFlight; destination='generic/platform=iOS'; bundle='Vamp Control iOS.app'
+    verify_product=control-ios
+    verify_args=(--channel testflight)
   else
     spec=macclient-appstore-project.yml; project=MacClient-AppStore.xcodeproj; scheme=MacClientAppStore
     configuration=Release; destination='generic/platform=macOS'; bundle='Vamp Control.app'
@@ -70,7 +84,9 @@ archive() {
   xcodebuild -project "$project" -scheme "$scheme" -configuration "$configuration" \
     -destination "$destination" -archivePath "$archive_path" \
     "${SIGNING[@]}" archive
-  python3 scripts/verify-vamp-store-bundle.py "$product" \
-    "$archive_path/Products/Applications/$bundle" ${VERIFY_PROFILE[@]+"${VERIFY_PROFILE[@]}"}
+  python3 scripts/verify-vamp-store-bundle.py "$verify_product" \
+    "$archive_path/Products/Applications/$bundle" \
+    ${verify_args[@]+"${verify_args[@]}"} \
+    ${VERIFY_PROFILE[@]+"${VERIFY_PROFILE[@]}"}
 }
 if [[ "$PRODUCT" == all ]]; then archive sync; archive stream; archive control; archive control-ios; else archive "$PRODUCT"; fi

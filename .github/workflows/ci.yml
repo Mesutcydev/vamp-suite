@@ -65,40 +65,6 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           build
 
-      - name: Build terminal-only macOS host (shared-source verification)
-        run: >-
-          xcodebuild
-          -project RemoteDesktopToolApps.xcodeproj
-          -scheme VampTerminalHost
-          -configuration Debug
-          -destination 'platform=macOS'
-          CODE_SIGNING_ALLOWED=NO
-          build
-
-      - name: Build iOS terminal client (shared-source verification)
-        run: >-
-          xcodebuild
-          -project RemoteDesktopToolApps.xcodeproj
-          -scheme VampTerminalApp
-          -configuration Debug
-          -destination 'generic/platform=iOS Simulator'
-          CODE_SIGNING_ALLOWED=NO
-          build
-
-      - name: Build iOS terminal client (device slice)
-        # Release IPAs are built for iphoneos only at tag time; without this
-        # leg a device-only compile error can sit on main undetected. No
-        # signing identity is needed for an unsigned device build.
-        run: >-
-          xcodebuild
-          -project RemoteDesktopToolApps.xcodeproj
-          -scheme VampTerminalApp
-          -configuration Debug
-          -destination 'generic/platform=iOS'
-          CODE_SIGNING_ALLOWED=NO
-          CODE_SIGNING_REQUIRED=NO
-          build
-
       - name: Build Vamp Stream (release device slice)
         # Stream owns sources outside the shared ClientiOS SwiftPM target.
         # Compile the shipping configuration before changes reach a release tag.
@@ -111,6 +77,28 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           CODE_SIGNING_REQUIRED=NO
           build
+
+      - name: Run VampStreamTests
+        run: |
+          SIM_UDID="$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j']))
+          candidates = []
+          for runtime, devices in data.get('devices', {}).items():
+              if 'SimRuntime.iOS-' not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get('isAvailable') and 'iPhone' in dev.get('name', ''):
+                      candidates.append((runtime, dev['name'], dev['udid']))
+          candidates.sort(reverse=True)
+          if not candidates:
+              raise SystemExit('No available iOS Simulator found')
+          print(candidates[0][2])
+          PY
+          )"
+          xcodebuild -quiet -project VampStream.xcodeproj -scheme VampStream \
+            -configuration Debug -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            CODE_SIGNING_ALLOWED=NO test
 
       - name: Build Vamp Sync Mac App Store edition
         run: |
@@ -131,6 +119,23 @@ jobs:
           xcodebuild -quiet -project RemoteDesktopToolApps.xcodeproj -scheme iOSRemote
           -configuration Release -destination 'generic/platform=iOS'
           CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Build Vamp Control iOS App Store edition
+        run: |
+          xcodebuild -quiet -project RemoteDesktopToolApps.xcodeproj -scheme iOSRemoteAppStore \
+            -configuration AppStore -destination 'generic/platform=iOS' \
+            -derivedDataPath .derived-store-control-ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          python3 scripts/verify-vamp-store-bundle.py control-ios \
+            '.derived-store-control-ios/Build/Products/AppStore-iphoneos/Vamp Control iOS.app'
+
+      - name: Build Vamp Control iOS TestFlight edition
+        run: |
+          xcodebuild -quiet -project RemoteDesktopToolApps.xcodeproj -scheme iOSRemoteTestFlight \
+            -configuration TestFlight -destination 'generic/platform=iOS' \
+            -derivedDataPath .derived-testflight-control-ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          python3 scripts/verify-vamp-store-bundle.py control-ios \
+            '.derived-testflight-control-ios/Build/Products/TestFlight-iphoneos/Vamp Control iOS.app' \
+            --channel testflight
 
       - name: Build Vamp Control macOS & run MacClientTests
         run: |

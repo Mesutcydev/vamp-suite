@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import SharedModels
+import SharedUI
 import SharedUtilities
 
 /// Whether the optional menu-bar status item is shown.

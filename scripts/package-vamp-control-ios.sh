@@ -27,9 +27,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$OUTPUT_DIR" == /* ]] || OUTPUT_DIR="$ROOT/$OUTPUT_DIR"
-for tool in xcodebuild ditto plutil file shasum python3 unzip zip; do
+for tool in xcodegen xcodebuild ditto plutil file shasum python3 unzip zip; do
   command -v "$tool" >/dev/null 2>&1 || fail "Required tool not found: $tool"
 done
+xcodegen generate --spec "$ROOT/project.yml" --project "$ROOT" >/dev/null
 [[ -d "$PROJECT" ]] || fail "Active Xcode project not found"
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 if [[ "$ALLOW_DIRTY" -ne 1 ]] && [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
@@ -75,7 +76,7 @@ ARTIFACT="$NAME" VERSION="$VERSION" BUILD="$BUILD" COMMIT="$COMMIT" SHA256="$SHA
 import datetime, json, os
 payload = {
   "schemaVersion": 1, "artifact": os.environ["ARTIFACT"], "application": "Vamp Control iOS",
-  "installedDisplayName": "Vamp Control", "platform": "iOS/iPadOS", "minimumOSVersion": "18.0",
+  "installedDisplayName": "Vamp Control", "platform": "iOS/iPadOS", "minimumOSVersion": "17.0",
   "version": os.environ["VERSION"], "build": os.environ["BUILD"],
   "bundleIdentifier": "com.mesutcy.remotedesktop.ios", "architecture": ["arm64"],
   "signature": "unsigned", "requiresResigning": True, "sideloadTool": "AltStore",

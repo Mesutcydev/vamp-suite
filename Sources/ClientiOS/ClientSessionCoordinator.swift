@@ -466,8 +466,8 @@ final class ClientSessionCoordinator: ObservableObject {
         eventLogStore: any EventLogStoreProtocol,
         signalingService: any SessionCoordinatorSignaling,
         displayLayoutViewModel: DisplayLayoutViewModel,
-        transportRegistry: ActiveTransportRegistry = .shared,
-        controlRoomModel: AgentControlRoomModel = .shared
+        transportRegistry: ActiveTransportRegistry? = nil,
+        controlRoomModel: AgentControlRoomModel? = nil
     ) {
         self.clientIdentity = clientIdentity
         self.isMacClient = isMacClient
@@ -479,8 +479,8 @@ final class ClientSessionCoordinator: ObservableObject {
         self.eventLogStore = eventLogStore
         self.signalingService = signalingService
         self.displayLayoutViewModel = displayLayoutViewModel
-        self.transportRegistry = transportRegistry
-        self.controlRoomModel = controlRoomModel
+        self.transportRegistry = transportRegistry ?? .shared
+        self.controlRoomModel = controlRoomModel ?? .shared
         self.connectionDebugger = ConnectionDebugger(role: "client", eventLogStore: eventLogStore)
         self.connectionDebugger.snapshotProvider = { [weak self] in
             guard let self else { return [:] }
@@ -514,7 +514,7 @@ final class ClientSessionCoordinator: ObservableObject {
             return snapshot
         }
         startVPNMonitoring()
-        transportRegistry.register(self)
+        self.transportRegistry.register(self)
     }
 
     deinit {

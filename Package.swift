@@ -28,7 +28,8 @@ let package = Package(
         // The shared packages are linked by iOS 18 targets (Vamp Stream, Vamp Terminal)
         // and the iOS 17 Vamp Control app, so the package floor stays at .v16.
         // Each Xcode target sets its own IPHONEOS_DEPLOYMENT_TARGET.
-        .iOS(.v16)
+        .iOS(.v16),
+        .visionOS(.v1)
     ],
     products: [
         .library(name: "SharedModels", targets: ["SharedModels"]),
@@ -102,7 +103,11 @@ let package = Package(
             swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
         ),
         .target(name: "CaptureEngine", dependencies: ["SharedModels"]),
-        .target(name: "EncodeEngine", dependencies: ["SharedModels"]),
+        .target(
+            name: "EncodeEngine",
+            dependencies: ["SharedModels"],
+            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]
+        ),
         .target(name: "TransportWebRTC", dependencies: ["SharedModels", "SharedProtocol", "SharedUtilities"]),
         .target(
             name: "InputControl",
@@ -176,7 +181,6 @@ let package = Package(
                 "AnnotationOverlayStore.swift",
                 "AppIntents.swift",
                 "AppLockService.swift",
-                "MacUnlockCredentialStore.swift",
                 "Assets.xcassets",
                 "BackgroundKeepaliveService.swift",
                 "BluetoothInputController.swift",
@@ -221,6 +225,7 @@ let package = Package(
                 "CrashSafeStartupDiagnostics.swift",
                 "DisplayLayoutViewModel.swift",
                 "HostsListViewModel.swift",
+                "MacUnlockCredentialStore.swift",
                 "Models/Display.swift",
                 "Models/Host.swift",
                 "Models/Session.swift",
