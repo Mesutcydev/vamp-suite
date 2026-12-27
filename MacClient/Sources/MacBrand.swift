@@ -277,6 +277,16 @@ extension MacBrand {
     static let idle = Color.secondary.opacity(0.55)
     static let hairline = Color.primary.opacity(0.11)
 
+    /// The remote Mac's own shape, guessed from its name: hosts do not report a model.
+    static func deviceSymbol(for name: String) -> String {
+        let name = name.lowercased()
+        if name.contains("book") { return "macbook" }
+        if name.contains("mini") { return "macmini.fill" }
+        if name.contains("mac studio") { return "macstudio.fill" }
+        if name.contains("mac pro") { return "macpro.gen3.fill" }
+        return "desktopcomputer"
+    }
+
     /// Monospaced metadata face: labels, addresses, codes, numbers.
     static func mono(_ size: CGFloat, weight: Font.Weight = .medium) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
@@ -442,6 +452,12 @@ private struct MacCapsuleBody<Label: View>: View {
 
 extension View {
     /// A Vamp glass card: content glass plus a hairline rim.
+    /// Rows of a menu with their icons. macOS hides the icons by default, and would colour
+    /// them with the window's accent; in a menu they belong to the text.
+    func macMenuIcons() -> some View {
+        labelStyle(.titleAndIcon).tint(.primary)
+    }
+
     func macCard(radius: CGFloat = 18, interactive: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self

@@ -92,7 +92,7 @@ enum RemoteKeyEquivalentPolicy {
         "0", "1", "2"        // View ▸ Fit Display / Fill Window / Actual Size
     ]
     private static let commandShift: Set<String> = [
-        "d"                  // Session ▸ Disconnect from Host
+        "d"                  // Session ▸ End Session
     ]
 
     static func staysLocal(characters: String, modifiers: NSEvent.ModifierFlags,

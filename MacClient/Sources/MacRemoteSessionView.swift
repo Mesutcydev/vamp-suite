@@ -61,8 +61,6 @@ struct MacRemoteSessionView: View {
     /// frame, so 1:1 always opens wrapped around the picture.
     @State private var didAutoFitActualSize = false
 
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-
     /// Transient confirmation toast (e.g. after saving a screenshot).
     @State private var sessionToast: String?
     @State private var sessionToastIsError = false
@@ -91,7 +89,6 @@ struct MacRemoteSessionView: View {
     /// Prevents App Nap and idle display sleep while actively viewing a live Mac session.
     @State private var sessionActivity: NSObjectProtocol?
     @State private var isCompactToolbar = true
-    @State private var showsConnectionDetails = false
     @State private var showsKeyboardHelp = false
     @State private var showsQualitySettings = false
 
@@ -314,7 +311,7 @@ struct MacRemoteSessionView: View {
 
     var body: some View {
         sessionSurface
-        .toolbar { sessionWindowToolbar.compactSessionChrome() }
+        .toolbar { sessionBar }
         .focusedSceneValue(\.remoteDisplayMode, $preferences.displayModeRaw)
         .focusedSceneValue(\.keepsDisplayShortcutsLocal, preferences.keepsDisplayShortcutsLocal)
         .focusedSceneValue(\.cycleRemoteDisplay, cycleRemoteDisplayHandler)
@@ -384,13 +381,6 @@ struct MacRemoteSessionView: View {
                 keepsDisplayShortcutsLocal: $preferences.keepsDisplayShortcutsLocal,
                 systemShortcutCaptureEnabled: $preferences.systemShortcutCaptureEnabled
             )
-        }
-        .overlay(alignment: .bottomLeading) {
-            if environment.showsStatsOverlay && !showsAppBrowser {
-                SessionToolbarLiveStats(framesPerSecond: statsVM.metrics.framesPerSecond,
-                    latencyMs: statsVM.metrics.latencyMs, bitrateKbps: statsVM.metrics.bitrateKbps)
-                    .padding(12).allowsHitTesting(false)
-            }
         }
         .overlay(alignment: .bottom) {
             if let sessionToast {
@@ -632,100 +622,119 @@ struct MacRemoteSessionView: View {
         }
     }
 
-    // MARK: - Window toolbar (native title-bar chrome)
+    // MARK: - Session bar
 
-    @ToolbarContentBuilder
-    private var sessionWindowToolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Button { showsConnectionDetails.toggle() } label: {
-                SessionToolbarStatusPill(hostName: hostDisplayName,
-                    qualityColor: inputReadiness == .reconnecting ? .orange : networkQualityColor,
-                    qualityLabel: inputReadiness == .reconnecting ? "Reconnecting" : coordinator.activeQualityPreset.rawValue.capitalized,
-                    differentiateWithoutColor: differentiateWithoutColor)
-                    .frame(maxWidth: isCompactToolbar ? 170 : 220)
-            }
-            .buttonStyle(.plain)
-            .help("Connection details")
-            .popover(isPresented: $showsConnectionDetails) {
-                MacConnectionDetails(hostName: hostDisplayName,
-                    transportConnected: coordinator.phase == .receiving || coordinator.phase == .waitingForMedia,
-                    receivingVideo: rendererVM.isReceiving, readiness: inputReadiness,
-                    keyboardFocused: keyboardFocused, unavailable: unavailableFeatures)
+    private var sessionBar: some ToolbarContent {
+        MacSessionBar(
+            hostName: hostDisplayName,
+            tone: connectionTone,
+            status: connectionStatus,
+            details: MacConnectionDetails(
+                hostName: hostDisplayName,
+                transportConnected: coordinator.phase == .receiving || coordinator.phase == .waitingForMedia,
+                receivingVideo: rendererVM.isReceiving, readout: statsReadout(withBitrate: true), readiness: inputReadiness,
+                keyboardFocused: keyboardFocused, unavailable: unavailableFeatures),
+            sourceTitle: showsAppSource ? "App" : "Desktop",
+            sourceSymbol: showsAppSource ? "macwindow" : "display",
+            sourceDisabled: displayLayoutVM.isSwitchingDisplay,
+            displayModeRaw: $preferences.displayModeRaw,
+            viewOnly: viewOnlyBinding,
+            showsStats: $environment.showsStatsOverlay,
+            quickActionID: $preferences.quickActionID,
+            actions: sessionActions,
+            canSendInput: inputReadiness.canSendInput,
+            sendKey: { key in
+                guard inputReadiness.canSendInput else { return }
+                inputController.keyPress(keyCode: key.keyCode, modifiers: key.modifiers)
+            },
+            showKeyboardHelp: { showsKeyboardHelp = true },
+            isCompact: isCompactToolbar,
+            onEnd: { Task { await coordinator.endSession() } }
+        ) { sourceMenu }
+    }
+
+    private var showsAppSource: Bool {
+        isAppStreamingOnlyHost || appStream.streamedWindow != nil || showsAppBrowser
+    }
+
+    private var connectionTone: MacStatusTone {
+        guard inputReadiness != .reconnecting else { return .attention }
+        switch statsVM.quality {
+        case .excellent, .good: return .live
+        case .fair, .poor, .reconnecting: return .attention
+        }
+    }
+
+    /// The bar's second line: what is happening, or the live numbers.
+    private var connectionStatus: String {
+        if inputReadiness == .reconnecting { return "Reconnecting" }
+        if showsAppBrowser { return "Choosing an app" }
+        if !activeVideoRenderer.hasDecodedFrame { return "Waiting for video" }
+        let isWeak = statsVM.quality == .poor
+        guard environment.showsStatsOverlay else {
+            return isWeak ? "Weak connection" : ""
+        }
+        return (isWeak ? "Weak · " : "") + statsReadout(withBitrate: false)
+    }
+
+    private func statsReadout(withBitrate: Bool) -> String {
+        let metrics = statsVM.metrics
+        return [
+            metrics.framesPerSecond.map { "\(Int($0.rounded())) fps" },
+            metrics.latencyMs.map { "\(Int($0.rounded())) ms" },
+            withBitrate ? metrics.bitrateKbps.map { "\(Int(($0 / 1_000).rounded())) Mb/s" } : nil
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var sourceMenu: some View {
+        if isAppStreamingOnlyHost {
+            Text("Desktop requires an updated Vamp Sync host.")
+        } else {
+            Section("Displays") {
+                let availableDisplays = desktopDisplays.isEmpty ? displayLayoutVM.displays : desktopDisplays
+                ForEach(availableDisplays) { display in
+                    let isSelected = !showsAppBrowser
+                        && appStream.streamedWindow == nil
+                        && displayLayoutVM.selectedDisplayID == display.id
+                    Toggle(isOn: Binding(get: { isSelected }, set: { _ in requestDesktop(to: display.id) })) {
+                        Label(display.name, systemImage: "display")
+                        Text(verbatim: "\(Int(display.pixelSize.width)) × \(Int(display.pixelSize.height))")
+                    }
+                    .disabled(isSelected && !multiActive)
+                }
+                if availableDisplays.count > 1,
+                   !showsAppBrowser,
+                   appStream.streamedWindow == nil,
+                   coordinator.negotiatedCapabilities?.supportsMultiDisplay == true {
+                    Toggle(isOn: Binding(get: { multiActive }, set: { _ in toggleMultiDisplay() })) {
+                        Label("Show All Displays", systemImage: "rectangle.on.rectangle")
+                    }
+                }
             }
         }
-        ToolbarItem(placement: .primaryAction) {
-            Menu {
-                if !isAppStreamingOnlyHost {
-                    let availableDisplays = desktopDisplays.isEmpty ? displayLayoutVM.displays : desktopDisplays
-                    ForEach(availableDisplays) { display in
-                        let isSelected = !showsAppBrowser
-                            && appStream.streamedWindow == nil
-                            && displayLayoutVM.selectedDisplayID == display.id
-                        Button { requestDesktop(to: display.id) } label: {
-                            Label(display.name, systemImage: isSelected ? "checkmark" : "display")
-                        }
-                        .disabled(isSelected && !multiActive)
-                    }
-                    if availableDisplays.count > 1,
-                       !showsAppBrowser,
-                       appStream.streamedWindow == nil,
-                       coordinator.negotiatedCapabilities?.supportsMultiDisplay == true {
-                        Divider()
-                        Button(action: toggleMultiDisplay) {
-                            Label(multiActive ? "Show One Display" : "Show All Displays",
-                                  systemImage: multiActive ? "rectangle.on.rectangle.fill" : "rectangle.on.rectangle")
-                        }
-                    }
-                    Divider()
-                } else {
-                    Text("Desktop requires an updated Vamp Sync host.")
-                    Divider()
-                }
-                if coordinator.negotiatedCapabilities?.supportsAppStreaming == true {
-                    Button("Choose an app…", action: browseApps)
-                        .keyboardShortcut("a", modifiers: [.control, .option])
-                }
+        if coordinator.negotiatedCapabilities?.supportsAppStreaming == true {
+            Section("App Window") {
+                Button(action: browseApps) { Label("Choose an App…", systemImage: "macwindow") }
+                    .keyboardShortcut("a", modifiers: [.control, .option])
                 if appStream.streamedWindow != nil, appStream.supportsAdaptiveSizing {
-                    Divider()
-                    Menu("Window Size") {
-                        Button {
-                            appStream.setSizingMode(.adaptive)
-                        } label: {
-                            Label("Adaptive resize", systemImage: appStream.sizingMode == .adaptive ? "checkmark" : "rectangle.arrowtriangle.2.inward")
-                        }
-                        Button {
-                            appStream.setSizingMode(.original)
-                        } label: {
-                            Label("Original Size", systemImage: appStream.sizingMode == .original ? "checkmark" : "1.magnifyingglass")
-                        }
+                    Picker(selection: Binding(get: { appStream.sizingMode }, set: { appStream.setSizingMode($0) })) {
+                        Text("Follow This Window").tag(AppWindowSizingMode.adaptive)
+                        Text("Original Size").tag(AppWindowSizingMode.original)
+                    } label: {
+                        Label("Window Size", systemImage: "rectangle.arrowtriangle.2.inward")
                     }
                 }
-            } label: {
-                Label(isAppStreamingOnlyHost || appStream.streamedWindow != nil || showsAppBrowser ? "App" : "Desktop",
-                      systemImage: isAppStreamingOnlyHost || appStream.streamedWindow != nil || showsAppBrowser ? "macwindow" : "display")
-                    .font(.system(size: 12))
             }
-            .menuStyle(.borderlessButton)
-            .disabled(displayLayoutVM.isSwitchingDisplay)
-            .help("Choose the full desktop or an application window")
         }
-        ToolbarItem(placement: .primaryAction) { sessionToolbarDisplaySizingMenu }
-        ToolbarItem(placement: .primaryAction) {
-            MacSessionAccessButton(viewOnly: viewOnlyBinding,
-                readiness: inputReadiness, keyboardFocused: keyboardFocused)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            MacSessionToolsMenu(actions: sessionActions, canSendInput: inputReadiness.canSendInput,
-                sendKey: { key in
-                    guard inputReadiness.canSendInput else { return }
-                    inputController.keyPress(keyCode: key.keyCode, modifiers: key.modifiers)
-                }, showKeyboardHelp: { showsKeyboardHelp = true }, showsStats: $environment.showsStatsOverlay, quickActionID: $preferences.quickActionID)
-        }
-        if !isCompactToolbar, let quick = sessionActions.first(where: { $0.id == preferences.quickActionID }) {
-            ToolbarItem(placement: .primaryAction) { MacSessionQuickAction(action: quick) }
-        }
-        ToolbarItem(placement: .primaryAction) {
-            SessionToolbarDisconnectButton { Task { await coordinator.endSession() } }
+        Section("This Window") {
+            Button {
+                displayMode == .actualSize ? resizeWindowToActualSize() : matchWindowToDisplay()
+            } label: {
+                Label("Match Window to Display", systemImage: "aspectratio")
+            }
+            .disabled(rendererVM.frameSize == nil)
+            Toggle(isOn: $floatsOnTop) { Label("Float on Top", systemImage: "square.2.layers.3d.top.filled") }
         }
     }
 
@@ -756,39 +765,39 @@ struct MacRemoteSessionView: View {
                   perform: togglePictureInPicture)
         ]
         if effectiveClipboardEnabled && MacDistributionPolicy.allowsRemoteChanges {
-            actions.append(.init(id: "pasteClipboard", title: "Paste Clipboard to Host (⌘V)", symbol: "doc.on.clipboard.fill",
-                enabled: inputReadiness.canSendInput, perform: {
+            actions.append(.init(id: "pasteClipboard", title: "Paste on Remote Mac", symbol: "doc.on.clipboard.fill",
+                section: .clipboard, enabled: inputReadiness.canSendInput, perform: {
                     pasteClipboardToHost()
                 }))
-            actions.append(.init(id: "sendClipboard", title: "Send Clipboard to Host", symbol: "doc.on.clipboard",
-                enabled: inputReadiness.canSendInput, shortcut: "v", perform: {
+            actions.append(.init(id: "sendClipboard", title: "Send Clipboard", symbol: "doc.on.clipboard",
+                section: .clipboard, enabled: inputReadiness.canSendInput, shortcut: "v", perform: {
                     guard inputReadiness.canSendInput else { return }; clipboardSync.pushToHost()
                 }))
             // Fetch Clipboard depends on dataChannelReady (not video readiness or View Only).
-            actions.append(.init(id: "fetchClipboard", title: "Fetch Clipboard from Host", symbol: "clipboard",
-                enabled: dataChannelReady, shortcut: "c", perform: {
+            actions.append(.init(id: "fetchClipboard", title: "Get Clipboard", symbol: "clipboard",
+                section: .clipboard, enabled: dataChannelReady, shortcut: "c", perform: {
                     guard dataChannelReady else { return }; clipboardSync.requestFromHost()
                 }))
         }
         if MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "missionControl", title: "Mission Control", symbol: "macwindow.on.rectangle",
-                enabled: inputReadiness.canSendInput, perform: {
+                section: .remoteMac, enabled: inputReadiness.canSendInput, perform: {
                     _ = coordinator.sendShortcut(.missionControl)
                 }))
             actions.append(.init(id: "spaceLeft", title: "Previous Desktop", symbol: "chevron.left.2",
-                enabled: inputReadiness.canSendInput, perform: {
+                section: .remoteMac, enabled: inputReadiness.canSendInput, perform: {
                     _ = coordinator.sendShortcut(.spaceLeft)
                 }))
             actions.append(.init(id: "spaceRight", title: "Next Desktop", symbol: "chevron.right.2",
-                enabled: inputReadiness.canSendInput, perform: {
+                section: .remoteMac, enabled: inputReadiness.canSendInput, perform: {
                     _ = coordinator.sendShortcut(.spaceRight)
                 }))
-            actions.append(.init(id: "lockMac", title: "Lock Remote Mac", symbol: "lock",
-                enabled: inputReadiness.canSendInput, perform: {
+            actions.append(.init(id: "lockMac", title: "Lock", symbol: "lock",
+                section: .remoteMac, enabled: inputReadiness.canSendInput, perform: {
                     _ = coordinator.sendShortcut(.lockScreen)
                 }))
-            actions.append(.init(id: "sleepMac", title: "Put Remote Mac to Sleep", symbol: "moon.zzz",
-                enabled: coordinator.phase == .receiving, perform: {
+            actions.append(.init(id: "sleepMac", title: "Sleep", symbol: "moon.zzz",
+                section: .remoteMac, enabled: coordinator.phase == .receiving, perform: {
                     if coordinator.sendShortcut(.sleepMac) {
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(600))
@@ -798,128 +807,33 @@ struct MacRemoteSessionView: View {
                 }))
         }
         actions.append(.init(id: "screenshot", title: "Save Screenshot…", symbol: "camera",
-            enabled: activeVideoRenderer.hasDecodedFrame, shortcut: "s", perform: captureScreenshot))
+            section: .picture, shortTitle: "Screenshot", enabled: activeVideoRenderer.hasDecodedFrame, shortcut: "s", perform: captureScreenshot))
         actions.append(.init(id: "shareScreenshot", title: "Share Screenshot…", symbol: "square.and.arrow.up",
-            enabled: activeVideoRenderer.hasDecodedFrame, perform: shareScreenshot))
+            section: .share, enabled: activeVideoRenderer.hasDecodedFrame, perform: shareScreenshot))
         // File Transfer depends on dataChannelReady (works during video stall or View Only).
         if fileTransferEnabled && MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "file", title: "Send Files…", symbol: "arrow.up.doc",
-                enabled: dataChannelReady, perform: {
+                section: .share, shortTitle: "Send Files", enabled: dataChannelReady, perform: {
                     guard dataChannelReady else { return }; presentSendFilePicker()
                 }))
         }
         // Terminal Mode depends on dataChannelReady (works during video stall or View Only).
         if coordinator.negotiatedCapabilities?.supportsTerminal == true && MacDistributionPolicy.allowsRemoteChanges {
             actions.append(.init(id: "terminal", title: "Open Terminal…", symbol: "terminal",
-                enabled: dataChannelReady, shortcut: "t", perform: { isTerminalPresented = true }))
+                section: .remoteMac, shortTitle: "Terminal", enabled: dataChannelReady, shortcut: "t", perform: { isTerminalPresented = true }))
         }
         // Screen AI reads the current frame and proposes a plan. Running that plan is
         // gated inside MacScreenAIView by `canRunPlan` (false in View Only / locked),
         // so the read-only viewer stays available in App Store builds too.
         actions.append(.init(id: "screenAI", title: "Screen AI…", symbol: "sparkles",
-            enabled: activeVideoRenderer.hasDecodedFrame, perform: { showScreenAI = true }))
+            section: .picture, shortTitle: "Screen AI", enabled: activeVideoRenderer.hasDecodedFrame, perform: { showScreenAI = true }))
         if coordinator.negotiatedCapabilities?.supportsAudio == true {
             actions.append(.init(id: "audio", title: audioRenderer.isMuted ? "Unmute Remote Audio" : "Mute Remote Audio",
                 symbol: audioRenderer.isMuted ? "speaker.slash" : "speaker.wave.2", perform: { audioRenderer.isMuted.toggle() }))
         }
-        actions.append(.init(id: "exportSupportBundle", title: "Export Support Bundle…", symbol: "square.and.arrow.up",
-            enabled: true, perform: exportSupportBundle))
+        actions.append(.init(id: "exportSupportBundle", title: "Export Support Bundle…", symbol: "lifepreserver",
+            section: .share, enabled: true, perform: exportSupportBundle))
         return actions
-    }
-
-    /// First-class Fit Display control. Kept as its own toolbar item so its
-    /// help tag cannot leak onto Screen AI (AppKit collapses `.help` when
-    /// several buttons share one `ToolbarItem`).
-    private var sessionToolbarDisplaySizingMenu: some View {
-        Menu {
-            Button {
-                preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.fitDisplay.rawValue
-            } label: {
-                Label("Fit Display", systemImage: displayMode == .fitDisplay ? "checkmark" : "rectangle.inset.filled")
-            }
-
-            Button {
-                preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.fillScreen.rawValue
-            } label: {
-                Label("Fill Window", systemImage: displayMode == .fillScreen ? "checkmark" : "arrow.up.left.and.arrow.down.right")
-            }
-
-            Button {
-                preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.actualSize.rawValue
-            } label: {
-                Label("Actual Size", systemImage: displayMode == .actualSize ? "checkmark" : "1.magnifyingglass")
-            }
-
-            Divider()
-
-            Button {
-                if displayMode == .actualSize {
-                    resizeWindowToActualSize()
-                } else {
-                    matchWindowToDisplay()
-                }
-            } label: {
-                Label("Match Window to Display", systemImage: "aspectratio")
-            }
-            .disabled(rendererVM.frameSize == nil)
-            .help(displayMode == .actualSize
-                  ? "Resize the window so the stream renders 1:1"
-                  : "Resize the window to the display's aspect ratio")
-
-            Divider()
-
-            Button {
-                floatsOnTop.toggle()
-            } label: {
-                Label(
-                    floatsOnTop ? "Exit Float on Top" : "Float Window on Top",
-                    systemImage: floatsOnTop ? "pip.exit" : "pip.enter"
-                )
-            }
-            .help("Keep this remote Mac window floating above other apps across Spaces (⌃⌘P)")
-        } label: {
-            SessionToolbarToggleLabel(
-                title: isCompactToolbar ? compactDisplaySizingTitle : displaySizingTitle,
-                systemImage: displaySizingSymbol,
-                isActive: displayMode != .fitDisplay
-            )
-        }
-        .menuStyle(.borderlessButton)
-        .help(displaySizingHelp)
-        .accessibilityLabel("Remote display sizing")
-        .accessibilityValue(displaySizingTitle)
-    }
-
-    private var compactDisplaySizingTitle: String {
-        switch displayMode {
-        case .fitDisplay: "Fit"
-        case .fillScreen: "Fill"
-        case .actualSize: "1:1"
-        }
-    }
-
-    private var displaySizingTitle: String {
-        switch displayMode {
-        case .fitDisplay: return "Fit Display"
-        case .fillScreen: return "Fill Window"
-        case .actualSize: return "Actual Size"
-        }
-    }
-
-    private var displaySizingSymbol: String {
-        switch displayMode {
-        case .fitDisplay: return "rectangle.inset.filled"
-        case .fillScreen: return "arrow.up.left.and.arrow.down.right"
-        case .actualSize: return "1.magnifyingglass"
-        }
-    }
-
-    private var displaySizingHelp: String {
-        switch displayMode {
-        case .fitDisplay: return "Fit Display — show the whole remote screen"
-        case .fillScreen: return "Fill Window — edges may be cropped"
-        case .actualSize: return "Actual Size — 1:1 remote pixels"
-        }
     }
 
     private var appStreamedAppName: String? {
@@ -1174,7 +1088,7 @@ struct MacRemoteSessionView: View {
             HStack(spacing: 12) {
                 Button("Retry Now") { reconnectCoordinator.retryNow() }
                     .buttonStyle(.borderedProminent)
-                Button("Disconnect", role: .destructive) {
+                Button("End Session", role: .destructive) {
                     reconnectCoordinator.cancelReconnect()
                 }
                 .buttonStyle(.bordered)
@@ -1188,15 +1102,6 @@ struct MacRemoteSessionView: View {
             isInteractive: true
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var networkQualityColor: Color {
-        switch statsVM.quality {
-        case .excellent, .good: return .green
-        case .fair: return .yellow
-        case .poor: return .red
-        case .reconnecting: return .orange
-        }
     }
 
     // MARK: - Session lifecycle
@@ -2202,226 +2107,6 @@ struct MacRemoteSessionView: View {
     }
 }
 
-// MARK: - Session toolbar chrome
-
-struct SessionToolbarStatusPill: View {
-    let hostName: String
-    let qualityColor: Color
-    let qualityLabel: String
-    let differentiateWithoutColor: Bool
-
-    /// Every other control in the window desaturates when the window loses key;
-    /// a fully saturated status dot in an inactive window reads as the only live
-    /// thing on screen.
-    @Environment(\.controlActiveState) private var controlActiveState
-
-    private var isWindowActive: Bool { controlActiveState != .inactive }
-
-    private var dotColor: Color {
-        isWindowActive ? qualityColor : Color.secondary
-    }
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Circle().fill(dotColor).frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            Text(hostName)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .padding(.horizontal, 4)
-        .frame(height: 24)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Connection status")
-        .accessibilityValue("\(hostName), \(qualityLabel)")
-        .help("\(hostName) · \(qualityLabel) — Connection details")
-    }
-}
-
-struct SessionToolbarLiveStats: View {
-    let framesPerSecond: Double?
-    let latencyMs: Double?
-    let bitrateKbps: Double?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            SessionToolbarMetric(
-                label: "FPS",
-                value: framesPerSecond?.formatted(.number.precision(.fractionLength(0))) ?? "—"
-            )
-            SessionToolbarMetric(
-                label: "Latency",
-                value: latencyMs.map {
-                    "\($0.formatted(.number.precision(.fractionLength(0)))) ms"
-                } ?? "—"
-            )
-            SessionToolbarMetric(
-                label: "Bitrate",
-                value: bitrateKbps.map {
-                    "\(($0 / 1_000).formatted(.number.precision(.fractionLength(1)))) Mbps"
-                } ?? "—"
-            )
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .sessionToolbarClusterChrome()
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Connection statistics")
-    }
-}
-
-struct SessionToolbarMetric: View {
-    let label: LocalizedStringKey
-    let value: String
-
-    var body: some View {
-        VStack(spacing: 1) {
-            Text(label)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct SessionToolbarIconLabel: View {
-    let systemImage: String
-    var isActive: Bool = false
-
-    var body: some View {
-        Image(systemName: systemImage)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(0.85))
-            .frame(width: 28, height: 28)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
-struct SessionToolbarToggleLabel: View {
-    /// Nil renders icon-only. State toggles carry their meaning in the symbol
-    /// and tint; spelling every one out blew the toolbar past the window width,
-    /// which pushed items into AppKit's overflow menu where these custom views
-    /// render poorly. Mode indicators (display sizing) keep their title.
-    let title: String?
-    let systemImage: String
-    var isActive: Bool = false
-
-    init(title: String? = nil, systemImage: String, isActive: Bool = false) {
-        self.title = title
-        self.systemImage = systemImage
-        self.isActive = isActive
-    }
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: systemImage)
-                .font(.system(size: 11, weight: .semibold))
-            if let title {
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, title == nil ? 7 : 9)
-        .frame(minHeight: 28)
-        .contentShape(Capsule())
-    }
-}
-
-struct SessionToolbarDisconnectButton: View {
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: "power")
-                Text("Disconnect")
-            }
-                .font(.system(size: 12))
-                .padding(.horizontal, 4)
-                .frame(height: 26)
-        }
-        .buttonStyle(.plain)
-        .help("Disconnect from host")
-        .accessibilityLabel("Disconnect from host")
-        .accessibilityHint("Ends the remote session")
-    }
-}
-
-struct SessionToolbarIconButtonStyle: ButtonStyle {
-    var active: Bool = false
-    @State private var hovering = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(backgroundFill(pressed: configuration.isPressed))
-            }
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .animation(MacBrand.motion(.easeOut(duration: 0.12)), value: configuration.isPressed)
-            .onHover { hovering = $0 }
-    }
-
-    private func backgroundFill(pressed: Bool) -> Color {
-        if active { return Color.accentColor.opacity(0.18) }
-        if pressed { return Color.primary.opacity(0.12) }
-        if hovering { return Color.primary.opacity(0.08) }
-        return .clear
-    }
-}
-
-struct SessionToolbarToggleButtonStyle: ButtonStyle {
-    var active: Bool = false
-    @State private var hovering = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.82))
-            .background {
-                Capsule(style: .continuous)
-                    .fill(backgroundFill(pressed: configuration.isPressed))
-            }
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        active ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.06),
-                        lineWidth: 0.5
-                    )
-            }
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(MacBrand.motion(.easeOut(duration: 0.12)), value: configuration.isPressed)
-            .animation(MacBrand.motion(.easeOut(duration: 0.12)), value: active)
-            .onHover { hovering = $0 }
-    }
-
-    private func backgroundFill(pressed: Bool) -> Color {
-        if active { return Color.accentColor.opacity(0.16) }
-        if pressed { return Color.primary.opacity(0.1) }
-        if hovering { return Color.primary.opacity(0.06) }
-        return Color.primary.opacity(0.03)
-    }
-}
-
-extension View {
-    func sessionToolbarClusterChrome() -> some View {
-        self
-            .background {
-                Capsule(style: .continuous)
-                    .fill(.quaternary.opacity(0.55))
-            }
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
-    }
-}
-
 /// Whether a window contains this session's video surface.
 private func macWindowHostsRemoteStream(_ window: NSWindow) -> Bool {
     func contains(_ view: NSView) -> Bool {
@@ -2433,19 +2118,21 @@ private func macWindowHostsRemoteStream(_ window: NSWindow) -> Bool {
 
 // MARK: - Local View-Only markup annotations
 
-private struct MacLocalMarkupStroke: Identifiable {
+struct MacLocalMarkupStroke: Identifiable {
     let id = UUID()
     var color: Color
     var points: [CGPoint]
 }
 
-private struct MacLocalMarkupOverlay: View {
+struct MacLocalMarkupOverlay: View {
     @Binding var strokes: [MacLocalMarkupStroke]
     @Binding var strokeColor: Color
     let onDone: () -> Void
 
     @State private var currentPoints: [CGPoint] = []
-    private let palette: [Color] = [.red, .yellow, .cyan, .white]
+    private let palette: [(name: String, color: Color)] = [
+        ("Red", .red), ("Yellow", .yellow), ("Cyan", .cyan), ("White", .white)
+    ]
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -2470,46 +2157,71 @@ private struct MacLocalMarkupOverlay: View {
                     }
             )
 
-            HStack(spacing: 10) {
-                Text("Local Markup")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                Divider().frame(height: 16).opacity(0.35)
-                ForEach(Array(palette.enumerated()), id: \.offset) { _, color in
-                    Button {
-                        strokeColor = color
-                    } label: {
-                        Circle()
-                            .fill(color)
-                            .frame(width: 16, height: 16)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(.white, lineWidth: strokeColor == color ? 2 : 0.5)
-                            )
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Markup")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("ONLY ON THIS MAC")
+                        .font(MacBrand.mono(9))
+                        .foregroundStyle(.secondary)
+                }
+                Divider().frame(height: 22)
+                HStack(spacing: 6) {
+                    ForEach(palette, id: \.name) { ink in
+                        inkButton(ink.name, ink.color)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Markup color")
                 }
-                Divider().frame(height: 16).opacity(0.35)
-                Button("Undo") {
-                    _ = strokes.popLast()
-                }
-                .disabled(strokes.isEmpty)
-                Button("Clear") {
-                    strokes.removeAll()
+                Divider().frame(height: 22)
+                HStack(spacing: 2) {
+                    toolButton("Undo", symbol: "arrow.uturn.backward") { _ = strokes.popLast() }
+                        .keyboardShortcut("z", modifiers: .command)
+                    toolButton("Clear All", symbol: "trash") { strokes.removeAll() }
                 }
                 .disabled(strokes.isEmpty)
                 Button("Done", action: onDone)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(MacCapsuleButtonStyle(kind: .primary))
+                    .keyboardShortcut(.escape, modifiers: [])
             }
-            .controlSize(.small)
-            .padding(.horizontal, 14)
+            .padding(.leading, 18)
+            .padding(.trailing, 8)
             .padding(.vertical, 8)
-            .macGlassSurface(in: Capsule(), isInteractive: true)
-            .environment(\.colorScheme, .dark)
+            .fixedSize()
+            .sessionControlSurface(in: Capsule())
             .padding(.bottom, 22)
         }
         .ignoresSafeArea()
+    }
+
+    /// The chosen ink wears a ring, the way Markup shows it on iPhone.
+    private func inkButton(_ name: String, _ color: Color) -> some View {
+        let isSelected = strokeColor == color
+        return Button {
+            strokeColor = color
+        } label: {
+            Circle()
+                .fill(color)
+                .frame(width: 16, height: 16)
+                .padding(3)
+                .overlay(Circle().strokeBorder(.white, lineWidth: isSelected ? 2 : 0))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel("\(name) ink")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func toolButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 30, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(strokes.isEmpty ? 0.4 : 1)
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     private func draw(points: [CGPoint], color: Color, in context: inout GraphicsContext) {

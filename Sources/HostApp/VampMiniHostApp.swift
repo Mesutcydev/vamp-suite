@@ -399,70 +399,79 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
 
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu(title: "\(VampProductIdentity.syncName)")
-        addMenuItem("Open \(VampProductIdentity.syncName)", action: #selector(openPopover), to: menu)
+        addMenuItem("Open \(VampProductIdentity.syncName)", symbol: "menubar.arrow.up.rectangle", subtitle: statusMenuTitle,
+                    action: #selector(openPopover), to: menu)
 
-        let status = NSMenuItem(title: "Status: \(statusMenuTitle)", action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        menu.addItem(status)
-        menu.addItem(.separator())
+        addSection("This Mac", to: menu)
+        addMenuItem(isRuntimeActive ? "Stop Host" : "Start Host", symbol: isRuntimeActive ? "stop.fill" : "play.fill",
+                    action: #selector(toggleRuntime), to: menu)
+        addMenuItem("Restart Host", symbol: "arrow.clockwise", action: #selector(restartRuntime), to: menu)
 
-        addMenuItem(isRuntimeActive ? "Stop Host" : "Start Host", action: #selector(toggleRuntime), to: menu)
-        addMenuItem("Restart Host", action: #selector(restartRuntime), to: menu)
-        menu.addItem(.separator())
+        addSection("Pairing", to: menu)
+        addMenuItem("Copy Address", symbol: "network",
+                    subtitle: localIPv4AddressForPairing().map { "\($0):\(RemoteDesktopConstants.defaultSignalingPort)" },
+                    action: #selector(copyPairingAddress), to: menu)
+        addMenuItem("Copy Fingerprint", symbol: "checkmark.shield",
+                    subtitle: (environment?.hostIdentity.publicKeyFingerprint).map { vampSyncMenuChunks($0).prefix(3).joined(separator: " ") + " …" },
+                    action: #selector(copyHostFingerprint), to: menu)
 
-        addMenuItem("Copy Pairing Address", action: #selector(copyPairingAddress), to: menu)
-        addMenuItem("Copy Host Fingerprint", action: #selector(copyHostFingerprint), to: menu)
-        menu.addItem(.separator())
-
-        addMenuItem("Screen Recording Settings…", action: #selector(openScreenRecordingSettings), to: menu)
-        #if VAMP_APP_STORE
-        addMenuItem("Get the Full-Control Website Edition…", action: #selector(openWebsiteEdition), to: menu)
-        #endif
+        addSection("Access", to: menu)
+        let missing = Set(environment?.permissionsViewModel.blockers.map(\.kind) ?? [])
+        addMenuItem("Screen Recording…", symbol: "record.circle", badge: missing.contains(.screenRecording) ? "Needed" : nil,
+                    action: #selector(openScreenRecordingSettings), to: menu)
         if environment?.runtimePolicy.canRequestAccessibilityPermission == true {
-            addMenuItem("Accessibility Settings…", action: #selector(openAccessibilitySettings), to: menu)
+            addMenuItem("Accessibility…", symbol: "accessibility", badge: missing.contains(.accessibility) ? "Needed" : nil,
+                        action: #selector(openAccessibilitySettings), to: menu)
         }
         // Terminal Mode is carried over from an older Vamp Host install, so it can be on without
         // anything in this app saying so. Show it, and let it be switched.
         if environment?.runtimePolicy.supportsTerminalSessions == true {
-            let terminalMode = NSMenuItem(
-                title: "Terminal Mode (Safari terminal and Chat)",
-                action: #selector(toggleTerminalMode),
-                keyEquivalent: ""
-            )
-            terminalMode.target = self
-            terminalMode.state = environment?.terminalModeEnabled == true ? .on : .off
-            menu.addItem(terminalMode)
+            addMenuItem("Terminal Mode", symbol: "terminal", subtitle: "Safari terminal and Chat",
+                        action: #selector(toggleTerminalMode), to: menu)
+                .state = environment?.terminalModeEnabled == true ? .on : .off
         }
         // Apps that predate the signed key exchange send their session token unsealed. Accepted by
         // default so no installed app stops working; switch off once every device is updated.
-        let olderApps = NSMenuItem(
-            title: "Allow Older Vamp Apps (unsealed token)",
-            action: #selector(toggleLegacyClients),
-            keyEquivalent: ""
-        )
-        olderApps.target = self
-        olderApps.state = HostSessionTokenPolicy.acceptsLegacyPlaintextToken ? .on : .off
-        menu.addItem(olderApps)
+        addMenuItem("Allow Older Vamp Apps", symbol: "clock.arrow.circlepath", subtitle: "Accepts an unsealed token",
+                    action: #selector(toggleLegacyClients), to: menu)
+            .state = HostSessionTokenPolicy.acceptsLegacyPlaintextToken ? .on : .off
         menu.addItem(.separator())
 
-        let checkForUpdates = NSMenuItem(title: VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
-        checkForUpdates.target = self
-        menu.addItem(checkForUpdates)
-        menu.addItem(.separator())
-
-        addMenuItem("Quit \(VampProductIdentity.syncName)", action: #selector(quitApp), keyEquivalent: "q", to: menu)
+        #if VAMP_APP_STORE
+        addMenuItem("Get the Full-Control Website Edition…", symbol: "arrow.up.right.square", action: #selector(openWebsiteEdition), to: menu)
+        #endif
+        addMenuItem(VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…", symbol: "arrow.down.circle",
+                    action: #selector(checkForUpdatesFromMenu), to: menu)
+        addMenuItem("Quit \(VampProductIdentity.syncName)", symbol: "power", action: #selector(quitApp), keyEquivalent: "q", to: menu)
         return menu
     }
 
+    private func addSection(_ title: String, to menu: NSMenu) {
+        menu.addItem(.separator())
+        if #available(macOS 14.0, *) { menu.addItem(.sectionHeader(title: title)) }
+    }
+
+    /// Subtitles need macOS 14.4 and badges macOS 14; older systems show the title alone.
+    @discardableResult
     private func addMenuItem(
         _ title: String,
+        symbol: String,
+        subtitle: String? = nil,
+        badge: String? = nil,
         action: Selector,
         keyEquivalent: String = "",
         to menu: NSMenu
-    ) {
+    ) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
         item.target = self
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        #if compiler(>=6.4) // macOS 27 SDK: menu icons are hidden unless asked for.
+        if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
+        #endif
+        if #available(macOS 14.4, *) { item.subtitle = subtitle }
+        if #available(macOS 14.0, *), let badge { item.badge = NSMenuItemBadge(string: badge) }
         menu.addItem(item)
+        return item
     }
 
     private var isRuntimeActive: Bool {
@@ -1644,51 +1653,62 @@ private struct VampSyncCompanionPopover: View {
 
     // MARK: Settings menu
 
-    /// The old footer menu content, unchanged, with the build label and the
-    /// Start/Stop host and Access… actions added on top. The "no relay" line
-    /// now lives on the website.
-    @ViewBuilder private var settingsMenu: some View {
-        Button(buildLabel) {}
-            .disabled(true)
-        Button(isRuntimeActive ? "Stop host" : "Start host") {
-            if isRuntimeActive { stop() } else { start() }
+    /// Host, access, updates, look, links, quit. The "no relay" line now lives on the website.
+    private var settingsMenu: some View {
+        Group {
+            Section(buildLabel) {
+                Button { isRuntimeActive ? stop() : start() } label: {
+                    Label(isRuntimeActive ? "Stop Host" : "Start Host", systemImage: isRuntimeActive ? "stop.fill" : "play.fill")
+                }
+                Button { restart() } label: { Label("Restart Host", systemImage: "arrow.clockwise") }
+                Button { Task { await refresh() } } label: { Label("Refresh Status", systemImage: "dot.radiowaves.left.and.right") }
+            }
+            Section("Connections") {
+                Button { page = .access } label: { Label("Access…", systemImage: "hand.raised") }
+                Button { page = .diagnostics } label: { Label("Diagnostics…", systemImage: "stethoscope") }
+                if environment.runtimePolicy.supportsTerminalSessions {
+                    Toggle(isOn: terminalModeBinding) { Label("Terminal Mode", systemImage: "terminal") }
+                }
+                Toggle(isOn: $allowLegacyClients) {
+                    Label("Allow Older Vamp Apps", systemImage: "clock.arrow.circlepath")
+                    Text("Accepts an unsealed token")
+                }
+            }
+            Section("Updates") {
+                Button {
+                    onClose()
+                    updater.checkForUpdates()
+                } label: {
+                    Label(VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…", systemImage: "arrow.down.circle")
+                }
+                .disabled(!updater.canCheckForUpdates)
+                if !VampSyncUpdater.usesStoreUpdates {
+                    Toggle(isOn: Binding(
+                        get: { updater.automaticallyChecksForUpdates },
+                        set: updater.setAutomaticallyChecksForUpdates
+                    )) { Label("Check Automatically", systemImage: "calendar") }
+                }
+            }
+            Section("Appearance") { appearancePicker }
+            Section {
+                Link(destination: VampProductLinks.syncEditions) { Label("Compare Editions", systemImage: "square.on.square") }
+                Link(destination: VampProductLinks.privacy) { Label("Privacy Policy", systemImage: "lock.shield") }
+                Link(destination: VampProductLinks.support) { Label("Support", systemImage: "questionmark.circle") }
+            }
+            Button { NSApp.terminate(nil) } label: { Label("Quit \(VampProductIdentity.syncName)", systemImage: "power") }
         }
-        Button("Access…") { page = .access }
-        Button("Diagnostics…") { page = .diagnostics }
-        Divider()
-        Button("Refresh status") {
-            Task { await refresh() }
-        }
-        Button("Restart host") { restart() }
-        Divider()
-        if environment.runtimePolicy.supportsTerminalSessions {
-            Toggle("Terminal Mode", isOn: terminalModeBinding)
-        }
-        Toggle("Allow Older Vamp Apps (unsealed token)", isOn: $allowLegacyClients)
-        Divider()
-        Button(VampSyncUpdater.usesStoreUpdates ? "App Store Updates…" : "Check for Updates…") {
-            onClose()
-            updater.checkForUpdates()
-        }
-        .disabled(!updater.canCheckForUpdates)
-        if !VampSyncUpdater.usesStoreUpdates {
-            Toggle("Check for updates automatically", isOn: Binding(
-                get: { updater.automaticallyChecksForUpdates },
-                set: updater.setAutomaticallyChecksForUpdates
-            ))
-        }
-        Divider()
-        Picker("Appearance", selection: $appearance) {
+        .labelStyle(.titleAndIcon)
+        .tint(.primary)
+    }
+
+    /// Three icons in a row, as on iPhone; a plain list before macOS 14.
+    @ViewBuilder private var appearancePicker: some View {
+        let picker = Picker("Appearance", selection: $appearance) {
             ForEach(VampSyncAppearance.allCases) { option in
                 Label(option.title, systemImage: option.systemImage).tag(option)
             }
         }
-        Divider()
-        Link("Compare Editions…", destination: VampProductLinks.syncEditions)
-        Link("Privacy Policy…", destination: VampProductLinks.privacy)
-        Link("Support…", destination: VampProductLinks.support)
-        Divider()
-        Button("Quit \(VampProductIdentity.syncName)") { NSApp.terminate(nil) }
+        if #available(macOS 14.0, *) { picker.pickerStyle(.palette) } else { picker.pickerStyle(.inline) }
     }
 
     /// Short version for the Settings row hint, e.g. "4.0.0 · 98".

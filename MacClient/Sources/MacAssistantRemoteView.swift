@@ -19,7 +19,6 @@ struct MacAssistantRemoteView: View {
     @State private var fullControl = true
     @State private var keyboardFocused = false
     @State private var isCompactToolbar = true
-    @State private var showsConnectionDetails = false
     @State private var showsKeyboardHelp = false
     @State private var showsStats = true
     @State private var sessionToast: String?
@@ -30,7 +29,6 @@ struct MacAssistantRemoteView: View {
     @State private var confirmUnencryptedUnlock = false
     @State private var unlockError: String?
     @FocusState private var unlockPasswordFieldFocused: Bool
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @State private var preferences = MacConnectionPreferences()
     @State private var loadedPreferenceKey: String?
 
@@ -158,7 +156,7 @@ struct MacAssistantRemoteView: View {
         }
         .background(Color.black)
         .modifier(MacSessionWidthReader(isCompact: $isCompactToolbar))
-        .toolbar { assistantWindowToolbar(session).compactSessionChrome() }
+        .toolbar { sessionBar(session) }
         .focusedSceneValue(\.remoteDisplayMode, $preferences.displayModeRaw)
         .focusedSceneValue(\.keepsDisplayShortcutsLocal, preferences.keepsDisplayShortcutsLocal)
         .onAppear(perform: loadPreferences)
@@ -171,9 +169,6 @@ struct MacAssistantRemoteView: View {
             MacConnectionPreferenceStore().save(value, for: key)
         }
         .sheet(isPresented: $showsKeyboardHelp) { MacKeyboardHelp(keepsDisplayShortcutsLocal: $preferences.keepsDisplayShortcutsLocal) }
-        .overlay(alignment: .bottomLeading) {
-            if showsStats { assistantLiveStats.padding(12).allowsHitTesting(false) }
-        }
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
                 if let error = input.lastError {
@@ -209,156 +204,81 @@ struct MacAssistantRemoteView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private func assistantWindowToolbar(_ session: MacAssistantSession.ConnectedSession) -> some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Button { showsConnectionDetails.toggle() } label: {
-                SessionToolbarStatusPill(hostName: session.displayName,
-                    qualityColor: renderer.isReceiving ? .green : .orange,
-                    qualityLabel: renderer.isReceiving ? "Assistant" : "Waiting for video",
-                    differentiateWithoutColor: differentiateWithoutColor)
-                    .frame(maxWidth: isCompactToolbar ? 170 : 220)
-            }
-            .buttonStyle(.plain)
-            .help("Connection details")
-            .popover(isPresented: $showsConnectionDetails) {
-                MacConnectionDetails(hostName: session.displayName,
-                    transportConnected: renderer.lastError == nil,
-                    receivingVideo: renderer.isReceiving, readiness: inputReadiness,
-                    keyboardFocused: keyboardFocused,
-                    unavailable: ["Clipboard", "File transfer", "Terminal", "Screen AI", "Remote audio"])
-            }
-        }
-        if let displays = session.status.displays, displays.count > 1 {
-            ToolbarItem(placement: .primaryAction) {
-                Menu("Display") {
+    private func sessionBar(_ session: MacAssistantSession.ConnectedSession) -> some ToolbarContent {
+        MacSessionBar(
+            hostName: session.displayName,
+            tone: renderer.isReceiving ? .live : .attention,
+            status: connectionStatus,
+            details: MacConnectionDetails(
+                hostName: session.displayName,
+                transportConnected: renderer.lastError == nil,
+                receivingVideo: renderer.isReceiving, readout: statsReadout, readiness: inputReadiness,
+                keyboardFocused: keyboardFocused,
+                unavailable: ["Clipboard", "File transfer", "Terminal", "Screen AI", "Remote audio"]),
+            sourceTitle: "Desktop",
+            sourceSymbol: "display",
+            displayModeRaw: $preferences.displayModeRaw,
+            viewOnly: Binding(get: { !fullControl }, set: { fullControl = !$0 }),
+            showsStats: $showsStats,
+            quickActionID: $preferences.quickActionID,
+            actions: sessionActions,
+            canSendInput: inputReadiness.canSendInput,
+            sendKey: { key in
+                guard inputReadiness.canSendInput else { return }
+                input.keyPress(key.assistantKey, modifiers: key.assistantModifiers)
+            },
+            showKeyboardHelp: { showsKeyboardHelp = true },
+            isCompact: isCompactToolbar,
+            onEnd: { model.disconnect() }
+        ) {
+            if let displays = session.status.displays, displays.count > 1 {
+                Section("Displays") {
                     ForEach(displays) { display in
-                        Button(display.name) {
+                        Toggle(isOn: Binding(get: { shownDisplayID(of: displays) == display.id }, set: { _ in
                             guard selectedDisplayID != display.id else { return }
                             input.isEnabled = false
                             renderer.stop()
                             selectedDisplayID = display.id
-                        }
+                        })) { Label(display.name, systemImage: "display") }
                     }
                 }
             }
+            Section("This Window") {
+                Button {
+                    displayMode == .actualSize ? resizeWindowToActualSize() : matchWindowToDisplay()
+                } label: {
+                    Label("Match Window to Display", systemImage: "aspectratio")
+                }
+                .disabled(renderer.geometry == nil)
+            }
         }
-        ToolbarItem(placement: .primaryAction) { displaySizingMenu }
-        ToolbarItem(placement: .primaryAction) {
-            MacSessionAccessButton(viewOnly: Binding(get: { !fullControl }, set: { fullControl = !$0 }),
-                readiness: inputReadiness, keyboardFocused: keyboardFocused)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            MacSessionToolsMenu(actions: sessionActions, canSendInput: inputReadiness.canSendInput,
-                sendKey: { key in
-                    guard inputReadiness.canSendInput else { return }
-                    input.keyPress(key.assistantKey, modifiers: key.assistantModifiers)
-                }, showKeyboardHelp: { showsKeyboardHelp = true }, showsStats: $showsStats, quickActionID: $preferences.quickActionID)
-        }
-        if !isCompactToolbar, let quick = sessionActions.first(where: { $0.id == preferences.quickActionID }) {
-            ToolbarItem(placement: .primaryAction) { MacSessionQuickAction(action: quick) }
-        }
-        ToolbarItem(placement: .primaryAction) {
-            SessionToolbarDisconnectButton { model.disconnect() }
-        }
+    }
+
+    /// Until one is picked the Mac chooses; its picture says where on the desktop it came from.
+    private func shownDisplayID(of displays: [BeetCodeRemoteDisplay]) -> UInt32? {
+        selectedDisplayID ?? displays.first {
+            $0.x == renderer.geometry?.displayX && $0.y == renderer.geometry?.displayY
+        }?.id
+    }
+
+    /// The Assistant transport reports neither latency nor bitrate, so this
+    /// shows only what is actually measured.
+    private var connectionStatus: String {
+        guard renderer.isReceiving else { return "Waiting for video" }
+        guard showsStats, let fps = renderer.framesPerSecond else { return "" }
+        return "\(Int(fps.rounded())) fps"
+    }
+
+    private var statsReadout: String {
+        [
+            renderer.framesPerSecond.map { "\(Int($0.rounded())) fps" },
+            renderer.geometry.map { "\($0.imageWidth)×\($0.imageHeight)" }
+        ].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var sessionActions: [MacSessionAction] {
         [.init(id: "screenshot", title: "Save Screenshot…", symbol: "camera",
-               enabled: renderer.isReceiving, shortcut: "s", perform: captureScreenshot)]
-    }
-
-    private var displaySizingMenu: some View {
-        Menu {
-            Button {
-                preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.fitDisplay.rawValue
-            } label: {
-                Label("Fit Display", systemImage: displayMode == .fitDisplay ? "checkmark" : "rectangle.inset.filled")
-            }
-            Button {
-                preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.fillScreen.rawValue
-            } label: {
-                Label("Fill Window", systemImage: displayMode == .fillScreen ? "checkmark" : "arrow.up.left.and.arrow.down.right")
-            }
-            Button {
-                preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.actualSize.rawValue
-            } label: {
-                Label("Actual Size", systemImage: displayMode == .actualSize ? "checkmark" : "1.magnifyingglass")
-            }
-            Divider()
-            Button {
-                displayMode == .actualSize ? resizeWindowToActualSize() : matchWindowToDisplay()
-            } label: {
-                Label("Match Window to Display", systemImage: "aspectratio")
-            }
-            .disabled(renderer.geometry == nil)
-        } label: {
-            SessionToolbarToggleLabel(
-                title: isCompactToolbar ? compactDisplaySizingTitle : displaySizingTitle,
-                systemImage: displaySizingSymbol,
-                isActive: displayMode != .fitDisplay)
-        }
-        .menuStyle(.borderlessButton)
-        .help(displaySizingHelp)
-        .accessibilityLabel("Remote display sizing")
-        .accessibilityValue(displaySizingTitle)
-    }
-
-    /// The Assistant transport reports neither latency nor bitrate, so this
-    /// shows only what is actually measured. It previously reused the WebRTC
-    /// three-metric cluster with all three values hardcoded to nil, which
-    /// rendered a permanent "— — —" beside a Stats toggle that changed nothing.
-    private var assistantLiveStats: some View {
-        HStack(spacing: 12) {
-            SessionToolbarMetric(
-                label: "FPS",
-                value: renderer.framesPerSecond
-                    .map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "—"
-            )
-            SessionToolbarMetric(
-                label: "Stream",
-                value: renderer.geometry
-                    .map { "\($0.imageWidth)×\($0.imageHeight)" } ?? "—"
-            )
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .sessionToolbarClusterChrome()
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Stream statistics")
-    }
-
-    private var compactDisplaySizingTitle: String {
-        switch displayMode {
-        case .fitDisplay: "Fit"
-        case .fillScreen: "Fill"
-        case .actualSize: "1:1"
-        }
-    }
-
-    private var displaySizingTitle: String {
-        switch displayMode {
-        case .fitDisplay: "Fit Display"
-        case .fillScreen: "Fill Window"
-        case .actualSize: "Actual Size"
-        }
-    }
-
-    private var displaySizingSymbol: String {
-        switch displayMode {
-        case .fitDisplay: "rectangle.inset.filled"
-        case .fillScreen: "arrow.up.left.and.arrow.down.right"
-        case .actualSize: "1.magnifyingglass"
-        }
-    }
-
-    private var displaySizingHelp: String {
-        switch displayMode {
-        case .fitDisplay: "Fit Display — show the whole remote screen"
-        case .fillScreen: "Fill Window — edges may be cropped"
-        case .actualSize: "Actual Size — 1:1 remote pixels"
-        }
+               shortTitle: "Screenshot", enabled: renderer.isReceiving, perform: captureScreenshot)]
     }
 
     private func matchWindowToDisplay() {

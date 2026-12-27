@@ -189,58 +189,68 @@ final class MacMenuBarController: NSObject, ObservableObject {
         statusItem.button?.toolTip = currentTooltip
         statusItem.button?.image?.accessibilityDescription = currentTooltip
         statusItem.button?.setAccessibilityLabel(currentTooltip)
-        if let status = statusItem.menu?.item(at: 0) {
-            status.title = isGateBlocked ? "Vamp Control — Unavailable" : currentTooltip
+        if let open = statusItem.menu?.item(withTag: 1) {
+            let status = isGateBlocked ? "Unavailable" : statusText
+            open.isEnabled = !isGateBlocked
+            if #available(macOS 14.4, *) {
+                open.subtitle = status
+            } else {
+                open.title = "Open Vamp Control — \(status)"
+            }
         }
-        statusItem.menu?.item(withTag: 1)?.isEnabled = !isGateBlocked
         let hasActiveConnection = stateGate.current != nil && stateGate.current != .disconnected
         statusItem.menu?.item(withTag: 2)?.isEnabled = !isGateBlocked && hasActiveConnection
     }
 
-    private var tooltip: String {
+    private var tooltip: String { "Vamp Control — \(statusText)" }
+
+    private var statusText: String {
         switch stateGate.current ?? .disconnected {
         case .disconnected:
-            return "Vamp Control — Disconnected"
+            return "Disconnected"
         case .connecting:
             if let currentHostName, !currentHostName.isEmpty {
-                return "Vamp Control — Connecting to \(currentHostName)"
+                return "Connecting to \(currentHostName)"
             }
-            return "Vamp Control — Connecting"
+            return "Connecting"
         case .connected:
             if let currentHostName, !currentHostName.isEmpty {
-                return "Vamp Control — Connected to \(currentHostName)"
+                return "Connected to \(currentHostName)"
             }
-            return "Vamp Control — Connected"
+            return "Connected"
         case .warning:
-            return "Vamp Control — Attention Required"
+            return "Attention Required"
         }
     }
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu(title: "Connection Controls")
         menu.autoenablesItems = false
-        let status = NSMenuItem(title: tooltip, action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        menu.addItem(status)
-        menu.addItem(.separator())
-
         let show = NSMenuItem(
-            title: "Show Vamp Control",
+            title: "Open Vamp Control",
             action: #selector(showApplication),
             keyEquivalent: ""
         )
         show.target = self
         show.tag = 1
+        show.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
         menu.addItem(show)
+        menu.addItem(.separator())
 
         let disconnect = NSMenuItem(
-            title: "Disconnect",
+            title: "End Session",
             action: #selector(disconnectSession),
             keyEquivalent: ""
         )
         disconnect.target = self
         disconnect.tag = 2
+        disconnect.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)
         menu.addItem(disconnect)
+        #if compiler(>=6.4) // macOS 27 SDK: menu icons are hidden unless asked for.
+        if #available(macOS 27.0, *) {
+            menu.items.forEach { $0.preferredImageVisibility = .visible }
+        }
+        #endif
         return menu
     }
 

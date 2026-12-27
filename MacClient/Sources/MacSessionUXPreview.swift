@@ -7,6 +7,7 @@ import SharedUtilities
 /// Local, network-free manual regression fixture. Enabled only in a copied Debug
 /// app with VampUXAudit=true in its Info.plist; never present in Release builds.
 struct MacSessionUXPreview: View {
+    let environment: ClientAppEnvironment
     @StateObject private var input = MacPreviewInput()
     @State private var viewOnly = false
     @State private var isCompactToolbar = true
@@ -14,17 +15,41 @@ struct MacSessionUXPreview: View {
     @State private var focused = false
     @State private var showsStats = true
     @State private var showsHelp = false
-    @State private var showDetails = false
     @State private var localText = "Local field"
+    @State private var display = 0
     @State private var preferences = MacConnectionPreferences()
     @State private var lastTool = "None"
+    /// Launch arguments: `-VampPreviewName "MacBook Pro"`, `-VampPreviewShows terminal|markup|pip`.
+    private let name = UserDefaults.standard.string(forKey: "VampPreviewName") ?? "Design Studio — Long Host Name"
+    private let shows = UserDefaults.standard.string(forKey: "VampPreviewShows")
+    @StateObject private var terminal = MacTerminalWorkspaceModel()
+    @StateObject private var pictureInPicture = MacPictureInPictureController()
+    @State private var strokes: [MacLocalMarkupStroke] = []
+    @State private var ink = Color.red
     private var readiness: MacInputReadiness {
         .resolve(connected: true, locked: false, choosingApp: false,
                  receivingVideo: receiving, viewOnly: viewOnly)
     }
     private var actions: [MacSessionAction] {
-        [.init(id: "screenshot", title: "Save Screenshot…", symbol: "camera", enabled: receiving,
-               shortcut: "s", perform: { lastTool = "Screenshot" })]
+        func action(_ id: String, _ title: String, _ symbol: String, _ section: MacSessionAction.Section,
+                    _ short: String? = nil) -> MacSessionAction {
+            .init(id: id, title: title, symbol: symbol, section: section, shortTitle: short,
+                  enabled: receiving, perform: { lastTool = title })
+        }
+        return [
+            action("quality", "Stream Quality…", "dial.high", .picture),
+            action("pictureInPicture", "Picture in Picture", "pip.enter", .picture),
+            action("laser", "Laser Pointer", "cursorarrow.rays", .picture),
+            action("sendClipboard", "Send Clipboard", "doc.on.clipboard", .clipboard),
+            action("fetchClipboard", "Get Clipboard", "clipboard", .clipboard),
+            action("missionControl", "Mission Control", "macwindow.on.rectangle", .remoteMac),
+            action("lockMac", "Lock", "lock", .remoteMac),
+            action("screenshot", "Save Screenshot…", "camera", .picture, "Screenshot"),
+            action("file", "Send Files…", "arrow.up.doc", .share, "Send Files"),
+            action("terminal", "Open Terminal…", "terminal", .remoteMac, "Terminal"),
+            action("screenAI", "Screen AI…", "sparkles", .picture, "Screen AI"),
+            action("shareScreenshot", "Share Screenshot…", "square.and.arrow.up", .share)
+        ]
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -47,57 +72,56 @@ struct MacSessionUXPreview: View {
                     Text("Tool: \(lastTool)")
                     Spacer()
                 }.padding().foregroundStyle(.white).allowsHitTesting(false)
+                if shows == "markup" {
+                    MacLocalMarkupOverlay(strokes: $strokes, strokeColor: $ink, onDone: {})
+                }
+            }
+        }
+        .overlay { if shows == "terminal" { MacTerminalScreen(workspace: terminal) } }
+        .onAppear {
+            terminal.activate(sessionID: UUID(), send: { _ in })
+            for title in ["Shell 1", "claude", "build logs"] { _ = terminal.openNewTab(title: title) }
+            if shows == "pip" {
+                pictureInPicture.present(renderer: VideoRendererViewModel(webRTCSessionManager: environment.webRTCSessionManager), title: name, sourceWindow: NSApp.windows.first)
             }
         }
         .frame(minWidth: 760, minHeight: 480)
         .modifier(MacSessionWidthReader(isCompact: $isCompactToolbar))
-        .toolbar { previewToolbar.compactSessionChrome() }
+        .toolbar { previewToolbar }
         .sheet(isPresented: $showsHelp) { MacKeyboardHelp(keepsDisplayShortcutsLocal: $preferences.keepsDisplayShortcutsLocal) }
-        .overlay(alignment: .bottomLeading) {
-            if showsStats {
-                SessionToolbarLiveStats(framesPerSecond: 60, latencyMs: 8, bitrateKbps: 20000)
-                    .padding(12).allowsHitTesting(false)
-            }
-        }
         .background(MacClientWindowConfigurator(extendsUnderTitleBar: false, hidesNativeTitle: true))
         .navigationTitle("Design Studio — Vamp Control")
         .preferredColorScheme(.dark)
+        .tint(MacBrand.accent)
     }
 
-    @ToolbarContentBuilder
     private var previewToolbar: some ToolbarContent {
-            ToolbarItem(placement: .navigation) {
-                Button { showDetails.toggle() } label: {
-                    SessionToolbarStatusPill(hostName: "Design Studio — Long Host Name", qualityColor: .green,
-                        qualityLabel: "Local test", differentiateWithoutColor: false).frame(maxWidth: isCompactToolbar ? 170 : 220)
-                }.buttonStyle(.plain)
-                    .popover(isPresented: $showDetails) {
-                        MacConnectionDetails(hostName: "Local test", transportConnected: true,
-                            receivingVideo: receiving, readiness: readiness, keyboardFocused: focused,
-                            unavailable: ["Clipboard", "File transfer", "Terminal", "Remote audio"])
+        MacSessionBar(
+            hostName: name, tone: receiving ? .live : .attention,
+            status: receiving ? (showsStats ? "60 fps · 8 ms" : "") : "Waiting for video",
+            details: MacConnectionDetails(hostName: name, transportConnected: true,
+                receivingVideo: receiving, readout: "60 fps · 8 ms · 20 Mb/s", readiness: readiness, keyboardFocused: focused,
+                unavailable: ["Clipboard", "File transfer", "Terminal", "Remote audio"]),
+            sourceTitle: "Desktop", sourceSymbol: "display",
+            displayModeRaw: $preferences.displayModeRaw, viewOnly: $viewOnly,
+            showsStats: $showsStats, quickActionID: $preferences.quickActionID,
+            actions: actions, canSendInput: readiness.canSendInput,
+            sendKey: { input.note(keyCode: $0.keyCode) }, showKeyboardHelp: { showsHelp = true },
+            isCompact: isCompactToolbar, onEnd: { receiving = false }
+        ) {
+            Section("Displays") {
+                ForEach(Array(["Built-in Display", "Studio Display"].enumerated()), id: \.offset) { index, title in
+                    Toggle(isOn: Binding(get: { display == index }, set: { _ in display = index })) {
+                        Label(title, systemImage: "display")
+                        Text(verbatim: "5120 × 2880")
                     }
-            }
-            ToolbarItem(placement: .primaryAction) { Menu("Desktop") { Button("Built-in Display") {}
-                Button("Choose an app…") {} } }
-            ToolbarItem(placement: .primaryAction) {
-                Menu(isCompactToolbar ? "Fit" : "Fit Display") {
-                    Button("Fit Display") { preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.fitDisplay.rawValue }
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                MacSessionAccessButton(viewOnly: $viewOnly, readiness: readiness, keyboardFocused: focused)
+            Section("App Window") {
+                Button {} label: { Label("Choose an App…", systemImage: "macwindow") }
             }
-            ToolbarItem(placement: .primaryAction) {
-                MacSessionToolsMenu(actions: actions, canSendInput: readiness.canSendInput,
-                    sendKey: { input.note(keyCode: $0.keyCode) }, showKeyboardHelp: { showsHelp = true },
-                    showsStats: $showsStats, quickActionID: $preferences.quickActionID)
-            }
-            if !isCompactToolbar, let quick = actions.first(where: { $0.id == preferences.quickActionID }) {
-                ToolbarItem(placement: .primaryAction) { MacSessionQuickAction(action: quick) }
-            }
-            ToolbarItem(placement: .primaryAction) { SessionToolbarDisconnectButton { receiving = false } }
         }
-
+    }
 }
 
 @MainActor

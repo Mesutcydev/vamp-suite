@@ -51,9 +51,11 @@ struct MacAppStreamPicker: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            Button("Refresh") { vm.backToApps() }
+            Button { vm.backToApps() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
                 .disabled(isBusy)
-            Button("Disconnect", role: .destructive, action: onDisconnect)
+            Button("End Session", role: .destructive, action: onDisconnect)
+                .buttonStyle(MacCapsuleButtonStyle(kind: .end))
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 16)
@@ -108,10 +110,19 @@ struct MacAppStreamPicker: View {
                     ForEach(sortedApplications) { app in
                         MacAppStreamTile(application: app, isBusy: isBusy) { vm.select(app) }
                             .contextMenu {
-                                if MacDistributionPolicy.allowsRemoteChanges, app.isRunning,
-                                   ApplicationClosePolicy.canClose(app.bundleIdentifier) {
-                                    Button("Close \(app.name)…", role: .destructive) { appPendingClose = app }
+                                Section(app.name) {
+                                    Button { vm.select(app) } label: {
+                                        Label("Open", systemImage: "macwindow")
+                                    }
+                                    .disabled(isBusy)
+                                    if MacDistributionPolicy.allowsRemoteChanges, app.isRunning,
+                                       ApplicationClosePolicy.canClose(app.bundleIdentifier) {
+                                        Button(role: .destructive) { appPendingClose = app } label: {
+                                            Label("Close App…", systemImage: "xmark.circle")
+                                        }
+                                    }
                                 }
+                                .macMenuIcons()
                             }
                     }
                 }

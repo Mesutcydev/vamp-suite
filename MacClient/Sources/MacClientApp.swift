@@ -64,7 +64,7 @@ struct MacClientApp: App {
         Window("Vamp Control", id: "main") {
             #if DEBUG
             if Bundle.main.object(forInfoDictionaryKey: "VampUXAudit") as? Bool == true {
-                MacSessionUXPreview()
+                MacSessionUXPreview(environment: environment)
             } else {
                 clientWindow
             }
@@ -90,8 +90,12 @@ struct MacClientApp: App {
             CommandGroup(after: .toolbar) { MacDisplayModeCommands() }
             CommandGroup(after: .appInfo) { MacUpdateCommands() }
             CommandGroup(replacing: .help) {
-                Link("Vamp Control Help", destination: VampProductLinks.support)
-                Link("Privacy Policy", destination: VampProductLinks.privacy)
+                Link(destination: VampProductLinks.support) {
+                    Label("Vamp Control Help", systemImage: "questionmark.circle")
+                }
+                Link(destination: VampProductLinks.privacy) {
+                    Label("Privacy Policy", systemImage: "hand.raised")
+                }
             }
         }
 
@@ -304,8 +308,10 @@ private struct MacNewWindowCommand: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("New Window") {
+        Button {
             openWindow(value: MacSessionWindowTarget(kind: .hosts, instanceID: UUID()))
+        } label: {
+            Label("New Window", systemImage: "macwindow.badge.plus")
         }
         .keyboardShortcut("n", modifiers: .command)
     }
@@ -324,8 +330,10 @@ private struct MacRefreshCommand: View {
     }
 
     var body: some View {
-        Button("Refresh Hosts") {
+        Button {
             Task { await environment.sharedHostsViewModel.refresh() }
+        } label: {
+            Label("Refresh Macs", systemImage: "arrow.clockwise")
         }
         .keyboardShortcut("r", modifiers: .command)
         .disabled((coordinator.phase != .idle && coordinator.phase != .error) || assistant?.connected != nil)
@@ -337,26 +345,34 @@ private struct MacSessionActionCommands: View {
     @FocusedValue(\.sessionActions) private var actions
 
     var body: some View {
-        Button("Save Screenshot…") {
+        Button {
             actions?.captureScreenshot?()
+        } label: {
+            Label("Save Screenshot…", systemImage: "camera.viewfinder")
         }
         .keyboardShortcut("s", modifiers: [.control, .option])
         .disabled(actions?.canScreenshot != true)
 
-        Button("Open Terminal…") {
+        Button {
             actions?.openTerminal?()
+        } label: {
+            Label("Open Terminal…", systemImage: "terminal")
         }
         .keyboardShortcut("t", modifiers: [.control, .option])
         .disabled(actions?.canOpenTerminal != true)
 
-        Button("Choose an App…") {
+        Button {
             actions?.chooseApp?()
+        } label: {
+            Label("Choose an App…", systemImage: "macwindow")
         }
         .keyboardShortcut("a", modifiers: [.control, .option])
         .disabled(actions?.canChooseApp != true)
 
-        Button("Send Switch Apps (⌘Tab)") {
+        Button {
             actions?.sendCommandTab?()
+        } label: {
+            Label("Switch Apps on Remote Mac", systemImage: "square.on.square")
         }
         .keyboardShortcut(.tab, modifiers: [.control, .option])
         .disabled(actions?.canSendCommandTab != true)
@@ -376,7 +392,7 @@ private struct MacDisconnectCommand: View {
     }
 
     var body: some View {
-        Button("Disconnect from Host") {
+        Button {
             if let assistant, assistant.connected != nil {
                 assistant.disconnect()
             } else if let screenSharing, screenSharing.isConnectedOrConnecting {
@@ -384,6 +400,8 @@ private struct MacDisconnectCommand: View {
             } else {
                 Task { await coordinator.endSession() }
             }
+        } label: {
+            Label("End Session", systemImage: "xmark.circle")
         }
         .keyboardShortcut("d", modifiers: [.command, .shift])
         .disabled(coordinator.phase == .idle && assistant?.connected == nil && screenSharing?.isConnectedOrConnecting != true)
@@ -399,27 +417,34 @@ private struct MacDisplayModeCommands: View {
 
     var body: some View {
         Group {
-            Button("Fit Display") { displayModeRaw = DisplayMappingEngine.DisplayMode.fitDisplay.rawValue }
+            sizing("Fit in Window", "rectangle.inset.filled", .fitDisplay)
                 .keyboardShortcut(keepsDisplayShortcutsLocal == false ? nil : KeyboardShortcut("0", modifiers: .command))
-            Button("Fill Window") { displayModeRaw = DisplayMappingEngine.DisplayMode.fillScreen.rawValue }
+            sizing("Fill Window", "arrow.up.left.and.arrow.down.right", .fillScreen)
                 .keyboardShortcut(keepsDisplayShortcutsLocal == false ? nil : KeyboardShortcut("1", modifiers: .command))
-            Button("Actual Size") { displayModeRaw = DisplayMappingEngine.DisplayMode.actualSize.rawValue }
+            sizing("Actual Size", "1.magnifyingglass", .actualSize)
                 .keyboardShortcut(keepsDisplayShortcutsLocal == false ? nil : KeyboardShortcut("2", modifiers: .command))
         }
         .disabled(displayModeRaw == nil)
         Divider()
         Group {
-            Button("Previous Display") { cycleRemoteDisplay?(-1) }
+            Button { cycleRemoteDisplay?(-1) } label: { Label("Previous Display", systemImage: "chevron.left") }
                 .keyboardShortcut("[", modifiers: [.control, .option])
-            Button("Next Display") { cycleRemoteDisplay?(1) }
+            Button { cycleRemoteDisplay?(1) } label: { Label("Next Display", systemImage: "chevron.right") }
                 .keyboardShortcut("]", modifiers: [.control, .option])
         }
         .disabled(cycleRemoteDisplay == nil)
         Divider()
-        Button(floatsOnTop == true ? "Exit Float on Top" : "Float Window on Top") {
-            floatsOnTop?.toggle()
+        Toggle(isOn: Binding(get: { floatsOnTop == true }, set: { floatsOnTop = $0 })) {
+            Label("Float on Top", systemImage: "pin")
         }
         .keyboardShortcut("p", modifiers: [.command, .control])
         .disabled(floatsOnTop == nil)
+    }
+
+    /// A checkmark shows the size in use.
+    private func sizing(_ title: String, _ symbol: String, _ mode: DisplayMappingEngine.DisplayMode) -> some View {
+        Toggle(isOn: Binding(get: { displayModeRaw == mode.rawValue }, set: { _ in displayModeRaw = mode.rawValue })) {
+            Label(title, systemImage: symbol)
+        }
     }
 }

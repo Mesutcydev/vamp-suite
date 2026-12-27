@@ -446,7 +446,7 @@ struct MacScreenSharingRemoteView: View {
     @ObservedObject private var session: RFBClientSession
     @State private var showsEditSheet = false
     @State private var showsScreenAI = false
-    @State private var showsConnectionDetails = false
+    @State private var isCompactToolbar = true
     @State private var showsStats = true
     @State private var confirmBiometricUnlock = false
     @State private var preferences = MacConnectionPreferences()
@@ -542,13 +542,6 @@ struct MacScreenSharingRemoteView: View {
             guard let key = loadedPreferenceKey, key == preferenceKey else { return }
             MacConnectionPreferenceStore().save(value, for: key)
         }
-        .overlay(alignment: .bottomLeading) {
-            if showsStats, case .connected = session.state {
-                rfbLiveStats
-                    .padding(12)
-                    .allowsHitTesting(false)
-            }
-        }
         .overlay(alignment: .top) {
             if let toast = model.clipboardToast {
                 Text(toast)
@@ -612,255 +605,148 @@ struct MacScreenSharingRemoteView: View {
                 }
             )
         }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    model.disconnect()
-                } label: {
-                    Label("Disconnect", systemImage: "chevron.left")
-                }
-                .help("Disconnect from Screen Sharing")
-            }
-            ToolbarItem(placement: .principal) {
-                Button { showsConnectionDetails.toggle() } label: {
-                    HStack(spacing: 8) {
-                        Text(model.activeHost?.displayName ?? "Screen Sharing")
-                            .font(.headline)
-                        if session.stats.width > 0 {
-                            let visibleSize = session.visibleDesktopRect.size
-                            let w = visibleSize.width > 0 ? Int(visibleSize.width) : session.stats.width
-                            let h = visibleSize.height > 0 ? Int(visibleSize.height) : session.stats.height
-                            Text("\(w)×\(h) · \(Int(session.stats.fps.rounded())) fps")
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .help("Connection details")
-                .popover(isPresented: $showsConnectionDetails) {
-                    MacConnectionDetails(
-                        hostName: model.activeHost?.displayName ?? "Screen Sharing",
-                        transportConnected: {
-                            if case .connected = session.state { return true }
-                            return false
-                        }(),
-                        receivingVideo: session.latestFrame != nil,
-                        readiness: MacInputReadiness.resolve(
-                            connected: { if case .connected = session.state { return true }; return false }(),
-                            locked: false,
-                            choosingApp: false,
-                            receivingVideo: session.latestFrame != nil,
-                            viewOnly: effectiveViewOnly
-                        ),
-                        keyboardFocused: true,
-                        unavailable: ["File transfer", "Terminal", "Remote audio"]
-                    )
-                }
-            }
+        .modifier(MacSessionWidthReader(isCompact: $isCompactToolbar))
+        .toolbar { sessionBar }
+    }
+
+    // MARK: - Session bar
+
+    private var hostName: String { model.activeHost?.displayName ?? "Screen Sharing" }
+
+    private var isConnected: Bool {
+        if case .connected = session.state { return true }
+        return false
+    }
+
+    private var inputReadiness: MacInputReadiness {
+        .resolve(connected: isConnected, locked: false, choosingApp: false,
+                 receivingVideo: session.latestFrame != nil, viewOnly: effectiveViewOnly)
+    }
+
+    private var sessionBar: some ToolbarContent {
+        MacSessionBar(
+            hostName: hostName,
+            tone: isConnected ? .live : .attention,
+            status: connectionStatus,
+            details: MacConnectionDetails(
+                hostName: hostName, transportConnected: isConnected,
+                receivingVideo: session.latestFrame != nil, readout: statsReadout, readiness: inputReadiness,
+                keyboardFocused: true, unavailable: ["File transfer", "Terminal", "Remote audio"]),
+            sourceTitle: "Desktop",
+            sourceSymbol: "display",
+            displayModeRaw: $preferences.displayModeRaw,
+            viewOnly: $session.isViewOnly,
+            showsStats: $showsStats,
+            quickActionID: $preferences.quickActionID,
+            actions: sessionActions,
+            canSendInput: inputReadiness.canSendInput,
+            isCompact: isCompactToolbar,
+            onEnd: { model.disconnect() }
+        ) {
             if session.screens.count > 1 {
-                ToolbarItem(placement: .automatic) {
-                    Menu("Displays") {
-                        Button {
-                            session.selectScreen(nil)
-                        } label: {
-                            HStack {
-                                Text("All Displays")
-                                if session.selectedScreenID == nil { Image(systemName: "checkmark") }
-                            }
-                        }
-                        ForEach(Array(session.screens.enumerated()), id: \.element.id) { idx, screen in
-                            Button {
-                                session.selectScreen(screen.id)
-                            } label: {
-                                HStack {
-                                    Text(screen.displayTitle(index: idx))
-                                    if session.selectedScreenID == screen.id { Image(systemName: "checkmark") }
-                                }
-                            }
+                Section("Displays") {
+                    Toggle(isOn: Binding(get: { session.selectedScreenID == nil }, set: { _ in session.selectScreen(nil) })) {
+                        Label("All Displays", systemImage: "rectangle.on.rectangle")
+                    }
+                    ForEach(Array(session.screens.enumerated()), id: \.element.id) { idx, screen in
+                        Toggle(isOn: Binding(get: { session.selectedScreenID == screen.id },
+                                             set: { _ in session.selectScreen(screen.id) })) {
+                            Label(screen.displayTitle(index: idx), systemImage: "display")
                         }
                     }
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button {
-                        preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.fitDisplay.rawValue
-                    } label: {
-                        Label("Fit Display", systemImage: displayMode == .fitDisplay ? "checkmark" : "rectangle.inset.filled")
-                    }
-                    Button {
-                        preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.fillScreen.rawValue
-                    } label: {
-                        Label("Fill Window", systemImage: displayMode == .fillScreen ? "checkmark" : "arrow.up.left.and.arrow.down.right")
-                    }
-                    Button {
-                        preferences.displayModeRaw = DisplayMappingEngine.DisplayMode.actualSize.rawValue
-                    } label: {
-                        Label("Actual Size", systemImage: displayMode == .actualSize ? "checkmark" : "1.magnifyingglass")
-                    }
-                    Divider()
-                    Button("Screen AI…") { showsScreenAI = true }
-                        .disabled(session.latestFrame == nil)
-                    Button("Save Screenshot…", action: captureScreenshot)
-                        .disabled(session.latestFrame == nil)
-                    Toggle("Show live stats", isOn: $showsStats)
-                } label: {
-                    Label(displaySizingShortTitle, systemImage: "rectangle.inset.filled")
-                }
-                .help("Display scaling, screenshot, and stats")
+            Picker("Responsiveness", selection: $session.qualityMode) {
+                Text("Fastest").tag(RFBQualityMode.sharp)
+                Text("Balanced").tag(RFBQualityMode.balanced)
+                Text("Data Saver (about 15 fps)").tag(RFBQualityMode.lowBandwidth)
             }
-            if MacDistributionPolicy.allowsRemoteChanges {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        let biometry = MacUnlockCredentialStore.currentBiometry
-                        if !model.currentPassword.isEmpty && model.activeHost?.authMode == .macAccount {
-                            Button("Unlock Mac with \(biometry.displayName)…") {
-                                confirmBiometricUnlock = true
-                            }
-                            Divider()
-                        }
-                        Button("Mission Control") {
-                            session.sendKeyCombo(keySym: RFBKeySymMapper.upArrow, modifiers: [RFBKeySymMapper.controlLeft])
-                        }
-                        Button("Previous Desktop (⌃←)") {
-                            session.sendKeyCombo(keySym: RFBKeySymMapper.leftArrow, modifiers: [RFBKeySymMapper.controlLeft])
-                        }
-                        Button("Next Desktop (⌃→)") {
-                            session.sendKeyCombo(keySym: RFBKeySymMapper.rightArrow, modifiers: [RFBKeySymMapper.controlLeft])
-                        }
-                        Button("Spotlight") {
-                            session.sendKeyCombo(keySym: 0x20, modifiers: [RFBKeySymMapper.commandLeft])
-                        }
-                        Button("Switch Apps (⌘Tab)") {
-                            session.sendKeyCombo(keySym: RFBKeySymMapper.tab, modifiers: [RFBKeySymMapper.commandLeft])
-                        }
-                        Button("Paste Clipboard (⌘V)") {
-                            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
-                                session.sendClipboard(text)
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .milliseconds(250))
-                                    session.sendKeyCombo(keySym: 0x76, modifiers: [RFBKeySymMapper.commandLeft])
-                                    model.showClipboardToast("Pasted clipboard to remote Mac")
-                                }
-                            } else {
-                                model.showClipboardToast("Clipboard is empty")
-                            }
-                        }
-                        Divider()
-                        Button("Lock Remote Mac") {
-                            session.sendKeyCombo(keySym: 0x71, modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft])
-                        }
-                        Button("Sleep Remote Display") {
-                            session.sendKeyCombo(keySym: 0x71, modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft])
-                            Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(350))
-                                session.sendKeyCombo(keySym: RFBKeySymMapper.escape)
-                                model.showClipboardToast("Locked & slept remote display")
-                            }
-                        }
-                    } label: {
-                        Label("Shortcuts", systemImage: "command")
-                    }
-                    .help("Send macOS shortcuts to the remote Mac")
-                    .disabled(effectiveViewOnly)
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Picker("Responsiveness", selection: $session.qualityMode) {
-                        Text("Fastest (Uncapped)").tag(RFBQualityMode.sharp)
-                        Text("Balanced").tag(RFBQualityMode.balanced)
-                        Text("Data Saver (~15 fps)").tag(RFBQualityMode.lowBandwidth)
-                    }
-                } label: {
-                    Label("Quality", systemImage: "gauge.with.dots.needle.67percent")
-                }
-                .help("Adjust Screen Sharing update responsiveness")
-            }
-            if MacDistributionPolicy.allowsRemoteChanges {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        if effectiveViewOnly {
-                            model.showClipboardToast("View Only is enabled")
-                        } else if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
-                            session.sendClipboard(text)
-                            model.showClipboardToast("Sent clipboard to remote Mac")
-                        } else {
-                            model.showClipboardToast("Clipboard is empty")
-                        }
-                    } label: {
-                        Label("Send Clipboard", systemImage: "doc.on.clipboard")
-                    }
-                    .help("Send this Mac’s clipboard to the remote Mac")
-                    .disabled(effectiveViewOnly)
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    guard MacDistributionPolicy.allowsRemoteChanges else { return }
-                    session.isViewOnly.toggle()
-                } label: {
-                    Label(effectiveViewOnly ? "View Only" : "Control Active",
-                          systemImage: effectiveViewOnly ? "eye" : "cursorarrow.click")
-                }
-                .disabled(!MacDistributionPolicy.allowsRemoteChanges)
-                .help(!MacDistributionPolicy.allowsRemoteChanges
-                      ? "App Store edition is View Only"
-                      : (session.isViewOnly ? "Click to enable remote control" : "Click to switch to View Only"))
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showsScreenAI = true
-                } label: {
-                    Label("Screen AI", systemImage: "sparkles")
-                }
-                .disabled(session.latestFrame == nil)
-                .help("Read text, ask about, or translate the remote screen")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    session.requestFullRefresh()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .help("Request a full screen refresh")
+            .pickerStyle(.inline)
+            Section("This Window") {
+                Button { session.requestFullRefresh() } label: { Label("Redraw Screen", systemImage: "arrow.clockwise") }
             }
         }
     }
 
-    private var displaySizingShortTitle: String {
-        switch displayMode {
-        case .fitDisplay: return "Fit"
-        case .fillScreen: return "Fill"
-        case .actualSize: return "1:1"
+    private var connectionStatus: String {
+        guard isConnected else {
+            if case .failed = session.state { return "Not connected" }
+            return "Connecting"
         }
+        return showsStats ? "\(Int(session.stats.fps.rounded())) fps" : ""
     }
 
-    private var rfbLiveStats: some View {
-        let visibleSize = session.visibleDesktopRect.size
-        let w = visibleSize.width > 0 ? Int(visibleSize.width) : session.stats.width
-        let h = visibleSize.height > 0 ? Int(visibleSize.height) : session.stats.height
-        return HStack(spacing: 12) {
-            SessionToolbarMetric(
-                label: "FPS",
-                value: "\(Int(session.stats.fps.rounded()))"
-            )
-            SessionToolbarMetric(
-                label: "Stream",
-                value: w > 0 && h > 0 ? "\(w)×\(h)" : "—"
-            )
-            SessionToolbarMetric(
-                label: "Protocol",
-                value: "RFB"
-            )
+    private var statsReadout: String {
+        guard session.stats.width > 0 else { return "" }
+        let visible = session.visibleDesktopRect.size
+        let w = visible.width > 0 ? Int(visible.width) : session.stats.width
+        let h = visible.height > 0 ? Int(visible.height) : session.stats.height
+        return "\(Int(session.stats.fps.rounded())) fps · \(w)×\(h)"
+    }
+
+    private var sessionActions: [MacSessionAction] {
+        let hasPicture = session.latestFrame != nil
+        var actions: [MacSessionAction] = [
+            .init(id: "screenshot", title: "Save Screenshot…", symbol: "camera", shortTitle: "Screenshot",
+                  enabled: hasPicture, perform: captureScreenshot),
+            .init(id: "screenAI", title: "Screen AI…", symbol: "sparkles", shortTitle: "Screen AI",
+                  enabled: hasPicture, perform: { showsScreenAI = true })
+        ]
+        guard MacDistributionPolicy.allowsRemoteChanges else { return actions }
+        let canSend = isConnected && !effectiveViewOnly
+        actions.append(.init(id: "sendClipboard", title: "Send Clipboard", symbol: "doc.on.clipboard",
+                             section: .clipboard, shortTitle: "Clipboard", enabled: canSend, perform: {
+            sendClipboard(thenPaste: false)
+        }))
+        actions.append(.init(id: "pasteClipboard", title: "Paste on Remote Mac", symbol: "doc.on.clipboard.fill",
+                             section: .clipboard, enabled: canSend, perform: { sendClipboard(thenPaste: true) }))
+        if !model.currentPassword.isEmpty && model.activeHost?.authMode == .macAccount {
+            actions.append(.init(id: "unlockMac", title: "Unlock with \(MacUnlockCredentialStore.currentBiometry.displayName)…",
+                                 symbol: "lock.open", section: .remoteMac, enabled: canSend,
+                                 perform: { confirmBiometricUnlock = true }))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .sessionToolbarClusterChrome()
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Screen Sharing statistics")
+        func combo(_ id: String, _ title: String, _ symbol: String, _ keySym: UInt32, _ modifier: UInt32) -> MacSessionAction {
+            .init(id: id, title: title, symbol: symbol, section: .remoteMac, enabled: canSend,
+                  perform: { session.sendKeyCombo(keySym: keySym, modifiers: [modifier]) })
+        }
+        actions += [
+            combo("missionControl", "Mission Control", "macwindow.on.rectangle", RFBKeySymMapper.upArrow, RFBKeySymMapper.controlLeft),
+            combo("spaceLeft", "Previous Desktop", "chevron.left.2", RFBKeySymMapper.leftArrow, RFBKeySymMapper.controlLeft),
+            combo("spaceRight", "Next Desktop", "chevron.right.2", RFBKeySymMapper.rightArrow, RFBKeySymMapper.controlLeft),
+            combo("spotlight", "Spotlight", "magnifyingglass", 0x20, RFBKeySymMapper.commandLeft),
+            combo("switchApps", "Switch Apps", "square.stack", RFBKeySymMapper.tab, RFBKeySymMapper.commandLeft),
+            .init(id: "lockMac", title: "Lock", symbol: "lock", section: .remoteMac, enabled: canSend, perform: lockRemoteMac),
+            .init(id: "sleepMac", title: "Sleep Display", symbol: "moon.zzz", section: .remoteMac, enabled: canSend, perform: {
+                lockRemoteMac()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    session.sendKeyCombo(keySym: RFBKeySymMapper.escape)
+                    model.showClipboardToast("Locked & slept remote display")
+                }
+            })
+        ]
+        return actions
+    }
+
+    private func lockRemoteMac() {
+        session.sendKeyCombo(keySym: 0x71, modifiers: [RFBKeySymMapper.controlLeft, RFBKeySymMapper.commandLeft])
+    }
+
+    private func sendClipboard(thenPaste: Bool) {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+            model.showClipboardToast("Clipboard is empty")
+            return
+        }
+        session.sendClipboard(text)
+        guard thenPaste else {
+            model.showClipboardToast("Sent clipboard to remote Mac")
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            session.sendKeyCombo(keySym: 0x76, modifiers: [RFBKeySymMapper.commandLeft])
+            model.showClipboardToast("Pasted clipboard to remote Mac")
+        }
     }
 
     private func performBiometricUnlock() {
@@ -1155,8 +1041,15 @@ struct MacScreenSharingConnectSheet: View {
                                         }
                                         .buttonStyle(.bordered)
                                         .contextMenu {
-                                            Button("Edit Details") { populate(from: saved) }
-                                            Button("Forget Mac", role: .destructive) { library.forgetHost(saved.id) }
+                                            Section(saved.displayName) {
+                                                Button { populate(from: saved) } label: {
+                                                    Label("Edit Details", systemImage: "pencil")
+                                                }
+                                                Button(role: .destructive) { library.forgetHost(saved.id) } label: {
+                                                    Label("Forget This Mac", systemImage: "trash")
+                                                }
+                                            }
+                                            .macMenuIcons()
                                         }
                                     }
                                     ForEach(library.unsavedNearbyHosts) { nearby in

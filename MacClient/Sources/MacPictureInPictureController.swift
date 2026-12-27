@@ -217,36 +217,31 @@ private struct MacPictureInPictureRootView: View {
                 .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
         }
         .environment(\.colorScheme, .dark)
+        // The title bar is hidden; without this it still leaves an empty strip on top.
+        .ignoresSafeArea()
         .accessibilityElement(children: .contain)
     }
 
     private var controls: some View {
-        HStack(spacing: 2) {
-            Button(action: onReturnToWindow) {
-                Image(systemName: "pip.exit")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 26, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Return to session window")
-            .accessibilityLabel("Return to session window")
+        HStack(spacing: 0) {
+            control("Return to Session Window", symbol: "pip.exit", action: onReturnToWindow)
+            Divider().frame(height: 14)
+            control("Close Picture in Picture", symbol: "xmark", action: onClose)
+        }
+        .sessionControlSurface(in: Capsule())
+    }
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 26, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Close Picture in Picture")
-            .accessibilityLabel("Close Picture in Picture")
+    private func control(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 28)
+                .contentShape(Rectangle())
         }
-        .foregroundStyle(.white)
-        .background(Color.black.opacity(0.55), in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
-        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 

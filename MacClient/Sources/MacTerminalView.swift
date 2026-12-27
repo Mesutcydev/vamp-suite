@@ -360,51 +360,51 @@ struct MacTerminalScreen: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 8) {
-            Button {
+        HStack(spacing: 10) {
+            barButton("Hide Terminal", symbol: "chevron.down", help: "Hide the terminal. Your shells keep running (⌘W)") {
                 dismiss()
-            } label: {
-                Label("Detach", systemImage: "chevron.down")
-                    .font(.system(size: 11.5, weight: .semibold))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
             .keyboardShortcut("w", modifiers: .command)
-            .help("Hide Terminal Mode without closing running remote shells")
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     controlRoomTabButton
                     ForEach(workspace.tabs) { tab in
                         terminalTabButton(tab)
                     }
                 }
+                .padding(3)
+                .background(.white.opacity(0.06), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
             }
 
-            Button {
+            barButton("New Tab", symbol: "plus", help: "New terminal tab (⌘T)") {
                 _ = workspace.openNewTab()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11.5, weight: .semibold))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("New terminal tab (⌘T)")
             .keyboardShortcut("t", modifiers: .command)
 
-            Button {
+            barButton("Refresh Sessions", symbol: "arrow.clockwise", help: "Refresh the sessions running on the remote Mac") {
                 workspace.requestSessionSync()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .semibold))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white.opacity(0.7))
-            .help("Sync persistent sessions from host")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color(white: 0.08))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func barButton(_ title: String, symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .macGlassSurface(in: Circle(), isInteractive: true)
+        .help(help)
+        .accessibilityLabel(title)
     }
 
     private var controlRoomTabButton: some View {
@@ -412,53 +412,71 @@ struct MacTerminalScreen: View {
         return Button {
             workspace.showingControlRoom = true
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text("Control Room")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.68))
-            .padding(.horizontal, 10)
-            .frame(height: 24)
-            .background(isSelected ? Color.white.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Label("Control Room", systemImage: "square.grid.2x2")
+                .font(.system(size: 12, weight: .medium))
+                .modifier(MacTerminalTabChrome(isSelected: isSelected))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func terminalTabButton(_ tab: MacTerminalTab) -> some View {
         let isSelected = !workspace.showingControlRoom && workspace.selectedTabID == tab.id
-        return HStack(spacing: 6) {
-            Circle()
-                .fill(statusColor(for: tab))
-                .frame(width: 6, height: 6)
+        return HStack(spacing: 7) {
             Button {
                 workspace.selectTab(tab.id)
             } label: {
-                Text(tab.title)
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.72))
-                    .lineLimit(1)
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(statusColor(for: tab))
+                        .frame(width: 6, height: 6)
+                    Text(tab.title)
+                        .font(MacBrand.mono(11.5))
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(tab.title), \(statusText(for: tab))")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             Button {
-                if tab.isOpenOrOpening {
-                    pendingCloseTab = tab
-                } else {
-                    workspace.closeTab(tab.id)
-                }
+                close(tab)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help("Close tab and terminate remote shell")
+            .help("Close tab and stop its shell")
             .accessibilityLabel("Close \(tab.title)")
         }
-        .padding(.horizontal, 9)
-        .frame(height: 24)
-        .background(isSelected ? Color.white.opacity(0.18) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .modifier(MacTerminalTabChrome(isSelected: isSelected))
+        .contextMenu {
+            Section("\(tab.title) · \(statusText(for: tab))") {
+                Button {
+                    workspace.selectTab(tab.id)
+                } label: {
+                    Label("Show", systemImage: "terminal")
+                }
+                Button(role: .destructive) {
+                    close(tab)
+                } label: {
+                    Label("Close Tab…", systemImage: "xmark")
+                }
+            }
+            .macMenuIcons()
+        }
+    }
+
+    /// A running shell asks first; a finished one just closes.
+    private func close(_ tab: MacTerminalTab) {
+        if tab.isOpenOrOpening {
+            pendingCloseTab = tab
+        } else {
+            workspace.closeTab(tab.id)
+        }
     }
 
     @ViewBuilder
@@ -776,5 +794,24 @@ private struct MacSwiftTermView: NSViewRepresentable {
         func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) { /* no-op */ }
 
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) { /* no-op */ }
+    }
+}
+
+/// The capsule a terminal tab sits in; the selected one is raised, like the home tabs.
+private struct MacTerminalTabChrome: ViewModifier {
+    let isSelected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.68))
+            .padding(.horizontal, 12)
+            .frame(height: 26)
+            .background {
+                if isSelected {
+                    Capsule().fill(.white.opacity(0.16))
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+                }
+            }
+            .contentShape(Capsule())
     }
 }

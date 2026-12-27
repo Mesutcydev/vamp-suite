@@ -239,7 +239,8 @@ struct MacHostsScreen: View {
                     showsAssistant: assistantEnabled,
                     macCount: totalMacCount,
                     assistantIsSaved: assistant.savedAddress != nil,
-                    trustedCount: Self.usesSampleHosts ? 3 : trustedVM.trustedHosts.count)
+                    trustedCount: Self.usesSampleHosts ? MacSampleHosts.peers.count + MacSampleHosts.signIns.count
+                        : trustedVM.trustedHosts.count + screenSharingLibrary.savedHosts.count)
     }
 
     /// Ambient status, not a control: no automatic glass behind it.
@@ -369,10 +370,8 @@ struct MacHostsScreen: View {
                             onToggleSave: {
                                 if row.isSaved { hostsVM.removeSavedHost(row.id) }
                                 else { hostsVM.saveHost(row.id) }
-                            }
-                        )
-                        .contextMenu {
-                            Button("Open in New Window") {
+                            },
+                            onOpenInNewWindow: {
                                 openWindow(value: MacSessionWindowTarget(
                                     hostID: row.endpoint.metadata.hostID,
                                     hostName: nicknames.displayName(for: row.endpoint),
@@ -380,7 +379,7 @@ struct MacHostsScreen: View {
                                     instanceID: UUID()
                                 ))
                             }
-                        }
+                        )
                     }
 
                     if !Self.usesSampleHosts {
@@ -548,10 +547,16 @@ struct MacHostsScreen: View {
                 Button("Reconnect") { assistant.startReconnect() }
                     .buttonStyle(MacCapsuleButtonStyle(kind: .primary, large: true))
                 Menu {
-                    Button("Pair a Different Mac") { showsAssistantPairing = true }
-                    Button("Forget Saved Assistant…", role: .destructive) {
-                        confirmForgetAssistant = true
+                    Group {
+                        Button { showsAssistantPairing = true } label: {
+                            Label("Pair a Different Mac", systemImage: "link.badge.plus")
+                        }
+                        Divider()
+                        Button(role: .destructive) { confirmForgetAssistant = true } label: {
+                            Label("Forget Saved Assistant…", systemImage: "trash")
+                        }
                     }
+                    .macMenuIcons()
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -576,7 +581,18 @@ struct MacHostsScreen: View {
                 pageHeader(meta: "Approved with a fingerprint",
                            title: "Trusted Macs",
                            lede: "Macs you approved reconnect without asking. Forget one and it asks for approval again.")
-                MacTrustedMacsList(model: trustedVM)
+                MacTrustedMacsList(
+                    model: trustedVM,
+                    deviceFingerprint: Self.usesSampleHosts ? MacSampleHosts.fingerprint(9)
+                        : environment.clientIdentity.publicKeyFingerprint,
+                    samplePeers: Self.usesSampleHosts ? MacSampleHosts.peers : nil,
+                    signIns: Self.usesSampleHosts ? MacSampleHosts.signIns : screenSharingLibrary.savedHosts,
+                    onEditSignIn: { saved in
+                        editingScreenSharingHost = saved
+                        showsScreenSharingSheet = true
+                    },
+                    onForgetSignIn: { screenSharingLibrary.forgetHost($0.id) }
+                )
             }
             .frame(maxWidth: 760, alignment: .leading)
             .padding(.horizontal, 32)
@@ -768,27 +784,37 @@ struct MacHostsScreen: View {
                 }
                 .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
             }
-            .contextMenu {
-                Button("Open in New Window") {
+        }
+        .padding(14)
+        .macCard(radius: 16, interactive: true)
+        .contextMenu {
+            Section(saved.displayName) {
+                Button {
                     openWindow(value: MacSessionWindowTarget(
                         hostID: saved.id,
                         hostName: saved.displayName,
                         kind: .screenSharing,
                         instanceID: UUID()
                     ))
+                } label: {
+                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                }
+                Button {
+                    editingScreenSharingHost = saved
+                    showsScreenSharingSheet = true
+                } label: {
+                    Label("Edit Connection…", systemImage: "pencil")
                 }
             }
-        }
-        .padding(14)
-        .macCard(radius: 16, interactive: true)
-        .contextMenu {
-            Button("Edit Connection & Credentials") {
-                editingScreenSharingHost = saved
-                showsScreenSharingSheet = true
+            .macMenuIcons()
+            Section {
+                Button(role: .destructive) {
+                    screenSharingLibrary.forgetHost(saved.id)
+                } label: {
+                    Label("Forget This Mac", systemImage: "trash")
+                }
             }
-            Button("Forget Mac", role: .destructive) {
-                screenSharingLibrary.forgetHost(saved.id)
-            }
+            .macMenuIcons()
         }
     }
 
@@ -1131,6 +1157,7 @@ private struct MacHostCard: View {
     let onRename: () -> Void
     let onResetName: () -> Void
     let onToggleSave: () -> Void
+    let onOpenInNewWindow: () -> Void
 
     @State private var isHovering = false
     @FocusState private var isFocused: Bool
@@ -1187,16 +1214,32 @@ private struct MacHostCard: View {
         .animation(MacBrand.motion(.easeOut(duration: 0.15)), value: isHovering)
         .onHover { isHovering = $0 }
         .contextMenu {
-            Button("Rename…", action: onRename)
-            if isRenamed {
-                Button("Reset to \(row.endpoint.metadata.displayName)", action: onResetName)
+            Section(displayName) {
+                if row.isAvailable {
+                    Button(action: onConnect) { Label("Connect", systemImage: "play.fill") }
+                        .disabled(isBusy)
+                    Button(action: onOpenInNewWindow) {
+                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                    }
+                } else if canWake {
+                    Button(action: onWake) { Label(isWaking ? "Waking…" : "Wake", systemImage: "sunrise") }
+                        .disabled(isWaking)
+                }
             }
-            Divider()
-            Button(row.isSaved ? "Remove from Saved" : "Save Host", action: onToggleSave)
-            if canWake {
-                Button(isWaking ? "Waking…" : "Wake Host", action: onWake)
-                    .disabled(isWaking)
+            .macMenuIcons()
+            Section {
+                Button(action: onRename) { Label("Rename…", systemImage: "pencil") }
+                if isRenamed {
+                    Button(action: onResetName) {
+                        Label("Reset to “\(row.endpoint.metadata.displayName)”", systemImage: "arrow.uturn.backward")
+                    }
+                }
+                Button(action: onToggleSave) {
+                    Label(row.isSaved ? "Remove from Saved" : "Save This Mac",
+                          systemImage: row.isSaved ? "star.slash" : "star")
+                }
             }
+            .macMenuIcons()
         }
     }
 
@@ -1358,6 +1401,16 @@ enum MacSampleHosts {
         row("Office iMac", host: "192.168.1.31", id: "6F1D2C55-0A4B-4E7E-9E61-1C2B3D4E5F62", available: false, saved: true,
             macAddress: "a2:4f:91:3c:7e:d0"),
     ]
+
+    static let peers: [TrustedPeer] = rows.prefix(2).enumerated().map { index, row in
+        TrustedPeer(id: row.endpoint.metadata.hostID, displayName: row.endpoint.metadata.displayName,
+                    fingerprint: fingerprint(index), lastSeenAt: Date(timeIntervalSinceNow: Double(index) * -90_000 - 7_200))
+    }
+    static let signIns = [SavedScreenSharingHost(displayName: "Office iMac", hostname: "192.168.1.31", username: "studio")]
+
+    static func fingerprint(_ seed: Int) -> String {
+        (0..<32).map { String(format: "%02x", ($0 * 73 + seed * 41 + 19) % 256) }.joined()
+    }
 
     private static func row(_ name: String, host: String, id: String, available: Bool, saved: Bool,
                             macAddress: String? = nil) -> DiscoveredHostRow {

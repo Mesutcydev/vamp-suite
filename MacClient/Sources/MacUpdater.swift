@@ -33,7 +33,9 @@ struct MacUpdateCommands: View {
     @ObservedObject private var updater = MacUpdater.shared
 
     var body: some View {
-        Button("Check for Updates…") { updater.checkForUpdates() }
+        Button { updater.checkForUpdates() } label: {
+            Label("Check for Updates…", systemImage: "arrow.down.circle")
+        }
             .disabled(!updater.canCheckForUpdates)
     }
 }

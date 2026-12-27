@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ScreenSharingRFB
 import SharedModels
 import SharedUI
 import Diagnostics
@@ -168,7 +169,7 @@ struct MacSettingsScreen: View {
             }
 
             MacSettingsGroup(title: "During sessions",
-                             footer: "The session toolbar is always available in the window. The menu bar item adds connection status and a quick Disconnect.") {
+                             footer: "The session toolbar is always available in the window. The menu bar item shows the connection and can end the session.") {
                 toggleRow("Show connection stats", systemImage: "waveform.path.ecg", isOn: $environment.showsStatsOverlay)
                 if MacDistributionPolicy.allowsRemoteChanges {
                     MacSettingsDivider()
@@ -177,7 +178,7 @@ struct MacSettingsScreen: View {
                 MacSettingsDivider()
                 toggleRow("Low power mode", detail: "Reduce the refresh rate", systemImage: "leaf", isOn: $environment.lowPowerModeEnabled)
                 MacSettingsDivider()
-                toggleRow("Menu bar item", detail: "Connection status and a quick Disconnect",
+                toggleRow("Menu bar item", detail: "Shows the connection and can end the session",
                           systemImage: "menubar.arrow.up.rectangle", isOn: menuBarItemEnabled)
             }
 
@@ -250,7 +251,7 @@ struct MacSettingsScreen: View {
 
     private var trustedHostsTab: some View {
         page {
-            MacTrustedMacsList(model: trustedHostsVM)
+            MacTrustedMacsList(model: trustedHostsVM, deviceFingerprint: environment.clientIdentity.publicKeyFingerprint)
         }
     }
 
@@ -612,59 +613,85 @@ struct MacUsageMeter: View {
     }
 }
 
-/// Trusted Macs, shared by Settings and the Home "Trusted" tab.
+/// Every Mac this one trusts, drawn the way Vamp Control draws it on iPhone: this Mac on top
+/// and a line down to each of the others. A solid line is a pairing by fingerprint, a dotted
+/// one is only a saved sign-in. Click a Mac for its code and the way to undo it.
 struct MacTrustedMacsList: View {
     @ObservedObject var model: ClientTrustedHostsViewModel
-    @State private var peerPendingForget: TrustedPeer?
+    let deviceFingerprint: String
+    /// Store screenshots show fictional Macs here.
+    var samplePeers: [TrustedPeer]?
+    var signIns: [SavedScreenSharingHost] = []
+    var onEditSignIn: (SavedScreenSharingHost) -> Void = { _ in }
+    var onForgetSignIn: (SavedScreenSharingHost) -> Void = { _ in }
+
+    @ObservedObject private var thumbnails = MacHostThumbnails.shared
+    @State private var openEntry: String?
+    @State private var pendingForget: Entry?
+
+    private struct Entry: Identifiable {
+        let id: String
+        let name: String
+        let meta: String
+        var hostID: UUID?
+        /// False when only a sign-in is saved, so the line to it is dotted.
+        var isKeyed = true
+        /// A fingerprint, or an address.
+        let detail: String
+        var edit: (() -> Void)?
+        var warning = ""
+        var forget: (() -> Void)?
+    }
+
+    private static let deviceID = "this-mac"
+
+    private var entries: [Entry] {
+        let paired = (samplePeers ?? model.trustedHosts).map { peer in
+            Entry(id: "sync-\(peer.id)", name: peer.displayName,
+                  meta: Self.meta("Vamp Sync", lastUsed: peer.lastSeenAt ?? peer.trustedAt),
+                  hostID: peer.id, detail: peer.fingerprint,
+                  warning: "This Mac will ask for approval again the next time you connect.",
+                  forget: { Task { await model.forget(peer) } })
+        }
+        let saved = signIns.map { host in
+            Entry(id: "screen-\(host.id)", name: host.displayName,
+                  meta: Self.meta(host.usesSSHTunnel ? "Screen Sharing · SSH" : "Screen Sharing", lastUsed: host.lastConnected),
+                  hostID: host.id, isKeyed: false,
+                  detail: ["\(host.hostname):\(host.port)", host.username].filter { !$0.isEmpty }.joined(separator: "\n"),
+                  edit: { onEditSignIn(host) },
+                  warning: "This removes the saved Mac and any password stored for it in your Keychain.",
+                  forget: { onForgetSignIn(host) })
+        }
+        return paired + saved
+    }
+
+    private static func meta(_ source: String, lastUsed: Date?) -> String {
+        guard let lastUsed else { return source }
+        return "\(source) · \(lastUsed.formatted(.relative(presentation: .named)))"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if model.trustedHosts.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "checkmark.shield")
-                        .font(.system(size: 26, weight: .light))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 56, height: 56)
-                        .macCard(radius: 16)
-                    Text("No trusted Macs yet")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("Macs you connect to and approve will appear here. You can forget any of them at any time.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 360)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity)
-                .macCard(radius: 16)
-            } else {
-                MacSettingsGroup(title: "Trusted Macs · \(model.trustedHosts.count)") {
-                    ForEach(Array(model.trustedHosts.enumerated()), id: \.element.id) { index, peer in
-                        if index > 0 { MacSettingsDivider() }
-                        HStack(spacing: 12) {
-                            Image(systemName: "checkmark.shield")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 28, height: 28)
-                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(peer.displayName).font(.system(size: 13, weight: .semibold))
-                                Text(String(peer.fingerprint.prefix(24)) + "…")
-                                    .font(MacBrand.mono(11))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                            Spacer()
-                            Button("Forget…") { peerPendingForget = peer }
-                                .buttonStyle(MacCapsuleButtonStyle(kind: .quiet))
-                                .accessibilityLabel("Forget \(peer.displayName)")
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+        let macs = entries
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 0) {
+                deviceRow
+                if macs.isEmpty {
+                    emptyRow
+                } else {
+                    ForEach(Array(macs.enumerated()), id: \.element.id) { index, entry in
+                        macRow(entry, isLast: index == macs.count - 1)
                     }
                 }
+            }
+            .padding(20)
+            .macCard(radius: 18)
+            if !macs.isEmpty {
+                Text(macs.contains(where: \.isKeyed) && macs.contains(where: { !$0.isKeyed })
+                     ? "Solid line: paired by fingerprint. Dotted line: saved sign-in only. Click a Mac for details or to forget it."
+                     : "Click a Mac for details or to forget it.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
             }
             if let error = model.errorMessage {
                 HStack(alignment: .top, spacing: 6) {
@@ -673,15 +700,254 @@ struct MacTrustedMacsList: View {
                 }
             }
         }
+        .animation(MacBrand.motion(.snappy(duration: 0.28)), value: openEntry)
         .task { await model.refresh() }
         .confirmationDialog(
-            "Forget \(peerPendingForget?.displayName ?? "this Mac")?",
-            isPresented: Binding(get: { peerPendingForget != nil }, set: { if !$0 { peerPendingForget = nil } }),
-            presenting: peerPendingForget
-        ) { peer in
-            Button("Forget", role: .destructive) { Task { await model.forget(peer) } }
-        } message: { _ in
-            Text("This Mac will ask for approval again the next time you connect.")
+            "Forget \(pendingForget?.name ?? "this Mac")?",
+            isPresented: Binding(get: { pendingForget != nil }, set: { if !$0 { pendingForget = nil } }),
+            presenting: pendingForget
+        ) { entry in
+            Button("Forget", role: .destructive) { entry.forget?() }
+        } message: { entry in
+            Text(entry.warning)
         }
+    }
+
+    // MARK: Rows
+
+    private var deviceRow: some View {
+        let entry = Entry(id: Self.deviceID, name: "This Mac",
+                          meta: "\(deviceFingerprint.prefix(8)) … \(deviceFingerprint.suffix(8))", detail: deviceFingerprint)
+        return VStack(alignment: .leading, spacing: 0) {
+            rowButton(entry) {
+                // The name starts where the other Macs' screens do.
+                HStack(spacing: MacTrustLine.trunkWidth - MacTrustDrawing.device.width) {
+                    MacTrustDrawing(size: MacTrustDrawing.device, isThisMac: true)
+                    rowText(entry)
+                }
+            }
+            if openEntry == entry.id {
+                drawer(entry, note: "A Mac shows this fingerprint when it asks to approve this one. Approve only when they match.")
+                    .padding(.leading, MacTrustLine.trunkWidth)
+            }
+        }
+        .padding(.bottom, 12)
+        .background(alignment: .topLeading) {
+            MacTrustLine(start: MacTrustDrawing.device.height + MacTrustDrawing.standHeight, elbow: nil)
+                .stroke(MacTrustDrawing.ink, style: MacTrustLine.solid)
+        }
+    }
+
+    private func macRow(_ entry: Entry, isLast: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            rowButton(entry) {
+                HStack(spacing: 14) {
+                    MacTrustDrawing(size: MacTrustDrawing.screen, image: entry.hostID.flatMap { thumbnails.images[$0] })
+                    rowText(entry)
+                }
+            }
+            .contextMenu {
+                Section(entry.name) {
+                    Button { copy(entry) } label: {
+                        Label(entry.isKeyed ? "Copy Fingerprint" : "Copy Address", systemImage: "doc.on.doc")
+                    }
+                    if let edit = entry.edit {
+                        Button(action: edit) { Label("Edit Connection…", systemImage: "pencil") }
+                    }
+                }
+                .macMenuIcons()
+                Section {
+                    Button(role: .destructive) { pendingForget = entry } label: {
+                        Label("Forget This Mac…", systemImage: "trash")
+                    }
+                }
+                .macMenuIcons()
+            }
+            if openEntry == entry.id { drawer(entry) }
+        }
+        .padding(.leading, MacTrustLine.trunkWidth)
+        .padding(.vertical, 12)
+        .background(alignment: .topLeading) {
+            // Trunk and turn meet at the bend and never run on top of each other, which would show.
+            let turn = 12 + MacTrustDrawing.screen.height / 2
+            let bend = turn - MacTrustLine.radius
+            ZStack {
+                if !isLast {
+                    MacTrustLine(start: entry.isKeyed ? bend : 0, elbow: nil).stroke(MacTrustDrawing.ink, style: MacTrustLine.solid)
+                }
+                MacTrustLine(start: entry.isKeyed || isLast ? 0 : bend, elbow: turn)
+                    .stroke(MacTrustDrawing.ink, style: entry.isKeyed ? MacTrustLine.solid : MacTrustLine.dotted)
+            }
+        }
+    }
+
+    private func rowButton<Label: View>(_ entry: Entry, @ViewBuilder label: () -> Label) -> some View {
+        let isOpen = openEntry == entry.id
+        return Button {
+            openEntry = isOpen ? nil : entry.id
+        } label: {
+            HStack(spacing: 10) {
+                label()
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+                    .padding(.trailing, 4)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(entry.name), \(entry.meta)")
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private func rowText(_ entry: Entry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(entry.name)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(entry.meta)
+                .font(MacBrand.mono(11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    /// What a click opens: the full code or address, then copy, edit and forget.
+    private func drawer(_ entry: Entry, note: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if entry.isKeyed {
+                MacFingerprintChunks(fingerprint: entry.detail)
+            } else {
+                Text(entry.detail)
+                    .font(MacBrand.mono(12))
+                    .textSelection(.enabled)
+            }
+            if let note {
+                Text(note)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button { copy(entry) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                if let edit = entry.edit {
+                    Button(action: edit) { Label("Edit…", systemImage: "pencil") }
+                }
+                Spacer(minLength: 0)
+                if entry.forget != nil {
+                    Button("Forget…") { pendingForget = entry }
+                        .buttonStyle(MacCapsuleButtonStyle(kind: .end))
+                        .accessibilityLabel("Forget \(entry.name)")
+                }
+            }
+            .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+        }
+        .padding(14)
+        .frame(maxWidth: 520, alignment: .leading)
+        .macCard(radius: 14)
+        .padding(.top, 12)
+        .transition(.opacity)
+    }
+
+    /// No Mac yet: the same drawing, with the other Mac still an outline.
+    private var emptyRow: some View {
+        HStack(alignment: .top, spacing: 14) {
+            MacTrustDrawing(size: MacTrustDrawing.screen, isPlaceholder: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("No trusted Macs yet")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("Connect to a Mac and compare fingerprints once. It appears here, and you can forget it at any time.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 6)
+        }
+        .padding(.leading, MacTrustLine.trunkWidth)
+        .padding(.vertical, 12)
+        .background(alignment: .topLeading) {
+            MacTrustLine(start: 0, elbow: 12 + MacTrustDrawing.screen.height / 2)
+                .stroke(Color.secondary, style: MacTrustLine.dotted)
+        }
+    }
+
+    private func copy(_ entry: Entry) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(entry.detail, forType: .string)
+        MacBrand.announce("Copied")
+    }
+}
+
+/// The line from this Mac to another: straight down the trunk, then a rounded turn to its screen.
+private struct MacTrustLine: Shape {
+    /// Where the trunk runs, under the stand of the top drawing.
+    static var trunkX: CGFloat { MacTrustDrawing.device.width / 2 }
+    static let trunkWidth: CGFloat = 76
+    static let radius: CGFloat = 12
+    static let solid = StrokeStyle(lineWidth: 1.5)
+    static let dotted = StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1, 5])
+    let start: CGFloat
+    /// The height of the turn; nil runs straight to the bottom.
+    let elbow: CGFloat?
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: Self.trunkX, y: start))
+        guard let elbow else {
+            path.addLine(to: CGPoint(x: Self.trunkX, y: max(rect.maxY, start)))
+            return path
+        }
+        path.addLine(to: CGPoint(x: Self.trunkX, y: elbow - Self.radius))
+        path.addQuadCurve(to: CGPoint(x: Self.trunkX + Self.radius, y: elbow), control: CGPoint(x: Self.trunkX, y: elbow))
+        path.addLine(to: CGPoint(x: Self.trunkWidth, y: elbow))
+        return path
+    }
+}
+
+/// A Mac in outline: the Vamp mark for this one, and for another the last picture from this
+/// run, or hatching when there is none.
+private struct MacTrustDrawing: View {
+    static let device = CGSize(width: 60, height: 40)
+    static let screen = CGSize(width: 96, height: 60)
+    static let standHeight: CGFloat = 7.5
+    static let ink = Color.primary.opacity(0.75)
+    let size: CGSize
+    var image: NSImage?
+    var isThisMac = false
+    var isPlaceholder = false
+
+    var body: some View {
+        let frame = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let line = isPlaceholder ? Color.secondary : Self.ink
+        VStack(spacing: 0) {
+            ZStack {
+                Color.primary.opacity(0.06)
+                if let image {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                } else if isThisMac {
+                    MacVampMark().frame(width: 34, height: 34)
+                } else if !isPlaceholder {
+                    Canvas { context, size in
+                        var hatch = Path()
+                        for x in stride(from: -size.height, through: size.width, by: 6) {
+                            hatch.move(to: CGPoint(x: x, y: size.height))
+                            hatch.addLine(to: CGPoint(x: x + size.height, y: 0))
+                        }
+                        context.stroke(hatch, with: .color(.primary.opacity(0.2)), lineWidth: 0.8)
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(frame)
+            .overlay { frame.strokeBorder(line, style: StrokeStyle(lineWidth: 1.5, dash: isPlaceholder ? [4, 3] : [])) }
+            Rectangle().fill(line).frame(width: 1.5, height: 6)
+            Capsule().fill(line).frame(width: size.width / 3, height: 1.5)
+        }
+        .accessibilityHidden(true)
     }
 }
