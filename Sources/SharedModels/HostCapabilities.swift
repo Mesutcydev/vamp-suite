@@ -57,6 +57,25 @@ public struct HostCapabilityFlags: OptionSet, Codable, Hashable, Sendable {
     /// force the plaintext form. Never advertised in Bonjour TXT.
     public static let supportsSignedKeyExchange = HostCapabilityFlags(rawValue: 1 << 17)
 
+    /// Both peers can negotiate hardware AV1 video encoding/decoding.
+    public static let supportsAV1 = HostCapabilityFlags(rawValue: 1 << 18)
+
+    /// Both peers support compact binary framing on hot-path control/media frames
+    /// (`audio`, `input`, `fileChunk`) in place of JSON envelopes.
+    public static let supportsBinaryFraming = HostCapabilityFlags(rawValue: 1 << 19)
+
+    /// Both peers support native QUIC transport (with TCP fallback for v1 peers).
+    public static let supportsQUICTransport = HostCapabilityFlags(rawValue: 1 << 20)
+
+    /// Both peers support typed cursor shape hints in `CursorStateMessage`.
+    public static let supportsCursorShape = HostCapabilityFlags(rawValue: 1 << 21)
+
+    /// Both peers support requesting and applying virtual display aspect/HiDPI profiles.
+    public static let supportsVirtualDisplayProfiles = HostCapabilityFlags(rawValue: 1 << 22)
+
+    /// Both peers support text-sharpness / chroma-preserving streaming mode for UI/code.
+    public static let supportsTextSharpness = HostCapabilityFlags(rawValue: 1 << 23)
+
     public init(rawValue: Int) {
         self.rawValue = rawValue
     }
@@ -132,6 +151,12 @@ public extension HostCapabilityFlags {
         if contains(.supportsDesktopControl) { names.append("supportsDesktopControl") }
         if contains(.supportsCursorlessCapture) { names.append("supportsCursorlessCapture") }
         if contains(.supportsSignedKeyExchange) { names.append("supportsSignedKeyExchange") }
+        if contains(.supportsAV1) { names.append("supportsAV1") }
+        if contains(.supportsBinaryFraming) { names.append("supportsBinaryFraming") }
+        if contains(.supportsQUICTransport) { names.append("supportsQUICTransport") }
+        if contains(.supportsCursorShape) { names.append("supportsCursorShape") }
+        if contains(.supportsVirtualDisplayProfiles) { names.append("supportsVirtualDisplayProfiles") }
+        if contains(.supportsTextSharpness) { names.append("supportsTextSharpness") }
         return names
     }
 
@@ -175,6 +200,18 @@ public extension HostCapabilityFlags {
                 flags.insert(.supportsCursorlessCapture)
             case "supportsSignedKeyExchange":
                 flags.insert(.supportsSignedKeyExchange)
+            case "supportsAV1":
+                flags.insert(.supportsAV1)
+            case "supportsBinaryFraming":
+                flags.insert(.supportsBinaryFraming)
+            case "supportsQUICTransport":
+                flags.insert(.supportsQUICTransport)
+            case "supportsCursorShape":
+                flags.insert(.supportsCursorShape)
+            case "supportsVirtualDisplayProfiles":
+                flags.insert(.supportsVirtualDisplayProfiles)
+            case "supportsTextSharpness":
+                flags.insert(.supportsTextSharpness)
             default:
                 continue
             }

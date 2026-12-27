@@ -19,6 +19,12 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
     public var supportsWorkspaces: Bool
     public var supportsAppStreaming: Bool
     public var supportsCursorlessCapture: Bool
+    public var supportsAV1: Bool
+    public var supportsBinaryFraming: Bool
+    public var supportsQUICTransport: Bool
+    public var supportsCursorShape: Bool
+    public var supportsVirtualDisplayProfiles: Bool
+    public var supportsTextSharpness: Bool
 
     public init(
         videoCodec: VideoCodec,
@@ -32,7 +38,13 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         supportsTaskPlans: Bool = false,
         supportsWorkspaces: Bool = false,
         supportsAppStreaming: Bool = false,
-        supportsCursorlessCapture: Bool = false
+        supportsCursorlessCapture: Bool = false,
+        supportsAV1: Bool = false,
+        supportsBinaryFraming: Bool = false,
+        supportsQUICTransport: Bool = false,
+        supportsCursorShape: Bool = false,
+        supportsVirtualDisplayProfiles: Bool = false,
+        supportsTextSharpness: Bool = false
     ) {
         self.videoCodec = videoCodec
         self.supportsMultiDisplay = supportsMultiDisplay
@@ -46,6 +58,12 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         self.supportsWorkspaces = supportsWorkspaces
         self.supportsAppStreaming = supportsAppStreaming
         self.supportsCursorlessCapture = supportsCursorlessCapture
+        self.supportsAV1 = supportsAV1
+        self.supportsBinaryFraming = supportsBinaryFraming
+        self.supportsQUICTransport = supportsQUICTransport
+        self.supportsCursorShape = supportsCursorShape
+        self.supportsVirtualDisplayProfiles = supportsVirtualDisplayProfiles
+        self.supportsTextSharpness = supportsTextSharpness
     }
 
     /// A host that shares one application window and has no display stream —
@@ -69,6 +87,12 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         case supportsWorkspaces
         case supportsAppStreaming
         case supportsCursorlessCapture
+        case supportsAV1
+        case supportsBinaryFraming
+        case supportsQUICTransport
+        case supportsCursorShape
+        case supportsVirtualDisplayProfiles
+        case supportsTextSharpness
     }
 
     public init(from decoder: Decoder) throws {
@@ -85,6 +109,12 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         supportsWorkspaces = try container.decodeIfPresent(Bool.self, forKey: .supportsWorkspaces) ?? false
         supportsAppStreaming = try container.decodeIfPresent(Bool.self, forKey: .supportsAppStreaming) ?? false
         supportsCursorlessCapture = try container.decodeIfPresent(Bool.self, forKey: .supportsCursorlessCapture) ?? false
+        supportsAV1 = try container.decodeIfPresent(Bool.self, forKey: .supportsAV1) ?? false
+        supportsBinaryFraming = try container.decodeIfPresent(Bool.self, forKey: .supportsBinaryFraming) ?? false
+        supportsQUICTransport = try container.decodeIfPresent(Bool.self, forKey: .supportsQUICTransport) ?? false
+        supportsCursorShape = try container.decodeIfPresent(Bool.self, forKey: .supportsCursorShape) ?? false
+        supportsVirtualDisplayProfiles = try container.decodeIfPresent(Bool.self, forKey: .supportsVirtualDisplayProfiles) ?? false
+        supportsTextSharpness = try container.decodeIfPresent(Bool.self, forKey: .supportsTextSharpness) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -101,6 +131,12 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         try container.encode(supportsWorkspaces, forKey: .supportsWorkspaces)
         try container.encode(supportsAppStreaming, forKey: .supportsAppStreaming)
         try container.encode(supportsCursorlessCapture, forKey: .supportsCursorlessCapture)
+        try container.encode(supportsAV1, forKey: .supportsAV1)
+        try container.encode(supportsBinaryFraming, forKey: .supportsBinaryFraming)
+        try container.encode(supportsQUICTransport, forKey: .supportsQUICTransport)
+        try container.encode(supportsCursorShape, forKey: .supportsCursorShape)
+        try container.encode(supportsVirtualDisplayProfiles, forKey: .supportsVirtualDisplayProfiles)
+        try container.encode(supportsTextSharpness, forKey: .supportsTextSharpness)
     }
 }
 
@@ -133,7 +169,14 @@ public enum CapabilityNegotiator {
             supportsWorkspaces: host.contains(.supportsWorkspaces) && client.contains(.supportsWorkspaces),
             supportsAppStreaming: host.contains(.supportsAppStreaming) && client.contains(.supportsAppStreaming),
             supportsCursorlessCapture: host.contains(.supportsCursorlessCapture)
-                && client.contains(.supportsCursorlessCapture)
+                && client.contains(.supportsCursorlessCapture),
+            supportsAV1: host.contains(.supportsAV1) && client.contains(.supportsAV1),
+            supportsBinaryFraming: host.contains(.supportsBinaryFraming) && client.contains(.supportsBinaryFraming),
+            supportsQUICTransport: host.contains(.supportsQUICTransport) && client.contains(.supportsQUICTransport),
+            supportsCursorShape: host.contains(.supportsCursorShape) && client.contains(.supportsCursorShape),
+            supportsVirtualDisplayProfiles: host.contains(.supportsVirtualDisplayProfiles)
+                && client.contains(.supportsVirtualDisplayProfiles),
+            supportsTextSharpness: host.contains(.supportsTextSharpness) && client.contains(.supportsTextSharpness)
         )
     }
 }
