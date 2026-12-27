@@ -115,10 +115,9 @@ enum HostProductMode: String, CaseIterable, Sendable {
                 .supportsVideoFragmentation,
                 .supportsCursorlessCapture,
                 .supportsCursorShape,
-                .supportsBinaryFraming,
-                .supportsQUICTransport,
-                // QUIC is wired and negotiated only when the client advertise it; older
-                // clients continue on the v1 TCP descriptor path.
+                // QUIC and binary hot-path framing are intentionally not advertised
+                // until the live handshake is validated across platforms; clients
+                // stay on the TCP transport.
                 // Always advertise desktop viewing so MacHostsScreen doesn't falsely
                 // label App Store (View Only) Sync as "Apps · Update Sync". Input and
                 // remote control remain strictly gated by MacHostRuntimePolicy.

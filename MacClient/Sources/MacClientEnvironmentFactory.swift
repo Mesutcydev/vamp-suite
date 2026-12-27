@@ -32,9 +32,7 @@ enum MacClientEnvironmentFactory {
         let browser = BonjourHostDiscoveryBrowser()
         let signalingService = BonjourSignalingService()
         signalingService.identityService = cryptoIdentity
-        let provider = QUICPeerConnectionProvider(fallbackProvider: LANPeerConnectionProvider())
-        provider.preferQUIC = true
-        let peerConnectionProvider: any PeerConnectionProviding = provider
+        let peerConnectionProvider: any PeerConnectionProviding = LANPeerConnectionProvider()
         let webRTCSessionManager = WebRTCSessionManager(peerConnectionProvider: peerConnectionProvider)
         let displayLayoutViewModel = DisplayLayoutViewModel()
         let eventLogStore = InMemoryEventLogStore()

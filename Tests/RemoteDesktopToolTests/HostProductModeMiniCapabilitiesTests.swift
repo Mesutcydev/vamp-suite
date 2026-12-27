@@ -14,10 +14,9 @@ final class HostProductModeMiniCapabilitiesTests: XCTestCase {
         XCTAssertTrue(flags.contains(.supportsH264))
         XCTAssertTrue(flags.contains(.supportsDesktopControl))
         XCTAssertTrue(flags.contains(.supportsCursorShape))
-        XCTAssertTrue(flags.contains(.supportsBinaryFraming))
-        // QUIC is wired through QUICPeerConnectionProvider once the signed offer
-        // advertises support; older clients still get the v1 TCP descriptor.
-        XCTAssertTrue(flags.contains(.supportsQUICTransport))
+        // QUIC / binary framing stay off until validated live.
+        XCTAssertFalse(flags.contains(.supportsBinaryFraming))
+        XCTAssertFalse(flags.contains(.supportsQUICTransport))
         XCTAssertTrue(flags.contains(.supportsControlAuthV2))
         XCTAssertTrue(flags.contains(.supportsVideoFragmentation))
         XCTAssertTrue(flags.contains(.supportsCursorlessCapture))

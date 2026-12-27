@@ -115,10 +115,9 @@ public struct HostCapabilityFlags: OptionSet, Codable, Hashable, Sendable {
             .supportsCursorlessCapture,
             .supportsSignedKeyExchange,
             .supportsControlAuthV2,
-            // Negotiated hot-path framing and native QUIC (with transparent TCP
-            // fallback in QUICPeerConnectionProvider when the host answers TCP).
-            .supportsBinaryFraming,
-            .supportsQUICTransport,
+            // QUIC and binary hot-path framing stay off in production until they pass
+            // a live end-to-end handshake test on all platforms (enabling them in the
+            // 4.0.6 round left clients stuck on "connecting" with no video).
             .supportsCursorShape,
             .supportsVirtualDisplayProfiles
         ]

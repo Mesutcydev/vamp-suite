@@ -7,6 +7,15 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.7 (build 104), Vamp Control iOS 4.1.6 (build 97), Vamp Control macOS 2.1.5 (build 85), Vamp Stream 1.0 (build 19)
+
+- Hotfix: restores the proven TCP/TLS transport for all sessions. The 4.0.6
+  round advertised QUIC and binary hot-path framing before they passed a live
+  device handshake; clients connected but stopped at “connecting” with no
+  video on macOS and iOS. QUIC and binary framing are now switched off in
+  production again (code retained for a later validated rollout), while QUIC
+  code itself is unchanged.
+
 ### Vamp Sync 4.0.6 (build 103), Vamp Control iOS 4.1.5 (build 96), Vamp Control macOS 2.1.4 (build 84), Vamp Stream 1.0 (build 18), Vamp Vision 1.0.0 (build 2)
 
 - Transport: sessions now negotiate native QUIC (TLS 1.3, with the existing TCP
