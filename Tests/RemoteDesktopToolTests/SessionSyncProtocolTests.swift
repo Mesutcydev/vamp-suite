@@ -22,7 +22,7 @@ final class SessionSyncProtocolTests: XCTestCase {
                 SessionSnapshotMessage.TerminalSnapshot(
                     terminalID: UUID(),
                     workspaceID: UUID(),
-                    workspacePath: "/Users/air/Projects/Vamp",
+                    workspacePath: "/Users/test/Projects/Vamp",
                     cols: 100,
                     rows: 30,
                     state: "running",

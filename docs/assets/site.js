@@ -44,6 +44,18 @@
       "arcade.tagline": "Mac’in elinin altında.",
       "footer.familyCopy": "Mac’ine özel ağ üzerinden eriş.",
       "footer.meta": "yerel öncelikli · eş onaylı · barındırılan aktarıcı yok",
+      "home.caption": "Uygulamanın tamamı bu. Ekranının köşesinde açık duruyor.",
+      "home.lead": "Hesap yok. Arada sunucu yok. Bir cihaz ancak parmak izini karşılaştırıp Mac’inde onayladıktan sonra bağlanabilir.",
+      "home.localWifi": "Yerel Wi-Fi",
+      "home.network": "Ağ",
+      "home.pairCopy": "Vamp Control ile tara, ardından bu parmak izini kontrol et.",
+      "home.pairTitle": "Cihaz eşleştir",
+      "home.paired": "Eşleşmiş cihazlar",
+      "home.ready": "Hazır",
+      "home.rowControl": "Vamp Control’ü al",
+      "home.rowPairing": "Eşleştirme nasıl çalışır…",
+      "home.rowSync": "Mac için Vamp Sync’i indir",
+      "home.title": "Mac’ine başka bir Mac’ten, iPhone’dan veya iPad’den özel uzaktan erişim.",
       "nav.download": "İndir",
       "sync.accessCopy": "Klavye ve işaretçi kontrolü açık Erişilebilirlik izni gerektirir.",
       "sync.accessTitle": "Kontrol için gerekli.",
@@ -88,6 +100,9 @@
       "sync.title2": "senkron tut.",
       "sync.videoCopy": "Vamp Control’de bir uygulama penceresi seç. Sync bu pencereyi Mac’inden paylaşır.",
       "sync.videoTitle": "Bir uygulama penceresi paylaş",
+      "ux.appStoreAction": "App Store’dan al ↗",
+      "ux.appStoreMeta": "Ücretsiz · otomatik güncellenir",
+      "ux.appStoreNote": "App Store · iOS 17+ · otomatik güncellemeler",
       "ux.control": "Bağlanmak için kullanacağın Mac’e, iPhone’a veya iPad’e yükle.",
       "ux.downloadAction": "İndir ↓",
       "ux.downloads": "İndir",
@@ -220,6 +235,33 @@
       opener?.focus({preventScroll: true});
     });
   }
+
+  // Aggregate site counters (vamp-stats Worker): one view per distinct page per
+  // browser session, one ping per download-button click. No cookies, no IPs.
+  const STATS_URL = 'https://vamp-stats.mesutcydev.workers.dev';
+  const statsPing = (payload) => {
+    try {
+      navigator.sendBeacon?.(STATS_URL + '/ping', new Blob([JSON.stringify(payload)], { type: 'text/plain' }));
+    } catch { /* counters must never break the page */ }
+  };
+  const viewKey = 'vamp-view-counted:' + location.pathname;
+  if (!sessionStorage.getItem(viewKey)) {
+    sessionStorage.setItem(viewKey, '1');
+    statsPing({ type: 'view' });
+  }
+  document.querySelectorAll('a[data-release-link]').forEach((link) => {
+    link.addEventListener('click', () => {
+      if (link.dataset.releaseLink) statsPing({ type: 'download', id: link.dataset.releaseLink });
+    });
+  });
+  fetch(STATS_URL + '/downloads').then((response) => response.ok ? response.json() : null).then((data) => {
+    if (!data?.counts) return;
+    document.querySelectorAll('[data-release-downloads]').forEach((element) => {
+      const count = data.counts[element.dataset.releaseDownloads]?.total;
+      if (typeof count !== 'number') return;
+      element.textContent = count.toLocaleString('en-US') + (count === 1 ? ' download' : ' downloads');
+    });
+  }).catch(() => {});
 
   fetch('/release.json', {cache:'no-store'}).then((response) => response.ok ? response.json() : null).then(applyRelease).catch(() => {});
 })();

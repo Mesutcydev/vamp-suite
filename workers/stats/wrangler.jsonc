@@ -1,0 +1,13 @@
+{
+  // Aggregate site counters for thevamp.app. Deployed with:
+  //   npx wrangler deploy            (from this directory)
+  //   npx wrangler secret put STATS_KEY
+  // The STATS_KEY secret guards the /_stats admin page.
+  "name": "vamp-stats",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-15",
+  "kv_namespaces": [
+    { "binding": "VAMP_STATS", "id": "7cc88523d8fe42c3a44ea813bbf5f5bf" }
+  ],
+  "preview_urls": false
+}

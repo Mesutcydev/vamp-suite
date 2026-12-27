@@ -58,7 +58,7 @@ Version: $version
 Section: net
 Priority: optional
 Architecture: $arch
-Maintainer: Mesut Can Yağcı <mesutcydev@gmail.com>
+Maintainer: Vamp Contributors <security@mesut.uk>
 Depends: libc6 (>= $glibc), libssl3 | libssl3t64, libx11-6, libx11-xcb1, libxcb1, libxcb-composite0, libxcb-xtest0, libxcb-screensaver0, ffmpeg, python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, librsvg2-common, shared-mime-info, qrencode, iproute2, avahi-utils
 Recommends: adwaita-icon-theme, avahi-daemon, xclip, libgtk-3-bin
 Homepage: https://thevamp.app/sync/
