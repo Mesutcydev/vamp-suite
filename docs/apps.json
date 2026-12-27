@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.1.7",
+          "buildVersion": "98",
+          "marketingVersion": "4.1.7 (98)",
+          "date": "2026-12-27T21:25:00Z",
+          "localizedDescription": "Hardened native QUIC transport with authenticated handshakes, pinned certificates, automatic TCP fallback, and binary hot-path framing for lower-latency input, audio, and file transfer.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.1.7-build-98/VampControl-iOS-4.1.7-build-98-altstore-unsigned.ipa",
+          "size": 13564654,
+          "minOSVersion": "18.0",
+          "sha256": "75a56fa4810780a326de2030b174cfd2f895ceff4eef4ce39eb2737d4b7987fa"
+        },
+        {
           "version": "4.1.6",
           "buildVersion": "97",
           "marketingVersion": "4.1.6 (97)",
@@ -295,6 +306,17 @@
       "tintColor": "#6E6E73",
       "category": "utilities",
       "versions": [
+        {
+          "version": "1.0",
+          "buildVersion": "20",
+          "marketingVersion": "1.0 (20)",
+          "date": "2026-12-27T21:25:00Z",
+          "localizedDescription": "Hardened native QUIC transport with authenticated handshakes, pinned certificates, automatic TCP fallback, and binary hot-path framing for lower-latency streaming and input.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-stream-1.0-build-20/VampStream-iOS-1.0-build-20-altstore-unsigned.ipa",
+          "size": 14004705,
+          "minOSVersion": "18.0",
+          "sha256": "f338b7d0f7f6c570abb4862e91ca31dec2221216f2240c0e024dc7c93e1fb26d"
+        },
         {
           "version": "1.0",
           "buildVersion": "19",
@@ -551,6 +573,26 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.1.7",
+      "identifier": "vamp-control-ios-4.1.7",
+      "caption": "Hardened native QUIC transport with authenticated handshakes, pinned certificates, automatic TCP fallback, and binary hot-path framing for lower-latency input, audio, and file transfer.",
+      "date": "2026-12-28",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.1.7-build-98",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
+    {
+      "title": "Vamp Stream 1.0 (build 20)",
+      "identifier": "vamp-stream-ios-1.0-build-20",
+      "caption": "Hardened native QUIC transport with authenticated handshakes, pinned certificates, automatic TCP fallback, and binary hot-path framing for lower-latency streaming and input.",
+      "date": "2026-12-28",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-stream-1.0-build-20",
+      "appID": "com.mesutcy.remotedesktop.stream"
+    },
     {
       "title": "Vamp Control 4.1.6",
       "identifier": "vamp-control-ios-4.1.6",
