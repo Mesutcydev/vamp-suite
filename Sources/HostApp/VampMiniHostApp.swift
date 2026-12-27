@@ -1657,17 +1657,14 @@ private struct VampSyncCompanionPopover: View {
     private var settingsMenu: some View {
         Group {
             Section(buildLabel) {
-                Button { isRuntimeActive ? stop() : start() } label: {
-                    Label(isRuntimeActive ? "Stop Host" : "Start Host", systemImage: isRuntimeActive ? "stop.fill" : "play.fill")
-                }
-                Button { restart() } label: { Label("Restart Host", systemImage: "arrow.clockwise") }
-                Button { Task { await refresh() } } label: { Label("Refresh Status", systemImage: "dot.radiowaves.left.and.right") }
+                hostActionRow
             }
             Section("Connections") {
-                Button { page = .access } label: { Label("Access…", systemImage: "hand.raised") }
-                Button { page = .diagnostics } label: { Label("Diagnostics…", systemImage: "stethoscope") }
                 if environment.runtimePolicy.supportsTerminalSessions {
-                    Toggle(isOn: terminalModeBinding) { Label("Terminal Mode", systemImage: "terminal") }
+                    Toggle(isOn: terminalModeBinding) {
+                        Label("Terminal Mode", systemImage: "terminal")
+                        Text("Safari terminal and Chat")
+                    }
                 }
                 Toggle(isOn: $allowLegacyClients) {
                     Label("Allow Older Vamp Apps", systemImage: "clock.arrow.circlepath")
@@ -1699,6 +1696,20 @@ private struct VampSyncCompanionPopover: View {
         }
         .labelStyle(.titleAndIcon)
         .tint(.primary)
+    }
+
+    /// The host's own actions as one icon row, the same shape as the session tools menu in Vamp Control.
+    @ViewBuilder private var hostActionRow: some View {
+        let group = ControlGroup {
+            Button { isRuntimeActive ? stop() : start() } label: {
+                Label(isRuntimeActive ? "Stop Host" : "Start Host", systemImage: isRuntimeActive ? "stop.fill" : "play.fill")
+            }
+            Button { restart() } label: { Label("Restart Host", systemImage: "arrow.clockwise") }
+            Button { Task { await refresh() } } label: { Label("Refresh Status", systemImage: "dot.radiowaves.left.and.right") }
+            Button { page = .access } label: { Label("Access…", systemImage: "hand.raised") }
+            Button { page = .diagnostics } label: { Label("Diagnostics…", systemImage: "stethoscope") }
+        }
+        if #available(macOS 14.0, *) { group.controlGroupStyle(.palette) } else { group }
     }
 
     /// Three icons in a row, as on iPhone; a plain list before macOS 14.
