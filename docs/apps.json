@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.1.9",
+          "buildVersion": "100",
+          "marketingVersion": "4.1.9 (100)",
+          "date": "2026-12-27T22:02:00Z",
+          "localizedDescription": "Fixes floating More Macs and Look nearby header animation leak, aligns section headers cleanly, and includes hardened native QUIC transport and binary hot-path framing.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.1.9-build-100/VampControl-iOS-4.1.9-build-100-altstore-unsigned.ipa",
+          "size": 13580625,
+          "minOSVersion": "18.0",
+          "sha256": "4e6e9e2e56e55818c69f16e1df9add68bc973ce2dca91f38de2a69f045f3bfe8"
+        },
+        {
           "version": "4.1.8",
           "buildVersion": "99",
           "marketingVersion": "4.1.8 (99)",
@@ -584,6 +595,16 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.1.9",
+      "identifier": "vamp-control-ios-4.1.9",
+      "caption": "Fixes floating More Macs and Look nearby header animation leak, aligns section headers cleanly, and includes hardened native QUIC transport and binary hot-path framing.",
+      "date": "2026-12-28",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.1.9-build-100",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
     {
       "title": "Vamp Control 4.1.8",
       "identifier": "vamp-control-ios-4.1.8",

@@ -178,6 +178,9 @@ private struct ControlBloomBackground: View {
             let bottomDiameter = min(max(shortest * 1.35, 440), 860)
             ZStack {
                 ControlDesign.canvas
+                let driftAnimation: Animation? = (!reduceMotion && scenePhase == .active && drift)
+                    ? .easeInOut(duration: 14).repeatForever(autoreverses: true)
+                    : nil
                 Circle()
                     .fill(
                         RadialGradient(
@@ -196,6 +199,7 @@ private struct ControlBloomBackground: View {
                         x: proxy.size.width * (drift ? -0.22 : -0.36),
                         y: proxy.size.height * (drift ? -0.26 : -0.34)
                     )
+                    .animation(driftAnimation, value: drift)
                 Circle()
                     .fill(
                         RadialGradient(
@@ -214,6 +218,7 @@ private struct ControlBloomBackground: View {
                         x: proxy.size.width * (drift ? 0.28 : 0.42),
                         y: proxy.size.height * (drift ? 0.36 : 0.28)
                     )
+                    .animation(driftAnimation, value: drift)
                 Canvas { context, size in
                     var path = Path()
                     for x in stride(from: 0, through: size.width, by: 40) {
@@ -232,22 +237,17 @@ private struct ControlBloomBackground: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear {
-            guard !reduceMotion && scenePhase == .active else { return }
-            withAnimation(.easeInOut(duration: 14).repeatForever(autoreverses: true)) { drift = true }
+            // Never use global `withAnimation(.repeatForever)` in onAppear: SwiftUI leaks
+            // that repeating transaction into sibling layout passes (causing headers/rows
+            // in ControlHomeView to float back and forth). Scope the animation to the
+            // two background circles via `.animation(driftAnimation, value: drift)`.
+            drift = !reduceMotion && scenePhase == .active
         }
         .onChange(of: reduceMotion) { _, reduce in
-            if reduce {
-                withAnimation(nil) { drift = false }
-            } else if scenePhase == .active {
-                withAnimation(.easeInOut(duration: 14).repeatForever(autoreverses: true)) { drift = true }
-            }
+            drift = !reduce && scenePhase == .active
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                withAnimation(nil) { drift = false }
-            } else if !reduceMotion {
-                withAnimation(.easeInOut(duration: 14).repeatForever(autoreverses: true)) { drift = true }
-            }
+            drift = phase == .active && !reduceMotion
         }
     }
 }
@@ -891,11 +891,14 @@ struct ControlPulseDot: View {
                 if isLive && !reduceMotion {
                     Circle().fill(color.opacity(0.4))
                         .scaleEffect(on ? 2.6 : 1).opacity(on ? 0 : 0.9)
+                        .animation(on ? .easeOut(duration: 1.8).repeatForever(autoreverses: false) : nil, value: on)
                 }
             }
             .onAppear {
-                guard isLive, !reduceMotion else { return }
-                withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { on = true }
+                on = isLive && !reduceMotion
+            }
+            .onChange(of: isLive) { _, live in
+                on = live && !reduceMotion
             }
             .accessibilityHidden(true)
     }

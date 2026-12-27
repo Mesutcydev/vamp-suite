@@ -1090,14 +1090,16 @@ struct ControlHomeView: View {
             let moreCount = otherSync.count + otherScreenSharing.count + otherNearbyScreenSharing.count + otherCompanions.count
             VStack(alignment: .leading, spacing: ControlDesign.gap) {
                 if moreCount > 0 {
-                    HStack {
+                    HStack(alignment: .firstTextBaseline) {
                         ControlPrompt(command: "", label: "More Macs · \(moreCount)")
-                        Spacer()
+                        Spacer(minLength: ControlDesign.gap)
                         Button(isRefreshing ? "Looking…" : "Look nearby") { Task { await refresh() } }
                             .font(.footnote.weight(.semibold)).foregroundStyle(ControlDesign.secondary)
+                            .buttonStyle(.plain)
                             .disabled(isRefreshing)
-                            .padding(.trailing, ControlDesign.gap)
+                            .padding(.trailing, ControlDesign.inset)
                     }
+                    .transaction { $0.animation = nil }
                     VStack(spacing: 0) {
                         ForEach(Array(otherSync.enumerated()), id: \.element.id) { index, host in
                             syncRow(host)
@@ -1145,14 +1147,16 @@ struct ControlHomeView: View {
     @ViewBuilder private var allMacs: some View {
         if !isEmpty {
             VStack(alignment: .leading, spacing: ControlDesign.gap) {
-                HStack {
+                HStack(alignment: .firstTextBaseline) {
                     ControlPrompt(command: "ls macs", label: "Your Macs · \(macCount)")
-                    Spacer()
+                    Spacer(minLength: ControlDesign.gap)
                     Button(isRefreshing ? "Looking…" : "Look nearby") { Task { await refresh() } }
                         .font(.footnote.weight(.semibold)).foregroundStyle(ControlDesign.secondary)
+                        .buttonStyle(.plain)
                         .disabled(isRefreshing)
-                        .padding(.trailing, ControlDesign.gap)
+                        .padding(.trailing, ControlDesign.inset)
                 }
+                .transaction { $0.animation = nil }
                 VStack(spacing: 0) {
                     ForEach(Array(syncHosts.enumerated()), id: \.element.id) { index, host in
                         let isStaged = host.id == heroSync?.id
