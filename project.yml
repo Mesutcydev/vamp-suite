@@ -335,11 +335,12 @@ targets:
       base:
         INFOPLIST_FILE: Configuration/VampSync-AppStore-Info.plist
         CODE_SIGN_ENTITLEMENTS: Configuration/VampSync-AppStore.entitlements
-        CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Apple Distribution: MESUT CAN YAGCI (PUH4GMFV56)"
+        DEVELOPMENT_TEAM: PUH4GMFV56
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_MINI_HOST VAMP_APP_STORE"
         VAMP_DISTRIBUTION_CHANNEL: app-store
-        PROVISIONING_PROFILE_SPECIFIER: "$(VAMP_SYNC_DISTRIBUTION_PROFILE)"
+        PROVISIONING_PROFILE_SPECIFIER: "App Sync Mac App Store 2026-12-27"
         PRODUCT_NAME: Vamp Sync
         # Updates the existing Vamp : Host App Store listing on the shared host bundle ID.
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.host

@@ -13,7 +13,10 @@ targets:
         PRODUCT_NAME: Vamp Control
         CODE_SIGN_ENTITLEMENTS: MacClient/Resources/MacClient.entitlements
         # Scope the profile to the app; SwiftTerm's resource bundle cannot use it.
-        PROVISIONING_PROFILE_SPECIFIER: $(VAMP_CONTROL_DISTRIBUTION_PROFILE)
+        PROVISIONING_PROFILE_SPECIFIER: "Vamp Control Mac App Store 2026-10-23"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Apple Distribution: MESUT CAN YAGCI (PUH4GMFV56)"
+        DEVELOPMENT_TEAM: PUH4GMFV56
         VAMP_DISTRIBUTION_CHANNEL: app-store
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_APP_STORE"
         # Store bundles carry no Sparkle updater configuration (see verify-vamp-store-bundle.py).
