@@ -509,7 +509,7 @@ final class HostAppEnvironment: ObservableObject {
             // the authoritative snapshot plus a bounded replay of the journaled
             // semantic events it missed while away.
             self.inputCommandRouter.onSessionSyncRequest = { [weak self, webRTCSessionManager = self.webRTCSessionManager] message in
-                guard let self else { return }
+                guard self != nil else { return }
                 let record = sessionRegistry.sessionRecord(message.sessionID)
                 let terminals = (record?.terminals ?? []).map { terminal in
                     SessionSnapshotMessage.TerminalSnapshot(

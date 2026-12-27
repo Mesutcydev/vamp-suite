@@ -14,7 +14,7 @@ public enum TerminalAssistant {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         #if canImport(FoundationModels)
-        if #available(iOS 26.0, macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *), case .available = SystemLanguageModel.default.availability {
             do {
                 let session = LanguageModelSession(instructions: Self.instructions)
                 let answer = try await session.respond(to: Self.prompt(output: text, question: question)).content
@@ -51,7 +51,7 @@ public enum SessionSummarizer {
     public static func summarize(_ items: [EventLogItem]) async -> String? {
         guard !items.isEmpty else { return nil }
         #if canImport(FoundationModels)
-        if #available(iOS 26.0, macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *), case .available = SystemLanguageModel.default.availability {
             do {
                 let session = LanguageModelSession(instructions: Self.instructions)
                 let answer = try await session.respond(to: Self.prompt(for: items)).content

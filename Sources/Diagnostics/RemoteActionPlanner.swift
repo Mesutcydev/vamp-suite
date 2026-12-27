@@ -25,7 +25,7 @@ public enum RemoteActionPlanner {
         let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         #if canImport(FoundationModels)
-        if #available(iOS 26.0, macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *), case .available = SystemLanguageModel.default.availability {
             do {
                 let session = LanguageModelSession(instructions: Self.instructions)
                 let raw = try await session.respond(to: "Instruction: \(trimmed)").content

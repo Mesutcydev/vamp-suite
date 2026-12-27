@@ -51,11 +51,11 @@ public enum LogExplainer {
         // without the flag this compiles on the GM Xcode (26.x) the App Store requires. Build the
         // PCC variant with ENABLE_PCC + Xcode 27; the default falls back to the on-device model.
         #if ENABLE_PCC
-        if #available(iOS 27.0, macOS 27.0, *), pccIsAvailable() {
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *), pccIsAvailable() {
             return .available
         }
         #endif
-        if #available(iOS 26.0, macOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *) {
             switch SystemLanguageModel.default.availability {
             case .available:
                 return .available
@@ -82,7 +82,7 @@ public enum LogExplainer {
 
         // 1. Private Cloud Compute (iOS/macOS 27+) — only when built with ENABLE_PCC (see availability).
         #if ENABLE_PCC
-        if #available(iOS 27.0, macOS 27.0, *), let pcc = Self.pccModel(), pcc.isAvailable {
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *), let pcc = Self.pccModel(), pcc.isAvailable {
             do {
                 let session = LanguageModelSession(model: pcc, instructions: Self.instructions)
                 let text = try await session.respond(to: prompt).content
@@ -95,7 +95,7 @@ public enum LogExplainer {
         #endif
 
         // 2. On-device fallback.
-        if #available(iOS 26.0, macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
+        if #available(iOS 26.0, macOS 26.0, visionOS 26.0, *), case .available = SystemLanguageModel.default.availability {
             do {
                 let session = LanguageModelSession(instructions: Self.instructions)
                 let text = try await session.respond(to: prompt).content
@@ -112,12 +112,12 @@ public enum LogExplainer {
     #if canImport(FoundationModels) && ENABLE_PCC
     // PrivateCloudComputeLanguageModel ships only in the iOS/macOS 27 SDK, so every reference to it
     // lives behind ENABLE_PCC — the default (and the App Store GM build) compiles without it.
-    @available(iOS 27.0, macOS 27.0, *)
+    @available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
     private static func pccModel() -> PrivateCloudComputeLanguageModel? {
         PrivateCloudComputeLanguageModel()
     }
 
-    @available(iOS 27.0, macOS 27.0, *)
+    @available(iOS 27.0, macOS 27.0, visionOS 27.0, *)
     private static func pccIsAvailable() -> Bool {
         PrivateCloudComputeLanguageModel().isAvailable
     }

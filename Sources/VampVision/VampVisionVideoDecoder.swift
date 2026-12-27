@@ -286,8 +286,8 @@ final class VampVisionVideoDecoder: @unchecked Sendable {
         )
         guard createStatus == kCMBlockBufferNoErr, let blockBuffer else { return nil }
 
-        let copyStatus = avccData.withUnsafeBytes { raw -> OSStatus in
-            guard let base = raw.baseAddress else { return kCMBlockBufferParamErr }
+        let copyStatus = avccData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> OSStatus in
+            guard let base = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
             return CMBlockBufferReplaceDataBytes(
                 with: base,
                 blockBuffer: blockBuffer,
