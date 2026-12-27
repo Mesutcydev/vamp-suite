@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.1.6",
+          "buildVersion": "97",
+          "marketingVersion": "4.1.6 (97)",
+          "date": "2026-12-27T12:16:42Z",
+          "localizedDescription": "Hotfix: restores the TCP/TLS transport so remote video starts again on every device. Includes Screen AI in Screen Sharing, laser pointer, Agent Control Room approvals/diffs/Show on Mac, Live Activity agent status, cursor-shape sync, virtual display presets, Markup fix and per-Mac Code mode.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.1.6-build-97/VampControl-iOS-4.1.6-build-97-altstore-unsigned.ipa",
+          "size": 13501897,
+          "minOSVersion": "18.0",
+          "sha256": "95fbacded12ac3e556231c1c797b3249b69a9dfc4c88aa2d5aa474984397987a"
+        },
+        {
           "version": "4.1.5",
           "buildVersion": "96",
           "marketingVersion": "4.1.5 (96)",
@@ -284,6 +295,17 @@
       "tintColor": "#6E6E73",
       "category": "utilities",
       "versions": [
+        {
+          "version": "1.0",
+          "buildVersion": "19",
+          "marketingVersion": "1.0 (19)",
+          "date": "2026-12-27T12:16:42Z",
+          "localizedDescription": "Hotfix: restores the TCP/TLS transport so streams start again. Includes LTR-aware loss recovery, cursor-shape sync, AV1 and HEVC 4:4:4 Text Sharpness negotiation, and Agent Control Room improvements.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-stream-1.0-build-19/VampStream-iOS-1.0-build-19-altstore-unsigned.ipa",
+          "size": 13941519,
+          "minOSVersion": "18.0",
+          "sha256": "59d6c2c38ab116620697f8a3408893f1d92d2e3b31fa52e67ed1fac04da25232"
+        },
         {
           "version": "1.0",
           "buildVersion": "18",
@@ -529,6 +551,26 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.1.6",
+      "identifier": "vamp-control-ios-4.1.6",
+      "caption": "Hotfix: restores the TCP/TLS transport so remote video starts again on every device. Includes Screen AI in Screen Sharing, laser pointer, Agent Control Room approvals/diffs/Show on Mac, Live Activity agent status, cursor-shape sync, virtual display presets, Markup fix and per-Mac Code mode.",
+      "date": "2026-12-27",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.1.6-build-97",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
+    {
+      "title": "Vamp Stream 1.0 (build 19)",
+      "identifier": "vamp-stream-ios-1.0-build-19",
+      "caption": "Hotfix: restores the TCP/TLS transport so streams start again. Includes LTR-aware loss recovery, cursor-shape sync, AV1 and HEVC 4:4:4 Text Sharpness negotiation, and Agent Control Room improvements.",
+      "date": "2026-12-27",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-stream-1.0-build-19",
+      "appID": "com.mesutcy.remotedesktop.stream"
+    },
     {
       "title": "Vamp Control 4.1.5",
       "identifier": "vamp-control-ios-4.1.5",
