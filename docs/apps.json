@@ -197,6 +197,17 @@
       "versions": [
         {
           "version": "4.2.1",
+          "buildVersion": "106",
+          "marketingVersion": "4.2.1 (106)",
+          "date": "2026-12-29T15:12:39Z",
+          "localizedDescription": "Adds a redesigned session bar and menus for streamed apps, a new locked-Mac screen, and a Night theme where you hold a Mac to arrange, remove or add one. When the app and Vamp Sync versions don't match, a message now says which side to update.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.2.1-build-106/VampControl-iOS-4.2.1-build-106-altstore-unsigned.ipa",
+          "size": 17695595,
+          "minOSVersion": "17.0",
+          "sha256": "faa0e03e8751b45206a9c815b941bf8e875ea54d04ae316818d3a4a0be3ee767"
+        },
+        {
+          "version": "4.2.1",
           "buildVersion": "104",
           "marketingVersion": "4.2.1 (104)",
           "date": "2026-12-29T13:46:59Z",
@@ -620,11 +631,11 @@
     {
       "title": "Vamp Control 4.2.1",
       "identifier": "vamp-control-ios-4.2.1",
-      "caption": "Fixes the Mac Remote Unlock regression over QUIC so Face ID and password unlock appear immediately when connecting to a locked Mac, opens the lock overlay immediately while connecting, and makes Live Activity & Dynamic Island optional in Settings (default OFF).",
+      "caption": "Adds a redesigned session bar and menus for streamed apps, a new locked-Mac screen, and a Night theme where you hold a Mac to arrange, remove or add one. When the app and Vamp Sync versions don't match, a message now says which side to update.",
       "date": "2026-12-29",
       "tintColor": "#6E6E73",
       "notify": true,
-      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.2.1-build-104",
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.2.1-build-106",
       "appID": "com.mesutcy.remotedesktop.ios"
     },
     {
