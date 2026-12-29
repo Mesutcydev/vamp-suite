@@ -987,6 +987,16 @@ final class HostAppEnvironment: ObservableObject {
         runtimeStarted = true
         defer { runtimeStartInProgress = false }
 
+        (signalingService as? BonjourSignalingService)?.onDiagnostic = { [eventLogStore] item in
+            Task { await eventLogStore.append(item) }
+        }
+        discoveryAdvertiserViewModel.onDiagnostic = { [eventLogStore] item in
+            Task { await eventLogStore.append(item) }
+        }
+        await eventLogStore.append(EventLogItem(
+            severity: .info, category: "App", message: "\(productMode.productTitle) started",
+            metadata: AppDiagnosticsInfo.current
+        ))
         await permissionsViewModel.refresh()
         // Bind the signaling sockets before publishing Bonjour metadata. In particular,
         // never advertise `stlsp=9473` merely because the identity exists: clients must
@@ -1047,8 +1057,11 @@ final class HostAppEnvironment: ObservableObject {
                 "encodeErrors": String(enc.encodeErrors),
                 "signalingPort": String(RemoteDesktopConstants.defaultSignalingPort),
                 "tlsPort": String(RemoteDesktopConstants.defaultTLSSignalingPort),
-                "dataPort": String(RemoteDesktopConstants.defaultDataPort)
-            ]
+                "dataPort": String(RemoteDesktopConstants.defaultDataPort),
+                "phase": sessionCoordinator.phase.rawValue,
+                "encryptedPortOpen": String((signalingService as? BonjourSignalingService)?.tlsListeningPort != nil),
+                "announcement": discoveryAdvertiserViewModel.statusText
+            ].merging(AppDiagnosticsInfo.current) { own, _ in own }
         )
         return try await supportBundleExporter.export(
             sessionID: sessionCoordinator.activeSessionID,

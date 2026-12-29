@@ -270,6 +270,14 @@ struct ControlSettingsView: View {
                     }
                     .buttonStyle(ControlRowPressStyle())
                     ControlRule()
+                    NavigationLink {
+                        ControlDiagnosticsView(environment: environment)
+                    } label: {
+                        ControlValueRow(key: "Connection Diagnostics", value: "→")
+                    }
+                    .buttonStyle(ControlRowPressStyle())
+                    .accessibilityIdentifier("control.settings.diagnostics")
+                    ControlRule()
                     Button {
                         AppHaptics.selection()
                         showsWalkthrough = true

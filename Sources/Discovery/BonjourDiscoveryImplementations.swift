@@ -137,6 +137,13 @@ private func fallbackHostID(serviceKey: String) -> UUID {
     ))
 }
 
+/// Why other devices cannot find this Mac, in words that say what to do about it.
+func bonjourPublishFailureMessage(_ code: DNSServiceErrorType) -> String {
+    code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
+        ? "macOS is not letting Vamp Sync announce this Mac. Turn on Vamp Sync in System Settings → Privacy & Security → Local Network, then restart Vamp Sync."
+        : "Other devices can't find this Mac on the network (Bonjour code \(code))."
+}
+
 public enum DiscoveryAdvertiserStatus: Hashable, Sendable {
     case stopped
     case starting(serviceName: String)
@@ -288,7 +295,7 @@ public final class BonjourHostDiscoveryAdvertiser: HostDiscoveryAdvertiserProtoc
                         discoveryLog.info("Bonjour advertiser published")
                         advertiser.updateStatus(.advertised(serviceName: registeredName, endpoint: endpoint))
                     } else {
-                        let message = "Bonjour publish failed (code \(errorCode))"
+                        let message = bonjourPublishFailureMessage(errorCode)
                         discoveryLog.error("\(message, privacy: .public)")
                         advertiser.updateStatus(.failed(message: message))
                         advertiser.yield(.failed(message))
@@ -300,7 +307,7 @@ public final class BonjourHostDiscoveryAdvertiser: HostDiscoveryAdvertiserProtoc
 
         guard error == DNSServiceErrorType(kDNSServiceErr_NoError), let ref else {
             Unmanaged<RegistrationBox>.fromOpaque(context).release()
-            let message = "Bonjour publish failed to start (code \(error))"
+            let message = bonjourPublishFailureMessage(error)
             discoveryLog.error("\(message, privacy: .public)")
             updateStatus(.failed(message: message))
             yield(.failed(message))

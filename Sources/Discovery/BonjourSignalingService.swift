@@ -93,6 +93,29 @@ public final class BonjourSignalingService: @unchecked Sendable {
     /// TCP accept — before the client can send anything that would identify it as trusted. That is
     /// an unrecoverable lockout, not rate limiting.
     public let rateLimiter = ConnectionSecurity.ConnectionRateLimiter(maxAttempts: 30, windowSeconds: 60)
+    /// Breadcrumbs for the exported report. Most refusals happen here, before the coordinator
+    /// sees anything, so without this they leave no trace. Called on Network.framework queues.
+    public var onDiagnostic: (@Sendable (EventLogItem) -> Void)?
+    private var lastDiagnosticAt: [String: Date] = [:]
+    private var _localNetworkDenied = false
+    /// The system refused this app's last outgoing connection for lack of Local Network access.
+    public var localNetworkDenied: Bool { lock.withLock { _localNetworkDenied } }
+
+    /// Records a breadcrumb. Each `message` is written at most once per 10 s, so a peer hammering
+    /// the port cannot push the rest of the history out of the log: anything that varies per
+    /// connection belongs in `metadata`, never in `message`.
+    func note(_ severity: EventSeverity, _ message: String, metadata: [String: String] = [:]) {
+        guard let onDiagnostic else { return }
+        let now = Date()
+        let isRepeat = lock.withLock {
+            if let last = lastDiagnosticAt[message], now.timeIntervalSince(last) < 10 { return true }
+            lastDiagnosticAt[message] = now
+            return false
+        }
+        guard !isRepeat else { return }
+        onDiagnostic(EventLogItem(timestamp: now, severity: severity, category: "Signaling", message: message, metadata: metadata))
+    }
+
     /// Local identity key used to sign outgoing signaling messages.
     public var identityService: CryptoIdentityService?
     /// Reject unsigned signaling messages by default.
@@ -191,6 +214,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 semaphore.signal()
             case .failed(let error):
                 self?.logger.error("Signaling listener failed: \(error.localizedDescription)")
+                self?.note(.error, "The port devices connect to stopped working", metadata: ["port": "\(port)", "error": "\(error)"])
                 semaphore.signal()
             case .cancelled:
                 semaphore.signal()
@@ -200,7 +224,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
         }
 
         l.newConnectionHandler = { [weak self] conn in
-            self?.handleIncomingConnection(conn)
+            self?.handleIncomingConnection(conn, secure: self?.requireTLS == true)
         }
 
         // .userInitiated keeps this accept queue serviced even when the host app is backgrounded
@@ -258,6 +282,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 semaphore.signal()
             case .failed(let error):
                 self?.logger.error("TLS signaling listener failed: \(error.localizedDescription)")
+                self?.note(.error, "The encrypted port devices connect to stopped working", metadata: ["port": "\(port)", "error": "\(error)"])
                 semaphore.signal()
             case .cancelled:
                 semaphore.signal()
@@ -267,7 +292,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
         }
 
         l.newConnectionHandler = { [weak self] conn in
-            self?.handleIncomingConnection(conn)
+            self?.handleIncomingConnection(conn, secure: true)
         }
 
         // Same reason as the plain listener: stay serviced while backgrounded/locked.
@@ -292,7 +317,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
         return p
     }
 
-    private func handleIncomingConnection(_ conn: NWConnection) {
+    private func handleIncomingConnection(_ conn: NWConnection, secure: Bool) {
         // Rate-limit by remote IP
         let remoteIP: String
         switch conn.endpoint {
@@ -303,6 +328,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
         }
         guard rateLimiter.shouldAllow(ip: remoteIP) else {
             logger.warning("Rate-limited signaling connection from \(remoteIP)")
+            note(.warning, "Turned a device away: too many attempts in a minute", metadata: ["from": remoteIP])
             conn.cancel()
             return
         }
@@ -320,6 +346,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 // One parked newcomer at a time. Cancelling the parked one let any TCP prober cut
                 // off a device in the middle of pairing; the newcomer waits its turn instead.
                 lock.unlock()
+                note(.warning, "Turned a device away: another one is already waiting", metadata: ["from": remoteIP])
                 conn.cancel()
                 return
             }
@@ -344,9 +371,13 @@ public final class BonjourSignalingService: @unchecked Sendable {
             switch state {
             case .ready:
                 self.logger.info("Signaling client connected")
+                self.note(.info, "A device reached this Mac", metadata: ["from": remoteIP, "encrypted": secure ? "yes" : "no"])
                 self.startReceiving(on: conn, remoteIP: remoteIP)
             case .failed(let error):
                 self.logger.error("Signaling connection failed: \(error.localizedDescription)")
+                self.note(.warning, secure
+                    ? "A device could not complete the encrypted handshake. It may remember an older identity of this Mac"
+                    : "A device's connection failed", metadata: ["from": remoteIP, "error": "\(error)"])
                 // Don't finish the message continuation here — the listener
                 // stays alive and may accept a new client connection.  The
                 // receive loop on this connection will stop on its own.
@@ -418,13 +449,20 @@ public final class BonjourSignalingService: @unchecked Sendable {
                         guard resumeGate.tryOpen() else { return }
                         self.setConnected(true)
                         self.logger.info("Signaling connected")
+                        self.note(.info, "Reached the Mac", metadata: ["port": "\(port)"])
                         self.startReceiving(on: conn)
                         continuation.resume()
                     case .failed(let error):
                         guard resumeGate.tryOpen() else { return }
                         self.logger.error("Signaling connect failed: \(error.localizedDescription)")
+                        self.note(.warning, "Could not reach the Mac", metadata: ["port": "\(port)", "error": "\(error)"])
                         continuation.resume(throwing: error)
                     case .waiting(let error):
+                        let denied = conn.currentPath?.unsatisfiedReason == .localNetworkDenied
+                        self.lock.withLock { self._localNetworkDenied = denied }
+                        self.note(.warning, denied
+                            ? "The system blocked the connection: Local Network access is off for this app"
+                            : "Waiting for the Mac to answer", metadata: ["port": "\(port)", "error": "\(error)"])
                         // Refused: the Mac answered and nothing listens there. Waiting cannot
                         // help, and a reconnect would spend the whole timeout on every address.
                         if case .posix(.ECONNREFUSED) = error {
@@ -488,6 +526,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
                 } else {
                     if let error { self.logger.warning("Signaling receive ended: \(error.localizedDescription)") }
                     else { self.logger.info("Signaling connection closed by peer") }
+                    self.note(.info, "The connection closed", metadata: ["from": remoteIP ?? "unknown"])
                     // Release it: the .cancelled handler clears it as the live or
                     // parked connection. Without this, a peer that hung up left the
                     // host "connected" and leaked the connection and its socket.
@@ -501,6 +540,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
 
             guard payloadLen > 0, payloadLen <= self.maxSignalingMessageBytes else {
                 self.logger.error("Invalid signaling message length: \(payloadLen)")
+                self.note(.warning, "Refused a message of an impossible size", metadata: ["from": remoteIP ?? "host", "bytes": "\(payloadLen)"])
                 conn.cancel()
                 return
             }
@@ -515,16 +555,28 @@ public final class BonjourSignalingService: @unchecked Sendable {
                         // exact wire payload BEFORE normalizing any sender metadata fields.
                         if decodedMessage.minimumProtocolVersion > RemoteDesktopConstants.protocolVersion {
                             self.logger.warning("Rejected message requiring protocol v\(decodedMessage.minimumProtocolVersion), we support v\(RemoteDesktopConstants.protocolVersion)")
+                            self.note(.warning, "Refused a message: the other device needs a newer version of this app", metadata: [
+                                "from": remoteIP ?? "host", "needs": "\(decodedMessage.minimumProtocolVersion)", "have": "\(RemoteDesktopConstants.protocolVersion)"
+                            ])
                             // Waiting cannot help: say so now instead of timing out.
                             if self.lock.withLock({ conn === self.clientConnection }) {
                                 self.messageContinuation?.finish(throwing: SignalingError.newerAppRequired)
                             }
                         } else if !self.verifySignalingMessage(decodedMessage) {
                             self.logger.warning("Rejected signaling message due to signature verification failure")
+                            self.note(.warning, "Refused a message: its signature did not verify", metadata: [
+                                "from": remoteIP ?? "host", "kind": decodedMessage.envelope.event.kind.rawValue, "protocol": "\(decodedMessage.envelope.protocolVersion)"
+                            ])
                         } else if !self.shouldAcceptMessage(decodedMessage) {
                             self.logger.warning("Rejected signaling message due to replay/timestamp validation")
+                            let apart = Int(abs(decodedMessage.envelope.sentAt.timeIntervalSinceNow))
+                            self.note(.warning, apart >= Int(self.replayWindowSeconds)
+                                ? "Refused a message: the two devices' clocks do not agree. Turn on automatic date and time on both"
+                                : "Refused a message that was already used once",
+                                metadata: ["from": remoteIP ?? "host", "secondsApart": "\(apart)"])
                         } else if !self.admitVerifiedMessage(on: conn) {
                             self.logger.warning("Signaling connection exceeded its message allowance; closing it")
+                            self.note(.warning, "Closed a connection that sent too many messages", metadata: ["from": remoteIP ?? "host"])
                             conn.cancel()
                         } else {
                             var normalizedMessage = decodedMessage
@@ -552,10 +604,12 @@ public final class BonjourSignalingService: @unchecked Sendable {
                                 self.answerHostKeyRequest(request, envelope: normalizedMessage.envelope, on: conn)
                             } else if self.shouldAnswerHostBusyOnParkedConnection(conn, event: normalizedMessage.envelope.event, senderIsTrusted: senderIsTrusted) {
                                 self.logger.info("Responding hostBusy on parked socket to protect active trusted signaling session")
+                                self.note(.info, "Told a device this Mac is busy with another one", metadata: ["from": remoteIP ?? "unknown"])
                                 self.answerHostBusyOnParkedConnection(envelope: normalizedMessage.envelope, on: conn)
                                 return
                             } else if !self.canPromoteIfParked(conn, event: normalizedMessage.envelope.event, senderIsTrusted: senderIsTrusted) {
                                 self.logger.warning("Rejected unauthenticated parked connection attempt to evict protected signaling session")
+                                self.note(.warning, "Turned a device away: an approved device is connected", metadata: ["from": remoteIP ?? "unknown"])
                                 conn.cancel()
                                 return
                             } else {
@@ -578,6 +632,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
                         }
                     } catch {
                         self.logger.error("Failed to decode signaling message: \(error.localizedDescription)")
+                        self.note(.warning, "Refused a message this version cannot read", metadata: ["from": remoteIP ?? "host"])
                     }
                 }
                 if let error {
@@ -757,8 +812,10 @@ public final class BonjourSignalingService: @unchecked Sendable {
               ))),
               let data = try? coder.encode(signed) else {
             logger.warning("Could not answer a host key request")
+            note(.error, "Could not send this Mac's identity to a device that asked for it")
             return
         }
+        note(.info, "Sent this Mac's identity to a device that asked for it", metadata: ["protocol": "\(envelope.protocolVersion)"])
         let hardTimeout: TimeInterval? = lock.withLock {
             guard pendingServerConnection === conn else { return nil }
             let wasAlreadyExtended = parkedConnectionAskedForKey

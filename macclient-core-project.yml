@@ -56,6 +56,7 @@ targets:
           - "ClientFileTransferPreference.swift"
           - "ClientClipboardSyncManager.swift"
           - "ClientFileTransferManager.swift"
+          - "ClientDiagnostics.swift"
           - "ClientHostBlockedState.swift"
           - "ClientReconnectCoordinator.swift"
           - "ClientSessionCoordinator.swift"
@@ -78,8 +79,8 @@ targets:
       - path: Sources/ClientiOS/Localizable.xcstrings
     settings:
       base:
-        MARKETING_VERSION: 2.1.10
-        CURRENT_PROJECT_VERSION: 90
+        MARKETING_VERSION: 2.1.11
+        CURRENT_PROJECT_VERSION: 91
         VAMP_DISTRIBUTION_CHANNEL: website
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.macclient
         PRODUCT_NAME: Vamp Control macOS

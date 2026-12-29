@@ -389,6 +389,7 @@ struct ControlDeskBar: View {
             ControlPrimaryButton(title: mac.isLive ? "Open" : mac.status == .offline ? "Retry" : "Connect",
                                  symbol: mac.isLive ? "arrow.up.right" : "arrow.right", action: mac.open)
                 .accessibilityIdentifier("control.desk.open")
+                .layoutPriority(1)
         }
         .padding(.leading, ControlDesign.gutter)
         .padding(.trailing, 10)

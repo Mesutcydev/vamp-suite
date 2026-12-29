@@ -6,6 +6,7 @@ import Discovery
 import Permissions
 import SharedModels
 import SharedProtocol
+import SharedUtilities
 import TransportWebRTC
 #if canImport(UIKit)
 import UIKit
@@ -108,6 +109,15 @@ final class ClientAppEnvironment: ObservableObject {
            bonjourSignaling.identityService == nil {
             bonjourSignaling.identityService = CryptoIdentityService(tag: "com.mesutcy.remotedesktop.terminal.p256")
             CrashSafeStartupDiagnostics.mark("environment.identity.injected")
+        }
+
+        (self.signalingService as? BonjourSignalingService)?.onDiagnostic = { item in
+            Task { await eventLogStore.append(item) }
+        }
+        Task {
+            await eventLogStore.append(EventLogItem(
+                severity: .info, category: "App", message: "App opened", metadata: AppDiagnosticsInfo.current
+            ))
         }
 
         self.sessionCoordinator.refreshEndpoint = { [weak self] endpoint in
@@ -444,10 +454,16 @@ final class ClientAppEnvironment: ObservableObject {
             .store(in: &cancellables)
     }
 
+    private func leaveBreadcrumb(_ message: String) {
+        let item = EventLogItem(severity: .info, category: "App", message: message)
+        Task { [eventLogStore] in await eventLogStore.append(item) }
+    }
+
     private func startForegroundReconnectObservation() {
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
+                self?.leaveBreadcrumb("App went to the background")
                 self?.handleDidEnterBackground()
             }
             .store(in: &cancellables)
@@ -455,6 +471,7 @@ final class ClientAppEnvironment: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
+                self?.leaveBreadcrumb("App came back to the front")
                 self?.backgroundDisconnectGraceTask?.cancel()
                 self?.backgroundDisconnectGraceTask = nil
             }

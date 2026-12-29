@@ -7,6 +7,18 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.13 (build 110), Vamp Control macOS 2.1.11 (build 91), Vamp Control iOS 4.2.2 (build 107), next App Stream
+
+- Connection Diagnostics (iPhone: Settings, Guide & Help; Mac: Settings): checks each saved
+  Mac and says what is wrong and what to do: Vamp Sync isn't running, no answer, a different
+  identity, Tailscale off, or Local Network off. Lists the recent steps and exports them as
+  one report file. No passwords, keys, clipboard or typed text are recorded.
+- Vamp Sync: refused and failed connections, and problems being seen by other devices, are now
+  in its diagnostics page and exported report. Before, they left no trace.
+- A Mac reached over Tailscale while Tailscale is off on this device now says so, instead of
+  "Make sure Vamp Sync is open".
+- Vamp Control iOS: "Open" no longer breaks onto two lines next to "End".
+
 ### Vamp Sync 4.0.12 (build 109), Vamp Control macOS 2.1.10 (build 90), Vamp Control iOS 4.2.1 (build 106), next App Stream
 
 - App and Mac on different versions: a connection that fails because one side is older now

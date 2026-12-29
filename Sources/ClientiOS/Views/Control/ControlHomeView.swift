@@ -2203,7 +2203,7 @@ private struct ControlScreenCard: View {
             let actionButtons = HStack(spacing: ControlDesign.gap) {
                 if isLive {
                     Button(action: onEnd) {
-                        ControlCapsule(title: "End", style: .end, height: ControlDesign.buttonHeight)
+                        ControlCapsule(title: "End", style: .end, height: ControlDesign.minTouchTarget)
                     }
                     .buttonStyle(ControlPressStyle())
                     .accessibilityLabel("End session")
@@ -2211,6 +2211,8 @@ private struct ControlScreenCard: View {
                 ControlPrimaryButton(title: isLive ? "Open" : status == .offline ? "Retry" : "Connect",
                                      symbol: isLive ? "arrow.up.right" : "arrow.right", action: onPrimary)
             }
+            // First pick of the width, or the row offers half of it and "Open" breaks in two.
+            .layoutPriority(1)
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: ControlDesign.gap) {

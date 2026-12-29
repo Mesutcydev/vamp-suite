@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 struct MacSettingsScreen: View {
     @ObservedObject var environment: ClientAppEnvironment
     @StateObject private var trustedHostsVM: ClientTrustedHostsViewModel
+    @StateObject private var diagnostics: ClientDiagnostics
 
     // Diagnostics tab: connection log + on-device "explain this log" + support bundle export.
     @State private var logItems: [EventLogItem] = []
@@ -54,6 +55,7 @@ struct MacSettingsScreen: View {
         self.ageGate = ageGate ?? DeclaredAgeRangeGateModel(isStoreDistribution: false)
         self.screenSharing = screenSharing
         self._screenSharingLibrary = ObservedObject(wrappedValue: screenSharing?.library ?? ScreenSharingLibraryViewModel())
+        _diagnostics = StateObject(wrappedValue: ClientDiagnostics(environment: environment))
         _trustedHostsVM = StateObject(wrappedValue: ClientTrustedHostsViewModel(
             peerStore: environment.trustedPeerStore
         ))
@@ -314,8 +316,37 @@ struct MacSettingsScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            MacSettingsGroup(title: "Check my Macs",
+                             footer: "Tries the ports a connection uses, then hangs up. No session starts.") {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(diagnostics.checks) { check in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: check.result.isGood ? "checkmark.circle" : "exclamationmark.triangle")
+                                .foregroundStyle(check.result.isGood ? .green : .orange)
+                                .frame(width: 18)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: "\(check.name) · \(check.result.title)").font(.callout.weight(.semibold))
+                                Text(verbatim: check.address).font(MacBrand.mono(11, weight: .regular)).foregroundStyle(.secondary)
+                                Text(verbatim: check.result.advice).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    Button {
+                        Task { await diagnostics.checkMacs(); await reloadLog() }
+                    } label: {
+                        Label(diagnostics.isChecking ? "Checking…" : "Check Now", systemImage: "stethoscope")
+                    }
+                    .buttonStyle(MacCapsuleButtonStyle(kind: .glass))
+                    .disabled(diagnostics.isChecking)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             MacSettingsGroup(title: "Support bundle",
-                             footer: "Exports a redacted JSON diagnostic file containing session metadata and recent logs.") {
+                             footer: "Includes the names and addresses of your Macs, app versions, recent steps and errors. Never passwords, keys, clipboard or anything you type.") {
                 HStack(spacing: 12) {
                     Button {
                         exportSupportBundle()
@@ -376,28 +407,11 @@ struct MacSettingsScreen: View {
             guard response == .OK, let destinationURL = panel.url else { return }
             isExportingBundle = true
             exportStatus = nil
-            let sessionID = environment.sessionCoordinator.activeSessionID
-            let peerName = environment.sessionCoordinator.connectedHostName
-            let transport = environment.sessionCoordinator.lastEndpoint?.hostname
-            let store = environment.eventLogStore
             Task {
-                let items = await store.recentItems(limit: 500)
-                let peer = SupportBundlePeerMetadata(
-                    peerID: environment.clientIdentity.id.uuidString,
-                    displayName: peerName ?? environment.clientIdentity.displayName,
-                    role: "client-macos",
-                    appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                    osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                    transportMode: transport != nil ? "lan-or-tailscale" : nil,
-                    extra: ["product": "Vamp Control macOS"]
-                )
                 do {
-                    let data = try SupportBundleExporter().encodeBundle(
-                        sessionID: sessionID,
-                        peer: peer,
-                        latency: nil,
-                        items: items
-                    )
+                    let report = try await diagnostics.report()
+                    defer { try? FileManager.default.removeItem(at: report) }
+                    let data = try Data(contentsOf: report)
                     try await Task.detached(priority: .userInitiated) {
                         try data.write(to: destinationURL, options: .atomic)
                     }.value

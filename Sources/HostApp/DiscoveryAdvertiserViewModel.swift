@@ -181,6 +181,29 @@ final class DiscoveryAdvertiserViewModel: ObservableObject {
         }
     }
 
+    /// Set by the environment: writes the announcement's fate to the exported log.
+    var onDiagnostic: ((EventLogItem) -> Void)?
+    private var unconfirmedTask: Task<Void, Never>?
+
+    private func noteStatus(_ newStatus: DiscoveryAdvertiserStatus) {
+        unconfirmedTask?.cancel()
+        switch newStatus {
+        case .advertised:
+            onDiagnostic?(EventLogItem(severity: .info, category: "Discovery", message: "Other devices can find this Mac on the network"))
+        case .failed(let message):
+            onDiagnostic?(EventLogItem(severity: .error, category: "Discovery", message: message))
+        case .starting:
+            // macOS reports nothing at all while its Local Network question is unanswered.
+            unconfirmedTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self, case .starting = self.status else { return }
+                self.onDiagnostic?(EventLogItem(severity: .warning, category: "Discovery", message: "macOS has not confirmed that other devices can find this Mac. Check Local Network for Vamp Sync in System Settings → Privacy & Security"))
+            }
+        case .stopped:
+            break
+        }
+    }
+
     private func startObservingEvents() {
         guard eventsTask == nil else {
             return
@@ -190,6 +213,7 @@ final class DiscoveryAdvertiserViewModel: ObservableObject {
             for await event in advertiser.events() {
                 switch event {
                 case .statusChanged(let newStatus):
+                    if newStatus != status { noteStatus(newStatus) }
                     status = newStatus
                     if case .failed(let message) = newStatus {
                         errorMessage = message

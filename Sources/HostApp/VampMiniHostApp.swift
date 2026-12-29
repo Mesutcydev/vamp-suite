@@ -822,6 +822,7 @@ private struct VampSyncCompanionPopover: View {
     @State private var copiedValue: String?
     @State private var deviceManagementError: String?
     @State private var diagnosticsExportStatus: String?
+    @State private var recentSteps: [EventLogItem] = []
     @State private var framesPerSecond: Int?
     @State private var contentHeight: CGFloat = 0
     @State private var networkHovering = false
@@ -1587,6 +1588,10 @@ private struct VampSyncCompanionPopover: View {
             VampSyncMenuDivider()
             diagnosticInfoRow(label: "Encode latency", value: latencyText)
             VampSyncMenuDivider()
+            diagnosticInfoRow(label: "Seen by other devices", value: announcementText)
+            VampSyncMenuDivider()
+            diagnosticInfoRow(label: "Recent steps", value: recentStepsText)
+            VampSyncMenuDivider()
             VampSyncMenuRow(label: "Export support bundle…", value: "JSON") {
                 exportSupportBundle()
             }
@@ -1600,6 +1605,22 @@ private struct VampSyncCompanionPopover: View {
         }
     }
 
+    private var announcementText: String {
+        switch environment.discoveryAdvertiserViewModel.status {
+        case .advertised: String(localized: "Yes")
+        case .starting: String(localized: "Waiting for macOS")
+        case .stopped: String(localized: "No")
+        case .failed(let message): message
+        }
+    }
+
+    /// The last few things that happened to connections, newest first. The export has 500.
+    private var recentStepsText: String {
+        let steps = recentSteps.filter { ["Signaling", "Discovery", "Trust", "Session"].contains($0.category) }.prefix(5)
+        guard !steps.isEmpty else { return String(localized: "Nothing yet") }
+        return steps.map { "\($0.timestamp.formatted(date: .omitted, time: .standard)) \($0.message)" }.joined(separator: "\n")
+    }
+
     private func diagnosticInfoRow(label: LocalizedStringResource, value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
@@ -1608,6 +1629,7 @@ private struct VampSyncCompanionPopover: View {
             Text(value)
                 .font(VampSyncMenuFont.mono(12))
                 .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1933,6 +1955,7 @@ private struct VampSyncCompanionPopover: View {
     }
 
     private func refresh() async {
+        recentSteps = await environment.eventLogStore.recentItems(limit: 60)
         await permissionsViewModel.refresh(requestOSPromptIfNeeded: false)
         await refreshPeers()
         let snapshot = await Task.detached(priority: .utility) {

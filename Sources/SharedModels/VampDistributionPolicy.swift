@@ -212,6 +212,14 @@ public struct VampDistributionPolicy: Equatable, Hashable, Sendable {
         return isTailscaleAddress(bytes)
     }
 
+    /// `host` can only be reached over Tailscale and this device has no Tailscale connection.
+    /// Explains a failure that already happened; never a reason to refuse trying.
+    public static func isTailscaleOff(for host: String, interfaces: [NetworkInterface] = currentNetworkInterfaces()) -> Bool {
+        let name = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard isTailscaleHost(host) || name.hasSuffix(".ts.net") else { return false }
+        return !interfaces.contains { $0.isUp && isTailscaleAddress($0.address) }
+    }
+
     /// Pure byte-level check shared by IPv4 and IPv6 interface matching.
     /// Unwraps IPv4-mapped IPv6 addresses before matching so they cannot evade IPv4 guards.
     public static func isOnSubnet(address: [UInt8], localAddress: [UInt8], netmask: [UInt8]) -> Bool {

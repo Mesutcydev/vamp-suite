@@ -249,7 +249,12 @@ final class ClientSessionCoordinator: ObservableObject {
         return false
     }
     @Published private(set) var activeQualityPreset: StreamQualityPreset = .balanced
-    @Published private(set) var errorMessage: String?
+    @Published private(set) var errorMessage: String? {
+        didSet {
+            // The exact words the user saw: what they quote, and what a report is matched against.
+            if let errorMessage { connectionDebugger.record("shown to user", errorMessage) }
+        }
+    }
     @Published private(set) var blockedState: ClientHostBlockedState?
     @Published private(set) var sessionMode: SessionControlMode = .fullControl {
         didSet {
@@ -821,6 +826,12 @@ final class ClientSessionCoordinator: ObservableObject {
                     // closed instead of falling back. (Genuinely old hosts advertise no TLS port and
                     // still take the plaintext path below.)
                     logger.warning("TLS signaling failed for a TLS-capable host; refusing plaintext downgrade: \(error.localizedDescription)")
+                    await eventLogStore.append(EventLogItem(
+                        severity: .warning,
+                        category: "Trust",
+                        message: "The encrypted connection to \(endpoint.metadata.displayName) failed. Either it can't be reached, or it no longer has the identity saved here",
+                        metadata: ["address": connectionHost, "port": "\(tlsPort)", "error": "\(error)", "savedIdentity": pinnedFingerprint == nil ? "no" : "yes"]
+                    ))
                     bonjourSig.requireTLS = false
                     bonjourSig.connectionPIN = nil
                     sigSvc.disconnect()
@@ -990,7 +1001,7 @@ final class ClientSessionCoordinator: ObservableObject {
             await eventLogStore.append(EventLogItem(
                 severity: .error,
                 category: "Session",
-                message: "Connection failed: \(error.localizedDescription)"
+                message: error.localizedDescription
             ))
         }
     }
@@ -1053,6 +1064,10 @@ final class ClientSessionCoordinator: ObservableObject {
                 expectedHostFingerprint = fingerprint
                 connectedHostFingerprint = fingerprint
                 hostKeyExchangeVerified = true
+                await eventLogStore.append(EventLogItem(
+                    severity: .info, category: "Trust", message: "\(hostName) proved its identity",
+                    metadata: ["knownBefore": trusted == nil ? "no" : "yes"]
+                ))
                 return sealingKey
 
             case .legacy(let needsConfirmation):
@@ -1155,6 +1170,10 @@ final class ClientSessionCoordinator: ObservableObject {
     }
 
     private func userFacingConnectionError(_ error: Error, endpoint: ResolvedHostEndpoint) -> String {
+        // First, because every failure below reads like a problem with the Mac.
+        if VampDistributionPolicy.isTailscaleOff(for: connectedHostAddress ?? endpoint.hostname) {
+            return "Tailscale is off on this device, and this Mac is reached over Tailscale. Turn on Tailscale, then try again."
+        }
         // The negotiation loop's timeouts are already written for the user. Show them as
         // they are, without the "Timeout: " prefix `errorDescription` puts in front.
         if case RemoteDesktopError.timeout(let message) = error, !message.hasPrefix("Operation timed out") {
@@ -2419,7 +2438,8 @@ final class ClientSessionCoordinator: ObservableObject {
     /// stage-by-stage frame latency telemetry, and recent event log entries.
     func exportSupportBundle(
         destinationDirectory: URL = FileManager.default.temporaryDirectory,
-        eventLimit: Int = 500
+        eventLimit: Int = 500,
+        details: [String: String] = [:]
     ) async throws -> URL {
         var capabilities: [String] = []
         if let caps = negotiatedCapabilities {
@@ -2451,8 +2471,12 @@ final class ClientSessionCoordinator: ObservableObject {
                 "phase": phase.rawValue,
                 "qualityPreset": activeQualityPreset.rawValue,
                 "networkQuality": networkQuality.rawValue,
-                "sessionMode": sessionMode.rawValue
-            ]
+                "sessionMode": sessionMode.rawValue,
+                "network": isNetworkPathSatisfied ? "connected" : "offline",
+                "vpn": tailscaleVPNStatus == .active ? "active" : "inactive",
+                "lastShownError": errorMessage ?? "none",
+                "macProtocol": hostProtocolVersion.map(String.init) ?? "unknown"
+            ].merging(AppDiagnosticsInfo.current) { own, _ in own }.merging(details) { own, _ in own }
         )
         let exporter = SupportBundleExporter()
         return try await exporter.export(

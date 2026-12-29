@@ -215,6 +215,7 @@ let package = Package(
                 "ClientFileTransferPreference.swift",
                 "ClientClipboardSyncManager.swift",
                 "ClientFileTransferManager.swift",
+                "ClientDiagnostics.swift",
                 "ClientHostBlockedState.swift",
                 "ClientReconnectCoordinator.swift",
                 "ClientSessionCoordinator.swift",
