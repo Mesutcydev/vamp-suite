@@ -1,10 +1,53 @@
 import Foundation
+#if os(macOS)
+import CoreGraphics
+#endif
 
 public enum StreamQualityPreset: String, CaseIterable, Codable, Hashable, Sendable {
     case performance
     case balanced
     case quality
     case ultra
+}
+
+/// How many frames a second the host streams. Capture, encoder and congestion control all ask here.
+public enum StreamFrameRate {
+    /// The 120 fps switch in Vamp Sync.
+    public static let fastDefaultsKey = "host.stream.120fps"
+
+    public static func target(
+        for preset: StreamQualityPreset,
+        fast: Bool = isFastEnabled,
+        throttled: Bool = isThrottled
+    ) -> Int {
+        switch preset {
+        case .performance: return 30
+        // A warm Mac or one saving power is moved down to Balanced, which has to be lighter then.
+        case .balanced where throttled: return 30
+        case .balanced, .quality, .ultra: return fast ? 120 : 60
+        }
+    }
+
+    public static var isFastEnabled: Bool {
+        UserDefaults.standard.bool(forKey: fastDefaultsKey) && hasFastScreen
+    }
+
+    public static var isThrottled: Bool {
+        ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState != .nominal
+    }
+
+    /// Whether a connected screen refreshes often enough for 120 fps to show anything new.
+    public static var hasFastScreen: Bool {
+        #if os(macOS)
+        var displays = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        // "Online" includes a screen that is asleep, as it often is when someone connects.
+        CGGetOnlineDisplayList(UInt32(displays.count), &displays, &count)
+        return displays.prefix(Int(count)).contains { (CGDisplayCopyDisplayMode($0)?.refreshRate ?? 0) >= 100 }
+        #else
+        return false
+        #endif
+    }
 }
 
 public enum ConnectionState: String, Codable, Hashable, Sendable {

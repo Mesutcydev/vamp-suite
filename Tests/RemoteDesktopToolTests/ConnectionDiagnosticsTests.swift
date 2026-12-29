@@ -133,4 +133,19 @@ final class ConnectionDiagnosticsTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
     }
+
+    func testTimeLimitHoldsWhenTheOperationIgnoresCancellation() async throws {
+        let start = Date()
+        do {
+            try await withTimeout(seconds: 0.2) {
+                await withCheckedContinuation { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { done.resume() }
+                }
+            }
+            XCTFail("The operation is slower than its limit")
+        } catch RemoteDesktopError.timeout {}
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        let value = try await withTimeout(seconds: 5) { 7 }
+        XCTAssertEqual(value, 7)
+    }
 }

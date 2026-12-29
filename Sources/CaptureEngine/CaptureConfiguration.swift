@@ -60,7 +60,7 @@ extension CaptureConfiguration {
             width: scaled.width,
             height: scaled.height,
             scaleFactor: scale,
-            minimumFrameInterval: frameInterval(for: preset),
+            minimumFrameInterval: frameInterval(framesPerSecond: StreamFrameRate.target(for: preset)),
             queueDepth: queueDepth(),
             // Screen content is full-range RGB data. Keep the capture surface full-range
             // so dark UI pixels do not get lifted when the frame crosses the Y'CbCr
@@ -72,24 +72,19 @@ extension CaptureConfiguration {
     }
 
     public var summaryDescription: String {
-        let interval = minimumFrameInterval.seconds
+        let interval = minimumFrameInterval.seconds + Self.captureSlack
         let fpsText = (interval.isFinite && interval > 0) ? "\(Int((1.0 / interval).rounded()))fps" : "auto-fps"
         return "\(width)×\(height) @\(fpsText), \(presetsUsed.rawValue), depth=\(queueDepth)"
     }
 
     // MARK: - Preset Tuning
 
-    private static func frameInterval(for preset: StreamQualityPreset) -> CMTime {
-        switch preset {
-        case .performance:
-            return CMTime(value: 1, timescale: 30)
-        case .balanced:
-            return CMTime(value: 1, timescale: 30)
-        case .quality:
-            return CMTime(value: 1, timescale: 60)
-        case .ultra:
-            return CMTime(value: 1, timescale: 60)
-        }
+    /// ScreenCaptureKit waits about a millisecond longer than asked: on a 144 Hz screen 1/60 gave
+    /// 57 fps and 1/120 gave 103.
+    private static let captureSlack = 0.001
+
+    static func frameInterval(framesPerSecond: Int) -> CMTime {
+        CMTime(seconds: 1 / Double(framesPerSecond) - captureSlack, preferredTimescale: 1_000_000)
     }
 
     private static func queueDepth() -> Int {

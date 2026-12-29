@@ -65,6 +65,8 @@ targets:
         CFBundleDisplayName: "$(VAMP_DISPLAY_NAME)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # Without this an iPhone screen stays at 60 Hz, whatever the host sends.
+        CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: "Copyright © 2026 Vamp contributors."
         NSCameraUsageDescription: "$(VAMP_DISPLAY_NAME) uses the camera to scan private Sync, Assistant, or Companion pairing QR codes."

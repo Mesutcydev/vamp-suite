@@ -906,4 +906,18 @@ final class PairingLinkFingerprintTests: XCTestCase {
         XCTAssertEqual(ControlMacOrder.moving("a", to: "c", shown: ["a", "b", "c"], order: ["a"]), ["b", "c", "a"])
         XCTAssertEqual(ControlMacOrder.moving("gone", to: "a", shown: ["a", "b"], order: ["a", "b"]), ["a", "b"])
     }
+
+    /// Two Macs of one kind used to want the same spot, and one of them was not shown.
+    func testEveryMacGetsItsOwnSpotOnTheDesk() {
+        for count in 2...3 {
+            for bits in 0..<(1 << count) {
+                let large = (0..<count).map { bits >> $0 & 1 == 1 }
+                XCTAssertEqual(Set(ControlDeskSpot.spots(large: large)).count, count, "\(large)")
+            }
+        }
+        XCTAssertEqual(ControlDeskSpot.spots(large: [true, false, true]), [.left, .frontMiddle, .right])
+        XCTAssertEqual(ControlDeskSpot.spots(large: [true, true, true]), [.rowLeft, .rowMiddle, .rowRight])
+        XCTAssertEqual(ControlDeskSpot.spots(large: [false, false, false]), [.frontLeft, .center, .frontRight])
+        XCTAssertEqual(ControlDeskSpot.spots(large: [true, false]), [.center, .frontRight])
+    }
 }

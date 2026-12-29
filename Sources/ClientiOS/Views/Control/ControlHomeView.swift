@@ -328,6 +328,8 @@ struct ControlHomeView: View {
                         name: connectingHost?.title ?? coordinator.pendingHostConfirmation?.hostName,
                         fingerprint: connectingHost == nil ? nil : environment.clientIdentity.publicKeyFingerprint,
                         isApproved: coordinator.phase == .waitingForMedia,
+                        isKnown: connectingHost?.isSaved == true,
+                        awaitsAnswer: coordinator.phase == .negotiating,
                         hostConfirmation: coordinator.pendingHostConfirmation,
                         usesOlderSync: connectingHost != nil && coordinator.hostUsesLegacyHandshake,
                         onConfirmHost: coordinator.confirmPendingHost,
@@ -2418,11 +2420,20 @@ struct ControlConnectionProgress: View {
     let name: String?
     let fingerprint: String?
     var isApproved = false
+    /// This Mac has approved this device before.
+    var isKnown = false
+    /// The Mac has the request. Before that there is nothing on it to approve.
+    var awaitsAnswer = false
     /// Pairing is paused for the user to verify the Mac (or accept an older Vamp Sync).
     var hostConfirmation: PendingHostConfirmation? = nil
     var usesOlderSync = false
     var onConfirmHost: () -> Void = {}
     let onCancel: () -> Void
+
+    @State private var isSlow = false
+
+    /// A Mac that knows this device answers at once, so it is only asking if the answer takes long.
+    private var mayNeedApproval: Bool { awaitsAnswer && (!isKnown || isSlow) }
 
     private var title: String {
         if let hostConfirmation {
@@ -2441,8 +2452,10 @@ struct ControlConnectionProgress: View {
                 : String(localized: "Compare this with the Host fingerprint in Vamp Sync on your Mac.")
         }
         if isApproved { return String(localized: "Your Mac accepted this device.") }
-        return name == nil ? String(localized: "Checking your private connection.")
-                           : String(localized: "First time? Approve this device on your Mac.")
+        guard name != nil, isSlow || mayNeedApproval else { return String(localized: "Checking your private connection.") }
+        if !awaitsAnswer { return String(localized: "No answer yet. It may be asleep or off.") }
+        return isKnown ? String(localized: "No answer yet. If it’s locked, unlock it. If it asks, approve this device.")
+                       : String(localized: "Approve this device on your Mac.")
     }
 
     var body: some View {
@@ -2477,7 +2490,7 @@ struct ControlConnectionProgress: View {
                                      symbol: hostConfirmation.fingerprint == nil ? "arrow.right" : "checkmark",
                                      fillsWidth: false, action: onConfirmHost)
                     .accessibilityIdentifier("control.confirmHost")
-            } else if let fingerprint, !isApproved {
+            } else if let fingerprint, !isApproved, mayNeedApproval {
                 fingerprintBox(label: "Match on your Mac before approving", value: fingerprint, accessibilityLabel: "Device fingerprint")
             }
             if usesOlderSync, hostConfirmation == nil {
@@ -2490,7 +2503,13 @@ struct ControlConnectionProgress: View {
         .foregroundStyle(ControlDesign.ink).padding(ControlDesign.inset)
         .frame(maxWidth: ControlDesign.maxWidth).controlGlass(emphasis: .elevated)
         .controlAnimation(.smooth, value: isApproved)
+        .controlAnimation(.smooth, value: mayNeedApproval)
         .controlAnimation(.smooth, value: hostConfirmation)
+        .task(id: awaitsAnswer) {
+            isSlow = false
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { isSlow = true }
+        }
     }
 
     private func fingerprintBox(label: LocalizedStringKey, value: String, accessibilityLabel: LocalizedStringKey) -> some View {

@@ -7,6 +7,23 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.14 (build 111), Vamp Control macOS 2.1.12 (build 92), Vamp Control iOS 4.2.3 (build 108), next App Stream
+
+- Vamp Control iOS, Night theme: the desk shows up to three computers at once, none covering
+  another: displays of equal size side by side, a laptop or Mac mini in front.
+- Vamp Control iOS: the approval text and code appear only while a computer is really waiting
+  for approval, not on every connection to one that approved this device long ago.
+- Vamp Sync: a device you approved could stay on "Approve this device on your Mac" when the Mac
+  was locked. Before answering, Vamp Sync asked macOS for its list of screens, which can wait for
+  someone at the Mac. It no longer asks, and answers right away.
+- A computer that is asleep, off or locked now says so. A known address stops waiting after 10
+  seconds instead of 30.
+- A paired Mac no longer shows as "Not verified", or twice, after reopening the app, and
+  forgetting a Mac removes all its entries. Vamp Sync's list of features was too long for one
+  Bonjour field, so it was never announced; it is now split over several.
+- 60 frames a second by default instead of 30, and a "120 fps" switch in Vamp Sync for Macs with
+  a 120 Hz screen. A warm Mac, or one in Low Power Mode, still goes down to 30.
+
 ### Vamp Sync 4.0.13 (build 110), Vamp Control macOS 2.1.11 (build 91), Vamp Control iOS 4.2.2 (build 107), next App Stream
 
 - Connection Diagnostics (iPhone: Settings, Guide & Help; Mac: Settings): checks each saved

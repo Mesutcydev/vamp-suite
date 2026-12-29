@@ -1894,6 +1894,11 @@ final class HostSessionCoordinator: ObservableObject {
         }
     }
 
+    /// Restarts a live picture at the rate the 120 fps switch now asks for.
+    func frameRatePreferenceChanged() async {
+        await applyRuntimeQualityAdjust(currentQualityPreset)
+    }
+
     private var currentQualityPreset: StreamQualityPreset {
         captureEngine.diagnostics.qualityPreset ?? performanceStateController.profile.effectivePreset
     }

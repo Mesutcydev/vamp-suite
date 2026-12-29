@@ -317,10 +317,7 @@ public struct SessionPerformancePolicyService {
 
         switch throttleReason {
         case .none:
-            // Mirror EncoderConfiguration.frameRate: 60 fps for quality/ultra,
-            // 30 fps for balanced/performance.  Keeps the diagnostics display
-            // and any future runtime cap consistent with the actual encoder.
-            targetFrameRate = (effectivePreset == .ultra || effectivePreset == .quality) ? 60 : 30
+            targetFrameRate = StreamFrameRate.target(for: effectivePreset, throttled: false)
             // Headroom for native-resolution ultra (4K/5K HEVC can hit ~40 Mbps).
             // Lower presets are bounded by their own bits-per-pixel formula
             // and never approach this cap.

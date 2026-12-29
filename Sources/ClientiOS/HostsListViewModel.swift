@@ -544,6 +544,12 @@ final class HostsListViewModel: ObservableObject {
             updateState()
             return
         }
+        // A name-only entry, made before the Mac's details arrived, has nothing to keep.
+        if !hosts[index].isSaved, hosts[index].endpoint.metadata.appVersion == "unknown" {
+            hosts.remove(at: index)
+            updateState()
+            return
+        }
         hosts[index].isAvailable = false
         hosts[index].endpoint.metadata.availability = .unavailable
         hosts[index].lastSeen = Date()
@@ -913,11 +919,24 @@ final class HostsListViewModel: ObservableObject {
     }
 
     func removeSavedHost(_ hostID: UUID) {
-        var all = loadSavedHostRecords()
-        all.removeAll { $0.id == hostID }
-        persistSavedHosts(all)
+        // The list shows one row for a Mac that can have several: its Tailscale row, whose id is not
+        // the saved one, and records of earlier pairings. Forget them all, or one takes its place.
+        func tailnet(_ record: SavedHost) -> Set<String> {
+            Set([record.tailscaleHostname, record.tailscaleIP].compactMap { Self.validTailnetHost($0)?.lowercased() })
+        }
+        let key = hosts.first { $0.id == hostID }.flatMap { normalizedFingerprint($0.endpoint.metadata.publicKeyFingerprint) }
+        let all = loadSavedHostRecords()
+        let shown = all.filter { $0.id == hostID || (key != nil && normalizedFingerprint($0.publicKeyFingerprint) == key) }
+        let addresses = shown.reduce(into: Set<String>()) { $0.formUnion(tailnet($1)) }
+        let forgotten = all.filter { record in
+            shown.contains { $0.id == record.id } || !addresses.isDisjoint(with: tailnet(record))
+        }
+        let ids = Set(forgotten.map(\.id) + [hostID])
+        let keys = Set((forgotten.map(\.publicKeyFingerprint) + [key]).compactMap(normalizedFingerprint))
+        persistSavedHosts(all.filter { !ids.contains($0.id) })
         // If host is not from Bonjour discovery, remove from list entirely
-        if let index = hosts.firstIndex(where: { $0.id == hostID }) {
+        for index in hosts.indices.reversed() where ids.contains(hosts[index].id)
+            || normalizedFingerprint(hosts[index].endpoint.metadata.publicKeyFingerprint).map(keys.contains) == true {
             hosts[index].isSaved = false
             // Remove manual hosts that are not from discovery
             if !hosts[index].isAvailable || hosts[index].endpoint.metadata.appVersion == "unknown" {
@@ -942,28 +961,41 @@ final class HostsListViewModel: ObservableObject {
         Self.dedupePhysicalHosts(hosts)
     }
 
-    static func dedupePhysicalHosts(_ rows: [DiscoveredHostRow]) -> [DiscoveredHostRow] {
-        guard rows.count > 1 else { return rows }
+    static func dedupePhysicalHosts(_ allRows: [DiscoveredHostRow]) -> [DiscoveredHostRow] {
+        guard allRows.count > 1 else { return allRows }
+
+        func fp(_ r: DiscoveredHostRow) -> String? { normalizedFingerprintStatic(r.endpoint.metadata.publicKeyFingerprint) }
+        func mac(_ r: DiscoveredHostRow) -> String? { normalizedMACStatic(r.endpoint.metadata.macAddress) }
+        func name(_ r: DiscoveredHostRow) -> String { r.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        func tailnet(_ r: DiscoveredHostRow) -> Set<String> {
+            Set([r.endpoint.metadata.tailscaleHostname, r.endpoint.metadata.tailscaleIP,
+                 isRelayEndpoint(r) ? r.endpoint.hostname : nil].compactMap { validTailnetHost($0)?.lowercased() })
+        }
+
+        // Bonjour can answer without the Mac's details. That entry is only a name, so it is not
+        // shown next to a Mac of the same name whose key is known.
+        let knownNames = Set(allRows.filter { fp($0) != nil }.map(name))
+        let rows = allRows.filter { fp($0) != nil || mac($0) != nil || $0.isSaved || !knownNames.contains(name($0)) }
+        // A paired Mac's Tailscale row carries its verified key but not the saved mark, and it is the
+        // one shown whenever the LAN row is offline, as on every launch. Same key, same paired Mac.
+        let pairedKeys = Set(rows.filter(\.isSaved).compactMap(fp))
 
         // Union-find: two rows are the same Mac if they share a key fingerprint or a
         // MAC address; if NEITHER has a fingerprint, fall back to matching by display
         // name (covers hosts that don't advertise a fingerprint over Bonjour). Rows
         // that *do* have distinct fingerprints are never merged by name, so two
-        // different Macs that happen to share a name stay separate.
+        // different Macs that happen to share a name stay separate. Two keys the user paired
+        // at one tailnet address are one Mac paired again; an unpaired key never joins it.
         var parent = Array(0..<rows.count)
         func find(_ i: Int) -> Int { var r = i; while parent[r] != r { parent[r] = parent[parent[r]]; r = parent[r] }; return r }
         func union(_ a: Int, _ b: Int) { parent[find(a)] = find(b) }
-
-        func fp(_ r: DiscoveredHostRow) -> String? { normalizedFingerprintStatic(r.endpoint.metadata.publicKeyFingerprint) }
-        func mac(_ r: DiscoveredHostRow) -> String? { normalizedMACStatic(r.endpoint.metadata.macAddress) }
-        func name(_ r: DiscoveredHostRow) -> String { r.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
         for i in 0..<rows.count {
             for j in (i + 1)..<rows.count {
                 let a = rows[i], b = rows[j]
                 let same: Bool
                 if let fa = fp(a), let fb = fp(b) {
-                    same = fa == fb
+                    same = fa == fb || (pairedKeys.isSuperset(of: [fa, fb]) && !tailnet(a).isDisjoint(with: tailnet(b)))
                 } else if let ma = mac(a), let mb = mac(b) {
                     same = ma == mb
                 } else if fp(a) == nil, fp(b) == nil, !name(a).isEmpty {
@@ -989,7 +1021,11 @@ final class HostsListViewModel: ObservableObject {
         // Keep deterministic ordering: available first, then saved, then name, then hostname, then stable ID.
         // Without a deterministic tie-breaker, `byGroup.values` iterates in randomized dictionary hash order
         // and equal-title Macs swap positions on every SwiftUI body render.
-        return byGroup.values.sorted {
+        return byGroup.values.map { row in
+            var row = row
+            row.isSaved = row.isSaved || fp(row).map(pairedKeys.contains) == true
+            return row
+        }.sorted {
             if $0.isAvailable != $1.isAvailable { return $0.isAvailable && !$1.isAvailable }
             if $0.isSaved != $1.isSaved { return $0.isSaved && !$1.isSaved }
             let titleCmp = $0.title.localizedCaseInsensitiveCompare($1.title)
@@ -1004,6 +1040,12 @@ final class HostsListViewModel: ObservableObject {
     /// reachable LAN > reachable relay > offline; ties broken deterministically so Bonjour
     /// heartbeats do not flap the selected representative.
     private static func preferredRow(_ a: DiscoveredHostRow, _ b: DiscoveredHostRow) -> DiscoveredHostRow {
+        // Paired twice: only the latest key still works.
+        if let ka = normalizedFingerprintStatic(a.endpoint.metadata.publicKeyFingerprint),
+           let kb = normalizedFingerprintStatic(b.endpoint.metadata.publicKeyFingerprint),
+           ka != kb, a.lastSeen != b.lastSeen {
+            return a.lastSeen > b.lastSeen ? a : b
+        }
         func rank(_ r: DiscoveredHostRow) -> Int {
             let relay = isRelayEndpoint(r)
             if r.isAvailable && !relay { return 3 }   // LAN, reachable — best
@@ -1394,5 +1436,26 @@ enum ControlMacOrder {
         var next = shown.makeIterator()
         let isShown = Set(shown)
         return (order + shown.filter { !order.contains($0) }).map { isShown.contains($0) ? next.next() ?? $0 : $0 }
+    }
+}
+
+/// Where several Macs stand on the desk, back to front.
+enum ControlDeskSpot: String, CaseIterable, Comparable {
+    case center, left, right, rowLeft, rowMiddle, rowRight, frontLeft, frontMiddle, frontRight
+
+    var assetName: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+    static func < (a: Self, b: Self) -> Bool { allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)! }
+
+    /// One spot per Mac, for two or three Macs in their order from left to right. Large ones, those with a display,
+    /// stand at the back, all the same size; with none, the middle one stands there.
+    static func spots(large: [Bool]) -> [Self] {
+        var large = large
+        if !large.contains(true), !large.isEmpty { large[(large.count - 1) / 2] = true }
+        let count = large.filter { $0 }.count
+        var back: [Self] = count == 1 ? [.center] : count == 2 ? [.left, .right] : [.rowLeft, .rowMiddle, .rowRight]
+        var front: [Self] = large.count - count == 2 ? [.frontLeft, .frontRight]
+            : count == 2 ? [.frontMiddle] : large.first == true ? [.frontRight] : [.frontLeft]
+        return large.map { $0 ? back.removeFirst() : front.removeFirst() }
     }
 }

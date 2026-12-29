@@ -787,7 +787,7 @@ final class ClientSessionCoordinator: ObservableObject {
                 bonjourSig.requireTLS = false
                 bonjourSig.connectionPIN = nil
             }
-            let connectTimeout = signalingConnectTimeout(for: endpoint)
+            let connectTimeout = signalingConnectTimeout(for: endpoint, isKnown: trustedHost != nil)
             var signalingConnected = false
 
             let effectiveTLSFingerprint: String? = {
@@ -835,6 +835,11 @@ final class ClientSessionCoordinator: ObservableObject {
                     bonjourSig.requireTLS = false
                     bonjourSig.connectionPIN = nil
                     sigSvc.disconnect()
+                    if trustedHost != nil, case RemoteDesktopError.timeout = error {
+                        throw RemoteDesktopError.timeout(
+                            "\(endpoint.metadata.displayName) isn't answering. It may be asleep or off, or Vamp Sync isn't open there. Wake it, then try again."
+                        )
+                    }
                     throw RemoteDesktopError.connectionFailed(
                         "Secure connection to the Mac failed. Make sure Vamp Sync is open and up to date on that Mac, then try again."
                     )
@@ -1128,8 +1133,9 @@ final class ClientSessionCoordinator: ObservableObject {
         guard activeSessionID == sessionID, phase == .signalingConnected else { throw CancellationError() }
     }
 
-    private func signalingConnectTimeout(for endpoint: ResolvedHostEndpoint) -> TimeInterval {
-        isManualAddressEndpoint(endpoint)
+    /// A typed address gets longer the first time only: a known computer that stays silent is asleep or off.
+    private func signalingConnectTimeout(for endpoint: ResolvedHostEndpoint, isKnown: Bool) -> TimeInterval {
+        isManualAddressEndpoint(endpoint) && !isKnown
             ? RemoteDesktopConstants.manualSignalingConnectTimeout
             : RemoteDesktopConstants.signalingConnectTimeout
     }

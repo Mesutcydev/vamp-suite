@@ -10,8 +10,26 @@ final class EncoderConfigurationTests: XCTestCase {
         XCTAssertEqual(EncoderConfiguration.frameRate(for: .performance), 30)
     }
 
-    func testFrameRateForBalanced() {
-        XCTAssertEqual(EncoderConfiguration.frameRate(for: .balanced), 30)
+    func testFrameRateTargets() {
+        func rate(_ preset: StreamQualityPreset, fast: Bool = false, throttled: Bool = false) -> Int {
+            StreamFrameRate.target(for: preset, fast: fast, throttled: throttled)
+        }
+        XCTAssertEqual(StreamQualityPreset.allCases.map { rate($0) }, [30, 60, 60, 60])
+        XCTAssertEqual(StreamQualityPreset.allCases.map { rate($0, fast: true) }, [30, 120, 120, 120])
+        XCTAssertEqual(rate(.balanced, fast: true, throttled: true), 30)
+    }
+
+    func testCongestionStepsTheRateDownAndUp() {
+        var controller = AdaptiveStreamingController(initialBitrate: 20_000_000, preferredFrameRate: 120)
+        var now: TimeInterval = 0
+        func limits(loss: Int, samples: Int) -> [Int] {
+            (0..<samples).compactMap { _ in
+                now += 0.25
+                return controller.observe(bufferedBytes: 0, lossPermille: loss, now: now).frameRateLimit
+            }
+        }
+        XCTAssertEqual(limits(loss: 200, samples: 40), [60, 30])
+        XCTAssertEqual(limits(loss: 0, samples: 80), [60, 120])
     }
 
     func testFrameRateForQuality() {
@@ -29,7 +47,8 @@ final class EncoderConfigurationTests: XCTestCase {
     }
 
     func testKeyframeIntervalForBalanced() {
-        XCTAssertEqual(EncoderConfiguration.keyframeInterval(for: .balanced), 45)
+        XCTAssertEqual(EncoderConfiguration.keyframeInterval(for: .balanced),
+                       EncoderConfiguration.frameRate(for: .balanced) * 3 / 2)
     }
 
     func testKeyframeIntervalForQuality() {
@@ -104,9 +123,9 @@ final class EncoderConfigurationTests: XCTestCase {
         XCTAssertEqual(config.codec, .h264)
         XCTAssertEqual(config.width, 1920)
         XCTAssertEqual(config.height, 1080)
-        XCTAssertEqual(config.expectedFrameRate, 30)
+        XCTAssertEqual(config.expectedFrameRate, EncoderConfiguration.frameRate(for: .balanced))
         XCTAssertGreaterThan(config.averageBitrate, 0)
-        XCTAssertEqual(config.maxKeyframeInterval, 45)
+        XCTAssertEqual(config.maxKeyframeInterval, config.expectedFrameRate * 3 / 2)
         XCTAssertTrue(config.realtime)
         XCTAssertFalse(config.allowFrameReordering)
         XCTAssertEqual(config.profileLevel, "H264_Main_AutoLevel")
@@ -142,7 +161,7 @@ final class EncoderConfigurationTests: XCTestCase {
         let summary = config.summaryDescription
         XCTAssertTrue(summary.contains("H264"))
         XCTAssertTrue(summary.contains("1920×1080"))
-        XCTAssertTrue(summary.contains("30fps"))
+        XCTAssertTrue(summary.contains("\(config.expectedFrameRate)fps"))
     }
 
     // MARK: - Encoded Frame Model

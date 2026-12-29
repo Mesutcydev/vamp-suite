@@ -38,7 +38,8 @@ struct ClientHostBlockedState: Equatable {
         // to an unauthenticated client) and on a generic pipeline-start failure — so don't render
         // "approval for  before…" with a blank. Give actionable guidance instead.
         if names.isEmpty {
-            self.message = "Vamp Sync needs permission on the Mac before it can stream or accept control. On the Mac, open Vamp Sync and grant Screen Recording (and Accessibility for control) — macOS can reset these after an app identity changes."
+            self.title = "Screen Not Available"
+            self.message = "Vamp Sync can’t share that screen right now. If the computer is locked, unlock it and try again. On a Mac, also open Vamp Sync and check that Screen Recording (and Accessibility for control) is allowed. macOS can reset these after an update."
         } else {
             self.message = "Vamp Sync needs approval for \(names) before streaming or control can start."
         }

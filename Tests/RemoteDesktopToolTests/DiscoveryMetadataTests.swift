@@ -59,6 +59,23 @@ final class DiscoveryMetadataTests: XCTestCase {
         XCTAssertNotNil(metadata.txtRecord[HostAdvertisementMetadata.TXTKey.keyAgreementPublicKey])
     }
 
+    /// The list outgrew one TXT field, which was then not announced, and apps refused the whole announcement.
+    func testLongCapabilityListSurvivesTheAnnouncement() throws {
+        let everything = HostCapabilityFlags(stableNames: HostCapabilityFlags(rawValue: .max).stableNames)
+        let metadata = HostAdvertisementMetadata(
+            protocolVersion: 2, hostID: UUID(), displayName: "Mac", appVersion: "1",
+            signalingPort: 9471, capabilities: everything, supportedCodecs: ["h264"], availability: .available,
+            publicKeyFingerprint: String(repeating: "ab", count: 32)
+        )
+        let encoded = encodeTXTRecord(metadata.txtRecord)
+        var announced = encoded.withUnsafeBytes { parseTXTRecord(length: UInt16(encoded.count), bytes: $0.baseAddress) }
+        XCTAssertEqual(try HostAdvertisementMetadata(txtRecord: announced).capabilities, everything)
+
+        // What Vamp Sync 4.0.13 announces.
+        announced = announced.filter { !$0.key.hasPrefix(HostAdvertisementMetadata.TXTKey.capabilities) }
+        XCTAssertEqual(try HostAdvertisementMetadata(txtRecord: announced).publicKeyFingerprint, metadata.publicKeyFingerprint)
+    }
+
     func testHostAdvertisementMetadataRejectsMissingProtocolVersion() {
         let txtRecord: [String: Data] = [
             HostAdvertisementMetadata.TXTKey.hostID: Data(UUID().uuidString.utf8),

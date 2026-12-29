@@ -414,7 +414,7 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         guard framesPerSecond > 0 else {
             throw CaptureEngineError.configurationFailed("Frame rate must be positive.")
         }
-        let newInterval = CMTime(value: 1, timescale: CMTimeScale(framesPerSecond))
+        let newInterval = CaptureConfiguration.frameInterval(framesPerSecond: framesPerSecond)
         let error = await enqueueConfigurationUpdate {
             baseMinimumFrameInterval = newInterval
             desiredMinimumFrameInterval = newInterval

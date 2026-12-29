@@ -58,20 +58,29 @@ public enum RemoteDesktopError: Error, LocalizedError {
     }
 }
 
+/// Gives up after `seconds` even when the operation ignores cancellation, as many system calls do.
+/// A task group would still wait for such a call before returning.
 public func withTimeout<T: Sendable>(
     seconds: TimeInterval,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask {
-            try await operation()
+    let (results, continuation) = AsyncThrowingStream<T, Error>.makeStream()
+    let work = Task {
+        do {
+            continuation.yield(try await operation())
+            continuation.finish()
+        } catch {
+            continuation.finish(throwing: error)
         }
-        group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            throw RemoteDesktopError.timeout("Operation timed out after \(Int(seconds))s")
-        }
-        let result = try await group.next()!
-        group.cancelAll()
-        return result
     }
+    let limit = Task {
+        try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        continuation.finish(throwing: RemoteDesktopError.timeout("Operation timed out after \(Int(seconds))s"))
+    }
+    defer {
+        work.cancel()
+        limit.cancel()
+    }
+    for try await result in results { return result }
+    throw CancellationError()
 }

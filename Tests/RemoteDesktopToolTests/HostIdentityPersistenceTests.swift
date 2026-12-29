@@ -94,6 +94,71 @@ final class HostIdentityPersistenceTests: XCTestCase {
         XCTAssertEqual(visible.first?.endpoint.hostname, "192.168.1.13")
     }
 
+    /// After a relaunch away from home the Mac is shown by its Tailscale row; it must still count as paired.
+    @MainActor
+    func testPairedMacStaysPairedAfterRelaunchOverTailscale() {
+        let paired = String(repeating: "ab", count: 32), other = String(repeating: "cd", count: 32)
+        persistSavedHosts([SavedHost(
+            id: UUID(), hostname: "192.168.1.13", port: RemoteDesktopConstants.defaultSignalingPort,
+            displayName: "Mac mini", lastConnected: Date(), macAddress: "aa:bb:cc:dd:ee:ff",
+            publicKeyFingerprint: paired, tailscaleIP: "100.73.221.10"
+        )])
+
+        let viewModel = HostsListViewModel(browser: HostListTestBrowser(endpoints: []))
+        XCTAssertEqual(viewModel.displayHosts.map(\.endpoint.hostname), ["100.73.221.10"])
+        XCTAssertEqual(viewModel.displayHosts.map(\.isSaved), [true])
+
+        // The same name with a key nobody verified is a different Mac and stays unpaired.
+        let stranger = DiscoveredHostRow(
+            endpoint: makeEndpoint(id: UUID(), hostname: "100.73.221.11", displayName: "Mac mini",
+                                   appVersion: "unknown", fingerprint: other),
+            lastSeen: Date(), isAvailable: true, isSaved: false)
+        let shown = HostsListViewModel.dedupePhysicalHosts(viewModel.hosts + [stranger])
+        XCTAssertEqual(shown.first { $0.id == stranger.id }?.isSaved, false)
+
+        viewModel.removeSavedHost(viewModel.displayHosts[0].id)
+        XCTAssertTrue(viewModel.displayHosts.isEmpty)
+        XCTAssertTrue(loadSavedHosts().isEmpty)
+    }
+
+    /// Bonjour can answer with a name before the details arrive, and a Mac can be paired again under a new key.
+    @MainActor
+    func testOneMacIsListedOnce() async {
+        let current = String(repeating: "ab", count: 32), former = String(repeating: "cd", count: 32)
+        func record(_ key: String, _ address: String, _ age: TimeInterval) -> SavedHost {
+            SavedHost(id: UUID(), hostname: address, port: RemoteDesktopConstants.defaultSignalingPort,
+                      displayName: "Mac M4", lastConnected: Date(timeIntervalSinceNow: -age),
+                      publicKeyFingerprint: key, tailscaleIP: "100.73.221.10")
+        }
+        persistSavedHosts([record(former, "192.168.1.4", 9_000), record(current, "192.168.1.5", 60)])
+        let nameOnly = ResolvedHostEndpoint(
+            hostname: "192.168.1.9", port: RemoteDesktopConstants.defaultSignalingPort,
+            metadata: HostAdvertisementMetadata(
+                protocolVersion: RemoteDesktopConstants.protocolVersion, hostID: UUID(), displayName: "Mac M4",
+                appVersion: "unknown", signalingPort: RemoteDesktopConstants.defaultSignalingPort,
+                capabilities: HostCapabilityFlags(stableNames: []), supportedCodecs: ["h264"], availability: .available))
+        let browser = HostListTestBrowser(endpoints: [nameOnly])
+        let viewModel = HostsListViewModel(browser: browser)
+        await viewModel.refresh()
+        XCTAssertEqual(viewModel.displayHosts.compactMap(\.endpoint.metadata.publicKeyFingerprint), [current])
+        XCTAssertEqual(viewModel.displayHosts.map(\.isSaved), [true])
+        viewModel.removeSavedHost(viewModel.displayHosts[0].id)
+        XCTAssertFalse(viewModel.hosts.contains(where: \.isSaved))
+        XCTAssertTrue(HostsListViewModel(browser: browser).hosts.isEmpty)
+
+        // On its own, a name-only entry is still listed, and is gone once Bonjour takes it back.
+        persistSavedHosts([])
+        browser.pending = [.found(nameOnly)]
+        let empty = HostsListViewModel(browser: browser)
+        await empty.start()
+        XCTAssertEqual(empty.displayHosts.count, 1)
+        browser.pending = [.found(nameOnly), .removed(nameOnly.id)]
+        browser.endpoints = []
+        let cleared = HostsListViewModel(browser: browser)
+        await cleared.start()
+        XCTAssertTrue(cleared.hosts.isEmpty)
+    }
+
     private func persistSavedHosts(_ hosts: [SavedHost]) {
         let data = try! JSONEncoder().encode(hosts)
         UserDefaults.standard.set(data, forKey: savedHostsKey)
@@ -134,6 +199,7 @@ final class HostIdentityPersistenceTests: XCTestCase {
 
 private final class HostListTestBrowser: BonjourDiscoveryBrowsing {
     var endpoints: [ResolvedHostEndpoint]
+    var pending: [BonjourDiscoveryEvent] = []
 
     init(endpoints: [ResolvedHostEndpoint]) {
         self.endpoints = endpoints
@@ -149,6 +215,7 @@ private final class HostListTestBrowser: BonjourDiscoveryBrowsing {
 
     func events() -> AsyncStream<BonjourDiscoveryEvent> {
         AsyncStream { continuation in
+            pending.forEach { continuation.yield($0) }
             continuation.finish()
         }
     }

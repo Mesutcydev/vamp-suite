@@ -5,7 +5,6 @@ import SharedModels
 import AppKit
 @preconcurrency import ApplicationServices
 import CoreGraphics
-import ScreenCaptureKit
 
 private final class ProcessPromptGuard: @unchecked Sendable {
     private let lock = NSLock()
@@ -154,63 +153,19 @@ public final class MacHostPermissionService: PermissionServiceProtocol {
     }
 
     private func screenRecordingState() async -> PermissionState {
-        // Never call ScreenCaptureKit while CoreGraphics says access is denied:
-        // SCShareableContent can present the native permission sheet during a
-        // polling refresh, which caused repeated prompts during host setup.
+        // Never ask ScreenCaptureKit here. This runs on every connection before the Mac answers, and
+        // ScreenCaptureKit can show macOS's own question or, on a locked Mac, not return at all: the
+        // device then waited on "Approve this device" with nothing to approve.
         // Keep the synchronous preflight off Swift's cooperative pool because
         // the macOS privacy daemon can stall it on some OS releases.
-        let preflightGranted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        let isGranted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: CGPreflightScreenCaptureAccess())
             }
         }
-
-        if !preflightGranted {
-            return PermissionState(
-                kind: .screenRecording,
-                authorizationState: .denied,
-                lastCheckedAt: Date()
-            )
-        }
-
-        // Once preflight is granted, SCK is only a settling/availability check;
-        // trust the grant if the probe is still catching up after System Settings.
-        let resolved: PermissionAuthorizationState = await withTaskGroup(of: PermissionAuthorizationState?.self) { group in
-            group.addTask {
-                let signal: ScreenRecordingPermissionResolver.ShareableContentSignal
-                do {
-                    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                    signal = content.displays.isEmpty ? .deniedEmptyDisplays : .granted
-                } catch {
-                    signal = .error
-                }
-                return ScreenRecordingPermissionResolver.resolve(
-                    preflight: .granted,
-                    shareableContent: signal,
-                    timedOut: false
-                )
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled else { return nil }
-                return ScreenRecordingPermissionResolver.resolve(
-                    preflight: .granted,
-                    shareableContent: nil,
-                    timedOut: true
-                )
-            }
-            for await candidate in group {
-                if let candidate {
-                    group.cancelAll()
-                    return candidate
-                }
-            }
-            return .granted
-        }
-
         return PermissionState(
             kind: .screenRecording,
-            authorizationState: resolved,
+            authorizationState: isGranted ? .granted : .denied,
             lastCheckedAt: Date()
         )
     }

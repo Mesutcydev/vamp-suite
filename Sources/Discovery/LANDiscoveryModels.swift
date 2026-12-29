@@ -142,6 +142,9 @@ public extension HostAdvertisementMetadata {
         public static let tailscaleHostname = "tsName"
         public static let tailscaleIP = "tsIP"
         public static let keyAgreementPublicKey = "kapk"
+
+        /// "caps", then "caps2", "caps3" and so on for a longer list. Older apps read only "caps".
+        static func capabilities(part: Int) -> String { part == 0 ? capabilities : "\(capabilities)\(part + 1)" }
     }
 
     init(txtRecord: [String: Data]) throws {
@@ -150,9 +153,10 @@ public extension HostAdvertisementMetadata {
         let displayName = try Self.stringValue(for: TXTKey.displayName, in: txtRecord)
         let appVersion = try Self.stringValue(for: TXTKey.appVersion, in: txtRecord)
         let signalingPort = try Self.uint16Value(for: TXTKey.signalingPort, in: txtRecord)
-        let capabilityNames = try Self.stringValue(for: TXTKey.capabilities, in: txtRecord)
-            .split(separator: ",")
-            .map { String($0) }
+        // Vamp Sync 4.0.13 and earlier lose the whole list when it is too long; the rest still counts.
+        let capabilityNames = try (0..<10)
+            .compactMap { try Self.optionalStringValue(for: TXTKey.capabilities(part: $0), in: txtRecord) }
+            .flatMap { $0.split(separator: ",").map(String.init) }
         let supportedCodecs = try Self.optionalStringValue(for: TXTKey.supportedCodecs, in: txtRecord)?
             .split(separator: ",")
             .map { String($0) } ?? ["h264"]
@@ -197,16 +201,24 @@ public extension HostAdvertisementMetadata {
     }
 
     var txtRecord: [String: Data] {
+        // A field holds 255 bytes including its key, and a longer one is not announced at all.
+        var capabilityLists = [""]
+        for name in capabilities.stableNames {
+            let longer = capabilityLists.last!.isEmpty ? name : "\(capabilityLists.last!),\(name)"
+            if longer.utf8.count <= 248 { capabilityLists[capabilityLists.count - 1] = longer } else { capabilityLists.append(name) }
+        }
         var record: [String: Data] = [
             TXTKey.protocolVersion: Data(String(protocolVersion).utf8),
             TXTKey.hostID: Data(hostID.uuidString.utf8),
             TXTKey.displayName: Data(displayName.utf8),
             TXTKey.appVersion: Data(appVersion.utf8),
             TXTKey.signalingPort: Data(String(signalingPort).utf8),
-            TXTKey.capabilities: Data(capabilities.stableNames.joined(separator: ",").utf8),
             TXTKey.supportedCodecs: Data(supportedCodecs.joined(separator: ",").utf8),
             TXTKey.availability: Data(availability.rawValue.utf8)
         ]
+        for (part, names) in capabilityLists.enumerated() {
+            record[TXTKey.capabilities(part: part)] = Data(names.utf8)
+        }
         if let fingerprint = publicKeyFingerprint, !fingerprint.isEmpty {
             record[TXTKey.publicKeyFingerprint] = Data(fingerprint.utf8)
         }

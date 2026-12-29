@@ -114,12 +114,7 @@ extension EncoderConfiguration {
     // MARK: - Tuning Tables
 
     public static func frameRate(for preset: StreamQualityPreset) -> Int {
-        switch preset {
-        case .performance: return 30
-        case .balanced:    return 30
-        case .quality:     return 60
-        case .ultra:       return 60
-        }
+        StreamFrameRate.target(for: preset)
     }
 
     public static func bitrate(
@@ -136,12 +131,13 @@ extension EncoderConfiguration {
         // low-latency screen content; the adaptive bitrate controller trims them down
         // under real network congestion, so generous targets are safe.
         let pixelCount = Double(width * height)
-        let fps = Double(frameRate(for: preset))
+        // Neighbouring frames differ less at 120 fps, so it gets half as much again, not double.
+        let fps = Double(min(frameRate(for: preset), 90))
         let bitsPerPixel: Double
         let baseCap: Int
         switch preset {
         case .performance: bitsPerPixel = 0.06; baseCap = 8_000_000
-        case .balanced:    bitsPerPixel = 0.12; baseCap = 24_000_000
+        case .balanced:    bitsPerPixel = 0.08; baseCap = 24_000_000
         case .quality:     bitsPerPixel = 0.15; baseCap = 36_000_000
         case .ultra:       bitsPerPixel = 0.18; baseCap = 48_000_000
         }
@@ -166,12 +162,7 @@ extension EncoderConfiguration {
         // video channel a lost delta corrupts the picture until the next keyframe, so a
         // shorter GOP bounds that worst case (on top of on-demand decode-error recovery)
         // without the bandwidth cost of a very short interval.
-        switch preset {
-        case .performance: return 45   // 30 fps
-        case .balanced:    return 45   // 30 fps
-        case .quality:     return 90   // 60 fps
-        case .ultra:       return 90   // 60 fps
-        }
+        frameRate(for: preset) * 3 / 2
     }
 
     public static func profileLevel(
@@ -333,15 +324,15 @@ public struct AdaptiveStreamingController: Sendable {
            severeSamples >= 2,
            currentFrameRate > 30,
            now - lastFrameRateChangeAt >= 2.0 {
-            currentFrameRate = 30
-            decision.frameRateLimit = 30
+            currentFrameRate = max(30, currentFrameRate / 2)
+            decision.frameRateLimit = currentFrameRate
             severeSamples = 0
             lastFrameRateChangeAt = now
         } else if currentFrameRate < preferredFrameRate,
                   quietForFrameRate >= 20,
                   now - lastFrameRateChangeAt >= 5.0 {
-            currentFrameRate = preferredFrameRate
-            decision.frameRateLimit = preferredFrameRate
+            currentFrameRate = min(preferredFrameRate, currentFrameRate * 2)
+            decision.frameRateLimit = currentFrameRate
             quietForFrameRate = 0
             lastFrameRateChangeAt = now
         }

@@ -26,7 +26,7 @@ private let discoveryLog = Logger(subsystem: "com.remotedesktop", category: "Dis
 // `serverConnection`, kicking the live session. DNS-SD resolve performs no TCP connect.
 
 /// Parse a DNS-SD TXT record blob (as delivered to resolve callbacks) into `[key: value]`.
-private func parseTXTRecord(length: UInt16, bytes: UnsafeRawPointer?) -> [String: Data] {
+func parseTXTRecord(length: UInt16, bytes: UnsafeRawPointer?) -> [String: Data] {
     guard let bytes, length > 0 else { return [:] }
     var result: [String: Data] = [:]
     let count = TXTRecordGetCount(length, bytes)
@@ -57,14 +57,15 @@ private func parseTXTRecord(length: UInt16, bytes: UnsafeRawPointer?) -> [String
 }
 
 /// Encode a `[key: value]` map into a DNS-SD TXT record blob for `DNSServiceRegister`.
-private func encodeTXTRecord(_ txt: [String: Data]) -> Data {
+func encodeTXTRecord(_ txt: [String: Data]) -> Data {
     var record = TXTRecordRef()
     TXTRecordCreate(&record, 0, nil)
     defer { TXTRecordDeallocate(&record) }
     for (key, value) in txt {
         let size = UInt8(min(value.count, 255))
-        value.withUnsafeBytes { raw in
-            _ = TXTRecordSetValue(&record, key, size, raw.baseAddress)
+        let error = value.withUnsafeBytes { TXTRecordSetValue(&record, key, size, $0.baseAddress) }
+        if error != DNSServiceErrorType(kDNSServiceErr_NoError) {
+            discoveryLog.error("Bonjour TXT field \(key, privacy: .public) was not announced (code \(error))")
         }
     }
     let len = TXTRecordGetLength(&record)
@@ -377,6 +378,7 @@ public final class BonjourHostDiscoveryBrowser:
     private var browseRef: DNSServiceRef?
     private var browseContext: UnsafeMutableRawPointer?
     private var resolveOps: [String: ResolveOp] = [:]
+    private var interfacesByServiceKey: [String: Set<UInt32>] = [:]
 
     // Guarded by `lock` (read from MainActor via resolvedHostEndpoints()/events()).
     private var hostIDByServiceKey: [String: UUID] = [:]
@@ -516,7 +518,7 @@ public final class BonjourHostDiscoveryBrowser:
                 if (flags & DNSServiceFlags(kDNSServiceFlagsAdd)) != 0 {
                     browser.handleServiceFound(name: name, type: type, domain: dom, interfaceIndex: interfaceIndex)
                 } else {
-                    browser.handleServiceRemoved(name: name, type: type, domain: dom)
+                    browser.handleServiceRemoved(name: name, type: type, domain: dom, interfaceIndex: interfaceIndex)
                 }
             },
             context
@@ -535,6 +537,7 @@ public final class BonjourHostDiscoveryBrowser:
     }
 
     private func teardownBrowseOnQueue() {
+        interfacesByServiceKey.removeAll()
         if let browseRef {
             DNSServiceRefDeallocate(browseRef)
             self.browseRef = nil
@@ -559,6 +562,7 @@ public final class BonjourHostDiscoveryBrowser:
 
     private func handleServiceFound(name: String, type: String, domain: String, interfaceIndex: UInt32) {
         let key = "\(name)|\(type)|\(domain)"
+        interfacesByServiceKey[key, default: []].insert(interfaceIndex)
         discoveryLog.info("Bonjour browser found service")
         lock.lock()
         let existing = resolveOps[key]
@@ -595,8 +599,12 @@ public final class BonjourHostDiscoveryBrowser:
         }
     }
 
-    private func handleServiceRemoved(name: String, type: String, domain: String) {
+    private func handleServiceRemoved(name: String, type: String, domain: String, interfaceIndex: UInt32) {
         let key = "\(name)|\(type)|\(domain)"
+        // One network going away does not take a host with it that is still announced on another.
+        interfacesByServiceKey[key]?.remove(interfaceIndex)
+        guard interfacesByServiceKey[key]?.isEmpty != false else { return }
+        interfacesByServiceKey[key] = nil
         discoveryLog.info("Bonjour browser removed service")
         lock.lock()
         let op = resolveOps[key]

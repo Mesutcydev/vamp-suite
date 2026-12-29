@@ -45,7 +45,8 @@ final class LoginWindowInputServiceTests: XCTestCase {
                 XCTAssertEqual(fixture.events[index + 1].1, .up)
             }
         }
-        XCTAssertTrue(fixture.waits.contains(.milliseconds(750)))
+        // Longer when this Mac's own screen is asleep.
+        XCTAssertTrue(fixture.waits.contains(.milliseconds(750)) || fixture.waits.contains(.milliseconds(1_250)))
     }
 
     func testLocalUnlockDuringWakeStopsBeforePasswordAndBalancesKey() async {

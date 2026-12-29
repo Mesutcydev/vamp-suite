@@ -834,6 +834,7 @@ private struct VampSyncCompanionPopover: View {
     @AppStorage("host.remoteUnlock.enabled") private var remoteUnlockEnabled = false
     @AppStorage("host.virtualDisplay.profilePreset") private var virtualDisplayPresetRaw = VirtualDisplayProfilePreset.widescreen16x9.rawValue
     @AppStorage(HostSessionTokenPolicy.legacyClientsDefaultsKey) private var allowLegacyClients = true
+    @AppStorage(StreamFrameRate.fastDefaultsKey) private var streamsAt120 = false
 
     /// The panel is as tall as what it is showing, clamped to the status button's display.
     private var scrollHeight: CGFloat {
@@ -1739,6 +1740,17 @@ private struct VampSyncCompanionPopover: View {
                     Label("Allow Older Vamp Apps", systemImage: "clock.arrow.circlepath")
                     Text("Accepts an unsealed token")
                 }
+                Toggle(isOn: Binding(
+                    get: { streamsAt120 && StreamFrameRate.hasFastScreen },
+                    set: { value in
+                        streamsAt120 = value
+                        Task { await sessionCoordinator.frameRatePreferenceChanged() }
+                    }
+                )) {
+                    Label("120 fps", systemImage: "gauge.with.dots.needle.67percent")
+                    Text(StreamFrameRate.hasFastScreen ? "Smoother motion, more power and network" : "Needs a 120 Hz screen on this Mac")
+                }
+                .disabled(!StreamFrameRate.hasFastScreen)
             }
             Section("Updates") {
                 Button {

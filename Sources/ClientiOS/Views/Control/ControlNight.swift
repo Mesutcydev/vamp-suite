@@ -135,12 +135,6 @@ enum ControlNightScene {
         case .display: Picture("NightDisplay", screen: display, portrait: CGRect(x: 14, y: 186, width: 350, height: 280), aim: onDesk, touch: backTouch)
         }
     }
-    /// Front right.
-    static let laptop = Picture("NightLaptopFront", screen: [(0.56743, 0.43617), (0.98696, 0.45292), (0.96171, 0.58348), (0.54273, 0.56285)], portrait: .zero, aim: CGPoint(x: 292, y: 440),
-                                touch: CGRect(x: 176, y: 364, width: 212, height: 186))
-    /// Front left.
-    static let mini = Picture("NightMiniFront", portrait: .zero, aim: CGPoint(x: 108, y: 492),
-                              button: CGPoint(x: 111, y: 427), touch: CGRect(x: 62, y: 470, width: 96, height: 70), light: CGPoint(x: 140, y: 515.3))
     /// The only Mac on the desk.
     static let laptopAlone = Picture("NightLaptop", screen: [(0.2685, 0.35559), (0.84254, 0.3685), (0.81994, 0.54599), (0.24575, 0.52828)],
                                      portrait: CGRect(x: 40, y: 282, width: 310, height: 268), aim: CGPoint(x: 205, y: 380),
@@ -162,22 +156,75 @@ enum ControlNightScene {
         var id: String { mac.id }
     }
 
-    /// Who stands on the desk, back to front: one at the back, a Mac mini front left, a laptop front right.
-    /// When several Macs want one spot, the picked one gets it.
+    /// One Mac alone is seen close up. Several stand like on a real desk, none covering another: displays in one
+    /// row, equally large and slightly turned in, a Mac mini or laptop in front.
+    /// ponytail: three at most, the picked one among them; the drawer has every Mac.
     static func places(for macs: [ControlDesk.Mac], picked: String?) -> [Place] {
-        func first(_ wants: (ControlMacShape) -> Bool) -> ControlDesk.Mac? {
-            let fitting = macs.filter { wants(ControlMacShape(name: $0.name)) }
-            return fitting.first { $0.id == picked } ?? fitting.first
+        guard macs.count > 1 else { return macs.map { Place(mac: $0, picture: back(ControlMacShape(name: $0.name))) } }
+        var shown = Array(macs.prefix(3))
+        if let other = macs.dropFirst(3).first(where: { $0.id == picked }) { shown[2] = other }
+        let shapes = shown.map { ControlMacShape(name: $0.name) }
+        let spots = ControlDeskSpot.spots(large: shapes.map { $0 != .mini && $0 != .laptop })
+        return zip(spots, zip(shown, shapes)).sorted { $0.0 < $1.0 }.map { spot, mac in
+            Place(mac: mac.0, picture: together["\(assetName(mac.1))\(spot.assetName)"] ?? back(mac.1))
         }
-        let laptopMac = first { $0 == .laptop }, miniMac = first { $0 == .mini }
-        guard let backMac = first({ $0 != .laptop && $0 != .mini }) ?? miniMac else {
-            return laptopMac.map { [Place(mac: $0, picture: laptopAlone)] } ?? []
-        }
-        var places = [Place(mac: backMac, picture: back(ControlMacShape(name: backMac.name)))]
-        if let miniMac, miniMac.id != backMac.id { places.append(Place(mac: miniMac, picture: mini)) }
-        if let laptopMac { places.append(Place(mac: laptopMac, picture: laptop)) }
-        return places
     }
+
+    private static func assetName(_ shape: ControlMacShape) -> String {
+        switch shape {
+        case .studio: "NightStudio"
+        case .display: "NightDisplay"
+        case .iMac: "NightiMac"
+        case .laptop: "NightLaptop"
+        case .mini: "NightMini"
+        }
+    }
+
+    /// One of several Macs. `x` and `y` are its edges in the scene.
+    private static func placed(_ shape: String, _ spot: ControlDeskSpot, screen: [(CGFloat, CGFloat)], x: ClosedRange<CGFloat>, y: ClosedRange<CGFloat>,
+                               light: CGPoint? = nil) -> (String, Picture) {
+        let middle = CGPoint(x: (x.lowerBound + x.upperBound) / 2, y: (y.lowerBound + y.upperBound) / 2)
+        let screenY = screen.isEmpty ? middle.y : screen.map(\.1).reduce(0, +) / 4 * size.height
+        return ("\(shape)\(spot.assetName)", Picture(
+            "\(shape)\(spot.assetName)", screen: screen, portrait: .zero,
+            // The camera only leans toward it, so its neighbours stay in view.
+            aim: CGPoint(x: 195 + (middle.x - 195) / 20, y: screenY),
+            // Above a mini, over a front laptop's keyboard, below three displays, on every other screen.
+            button: screen.isEmpty ? CGPoint(x: middle.x, y: y.lowerBound - 36)
+                : [.rowLeft, .rowMiddle, .rowRight].contains(spot) ? CGPoint(x: middle.x, y: 494)
+                : spot >= .frontLeft ? CGPoint(x: middle.x, y: y.upperBound - 22) : nil,
+            touch: CGRect(x: x.lowerBound, y: y.lowerBound, width: x.upperBound - x.lowerBound, height: y.upperBound - y.lowerBound).insetBy(dx: -6, dy: -6),
+            light: light))
+    }
+
+    private static let together = Dictionary(uniqueKeysWithValues: [(String, Picture)]([
+        placed("NightDisplay", .center, screen: [(0.19441, 0.27609), (0.78416, 0.27803), (0.77795, 0.42775), (0.19981, 0.42512)], x: 71...311, y: 227...413),
+        placed("NightDisplay", .left, screen: [(0.07056, 0.35565), (0.45764, 0.34678), (0.46048, 0.44448), (0.0786, 0.45509)], x: 24...183, y: 289...416),
+        placed("NightDisplay", .right, screen: [(0.55357, 0.34716), (0.93745, 0.35909), (0.92844, 0.45918), (0.54981, 0.4449)], x: 211...370, y: 289...418),
+        placed("NightDisplay", .rowLeft, screen: [(0.03077, 0.42869), (0.31031, 0.41911), (0.31427, 0.4896), (0.03751, 0.50035)], x: 9...125, y: 351...445),
+        placed("NightDisplay", .rowMiddle, screen: [(0.36215, 0.41804), (0.64276, 0.4193), (0.64112, 0.48985), (0.36316, 0.48843)], x: 139...253, y: 350...438),
+        placed("NightDisplay", .rowRight, screen: [(0.69159, 0.42083), (0.96831, 0.43299), (0.96094, 0.50514), (0.68704, 0.4915)], x: 266...381, y: 352...448),
+        placed("NightLaptop", .center, screen: [(0.28847, 0.31577), (0.70702, 0.31728), (0.70434, 0.44325), (0.28524, 0.44128)], x: 98...279, y: 262...424),
+        placed("NightLaptop", .frontLeft, screen: [(0.08067, 0.518), (0.35049, 0.50884), (0.36253, 0.58997), (0.09274, 0.60032)], x: 30...158, y: 427...544),
+        placed("NightLaptop", .frontMiddle, screen: [(0.3519, 0.50937), (0.6319, 0.51424), (0.62547, 0.59929), (0.3453, 0.59376)], x: 121...248, y: 427...545),
+        placed("NightLaptop", .frontRight, screen: [(0.61975, 0.51083), (0.88879, 0.52127), (0.87497, 0.60396), (0.60605, 0.59215)], x: 217...349, y: 428...547),
+        placed("NightMini", .center, screen: [(0.19441, 0.27609), (0.78416, 0.27803), (0.77795, 0.42775), (0.19981, 0.42512)], x: 71...311, y: 227...431, light: CGPoint(x: 206.2, y: 424.4)),
+        placed("NightMini", .frontLeft, screen: [], x: 62...131, y: 481...527, light: CGPoint(x: 124.6, y: 515.1)),
+        placed("NightMini", .frontMiddle, screen: [], x: 155...220, y: 469...512, light: CGPoint(x: 211.6, y: 502.9)),
+        placed("NightMini", .frontRight, screen: [], x: 242...307, y: 483...528, light: CGPoint(x: 291.6, y: 520.6)),
+        placed("NightStudio", .center, screen: [(0.19441, 0.27609), (0.78416, 0.27803), (0.77795, 0.42775), (0.19981, 0.42512)], x: 71...311, y: 227...439, light: CGPoint(x: 218.6, y: 426.2)),
+        placed("NightStudio", .left, screen: [(0.07056, 0.35565), (0.45764, 0.34678), (0.46048, 0.44448), (0.0786, 0.45509)], x: 24...183, y: 289...434, light: CGPoint(x: 122.1, y: 422.6)),
+        placed("NightStudio", .right, screen: [(0.55357, 0.34716), (0.93745, 0.35909), (0.92844, 0.45918), (0.54981, 0.4449)], x: 211...370, y: 289...435, light: CGPoint(x: 307.7, y: 428.0)),
+        placed("NightStudio", .rowLeft, screen: [(0.03077, 0.42869), (0.31031, 0.41911), (0.31427, 0.4896), (0.03751, 0.50035)], x: 9...125, y: 351...457, light: CGPoint(x: 93.9, y: 448.5)),
+        placed("NightStudio", .rowMiddle, screen: [(0.36215, 0.41804), (0.64276, 0.4193), (0.64112, 0.48985), (0.36316, 0.48843)], x: 139...253, y: 350...451, light: CGPoint(x: 209.1, y: 445.2)),
+        placed("NightStudio", .rowRight, screen: [(0.69159, 0.42083), (0.96831, 0.43299), (0.96094, 0.50514), (0.68704, 0.4915)], x: 266...381, y: 352...459, light: CGPoint(x: 322.0, y: 454.2)),
+        placed("NightiMac", .center, screen: [(0.19595, 0.2756), (0.78267, 0.27752), (0.77653, 0.42641), (0.20129, 0.4238)], x: 71...311, y: 227...413),
+        placed("NightiMac", .left, screen: [(0.07145, 0.35529), (0.45658, 0.34647), (0.45942, 0.44362), (0.07944, 0.45417)], x: 24...183, y: 289...416),
+        placed("NightiMac", .right, screen: [(0.55466, 0.34685), (0.9366, 0.35871), (0.92765, 0.45824), (0.55091, 0.44405)], x: 211...370, y: 289...418),
+        placed("NightiMac", .rowLeft, screen: [(0.03139, 0.42842), (0.30953, 0.41889), (0.31347, 0.48898), (0.03809, 0.49967)], x: 9...125, y: 351...444),
+        placed("NightiMac", .rowMiddle, screen: [(0.36287, 0.4178), (0.64207, 0.41905), (0.64044, 0.4892), (0.36387, 0.4878)], x: 139...253, y: 350...438),
+        placed("NightiMac", .rowRight, screen: [(0.69239, 0.42061), (0.96772, 0.43271), (0.9604, 0.50445), (0.68786, 0.49089)], x: 266...381, y: 352...447)
+    ]))
 }
 
 extension ProjectionTransform {
@@ -293,7 +340,7 @@ extension View {
 
 // MARK: - Home
 
-/// Home in the Night theme: your Macs together on a moonlit desk, the picked one lit and in focus,
+/// Home in the Night theme: your Macs together on a moonlit desk, the picked one lit,
 /// over a drawer of clear glass. Closed, the drawer holds the Mac's apps. Pulled up, it adds a preview
 /// at the chosen quality and a picture of every Mac. The one button rides from the Mac's screen to the preview.
 struct ControlNightDesk: View {
@@ -345,7 +392,7 @@ struct ControlNightDesk: View {
             let top = heldTop ?? (isOpen ? metrics.openTop : metrics.closedTop)
             let open = min(1, max(0, (metrics.closedTop - top) / (metrics.closedTop - metrics.openTop)))
             let places = ControlNightScene.places(for: macs, picked: selected.id)
-            let camera = Camera(page: metrics.page, aim: places.first { $0.id == selected.id }?.picture.aim, open: open)
+            let camera = Camera(page: metrics.page, aim: places.first { $0.id == selected.id }?.picture.aim, open: open, isWide: places.count > 1)
 
             ZStack(alignment: .topLeading) {
                 desk(places, camera: camera, showsLive: open < 0.5)
@@ -375,9 +422,12 @@ struct ControlNightDesk: View {
             .ignoresSafeArea()
         }
         .overlay(alignment: .topLeading) {
-            Text(line)
+            VStack(alignment: .leading, spacing: 1) {
+                // Several displays look alike, so say which one is picked.
+                if macs.count > 1 { Text(verbatim: selected.name).fontWeight(.semibold).lineLimit(1) }
+                Text(line).lineLimit(2)
+            }
                 .font(.callout).foregroundStyle(ControlDesign.ink)
-                .lineLimit(2)
                 .minimumScaleFactor(0.85)
                 .id(selected.id)
                 .transition(.opacity)
@@ -401,11 +451,14 @@ struct ControlNightDesk: View {
     /// The whole scene seen a little closer, looking toward the picked Mac without showing past its edges.
     private struct Camera {
         let k: CGFloat, zoom: CGFloat, offset: CGSize
-        init(page: CGSize, aim: CGPoint?, open: CGFloat) {
+        init(page: CGSize, aim: CGPoint?, open: CGFloat, isWide: Bool) {
             let scene = ControlNightScene.size
             k = max(page.width / scene.width, page.height / scene.height)
-            zoom = 1.03 * (1 + 0.05 * (1 - open))
-            let aim = aim ?? CGPoint(x: 195, y: 320)
+            // Several Macs reach almost to the edges, so there is no room to step closer.
+            zoom = isWide ? 1 : 1.03 * (1 + 0.05 * (1 - open))
+            var aim = aim ?? CGPoint(x: 195, y: 320)
+            // An upright page shows them all, so it holds still; a wide one moves up or down to the picked Mac.
+            if isWide, page.height > page.width { aim.y = 316 }
             let s = k * zoom
             let y = page.height * (0.3815 - 0.1777 * open)
             offset = CGSize(width: min(0, max(page.width - scene.width * s, page.width / 2 - aim.x * s)),
@@ -421,8 +474,7 @@ struct ControlNightDesk: View {
             ForEach(places) { place in
                 let isPicked = place.id == selected.id
                 ControlNightMac(mac: place.mac, picture: place.picture, k: k, renderer: isPicked && showsLive ? renderer : nil)
-                    .colorMultiply(Color(white: isPicked ? 1 : 0.62))
-                    .blur(radius: isPicked ? 0 : 1.8)
+                    .colorMultiply(Color(white: isPicked ? 1 : 0.72))
                     .offset(y: ControlNightScene.strip.minY * k)
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -712,7 +764,7 @@ private struct ControlNightPreview: View {
         guard mac.usesSync else { return ("Screen Sharing", "Built into macOS") }
         switch preset {
         case .performance: return ("Half size at 30 fps", "Up to 8 Mbps")
-        case .balanced: return ("30 fps", "Up to 24 Mbps")
+        case .balanced: return ("60 fps", "Up to 24 Mbps")
         case .quality: return ("60 fps", "Up to 36 Mbps")
         case .ultra: return ("Every pixel at 60 fps", "Up to 48 Mbps")
         }
