@@ -10,7 +10,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
             <sparkle:version>108</sparkle:version>
             <sparkle:shortVersionString>4.0.11</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.11-build-108/VampSync-macOS-4.0.11-build-108-notarized.dmg" length="12818919" type="application/octet-stream" sparkle:edSignature="q82qSFIld4lfgbOZN6ATGrbqLrOAiRH5vQ9w5HwAbjqkvUmHotrAqLsLMoVBgRIjwEjRiRQ5+wpdVjl8HPMDQ=="/>
+            <enclosure url="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-sync-4.0.11-build-108/VampSync-macOS-4.0.11-build-108-notarized.dmg" length="12818919" type="application/octet-stream" sparkle:edSignature="q82qSFIld4lfgbOZN6ATGrbqLrOAiRH5vQ9w5HwAbjqkvUmHotrAqLsLMoVBgRIjwEjRiRQ5+wpd2Vjl8HPMDQ=="/>
         </item>
         <item>
             <title>4.0.10</title>
@@ -461,6 +461,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: UUGwgdci7wdT0AgUGRCtY/GuXSoxak8yua6ofTCldGy7RMufODzmPA3OlgqlcSMABcEx7vmHh0poPbUIinOhDg==
-length: 35821
+edSignature: Ad78g2Q7c+tI3m3CPLxUSakuvNEMNrtUnDGFbNjHOg29iMeFSY8ZI/LVDqH6I0D7FjVg9XNrRUDD4IZjMeqpAg==
+length: 35822
 -->
