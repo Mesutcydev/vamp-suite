@@ -431,6 +431,7 @@ extension View {
 /// Every button's look: clear, colorless glass. A pale page gives glass little to bend,
 /// so a bright rim and a soft shadow show its edge.
 private struct ControlButtonGlass: ViewModifier {
+    var shade: Double = 0
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isPaper) private var isPaper
     func body(content: Content) -> some View {
@@ -439,7 +440,7 @@ private struct ControlButtonGlass: ViewModifier {
             .controlGlass(radius: 100, interactive: true, emphasis: .control)
             .background {
                 if !isPaper {
-                    Capsule().fill(.white.opacity(isLight ? 0.5 : 0.07))
+                    Capsule().fill(shade > 0 ? Color.black.opacity(shade) : .white.opacity(isLight ? 0.5 : 0.07))
                         .shadow(color: .black.opacity(isLight ? 0.16 : 0.3), radius: 7, y: 3)
                 }
             }
@@ -454,7 +455,7 @@ private struct ControlButtonGlass: ViewModifier {
 }
 
 extension View {
-    func controlButtonGlass() -> some View { modifier(ControlButtonGlass()) }
+    func controlButtonGlass(shade: Double = 0) -> some View { modifier(ControlButtonGlass(shade: shade)) }
 }
 
 struct ControlPrimaryButton: View {
@@ -892,21 +893,23 @@ struct ControlPulseDot: View {
     var isLive = true
     var size: CGFloat = 7
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var on = false
+    private var shouldAnimate: Bool { isLive && !reduceMotion && scenePhase == .active }
     var body: some View {
         Circle().fill(color).frame(width: size, height: size)
             .background {
-                if isLive && !reduceMotion {
+                if shouldAnimate {
                     Circle().fill(color.opacity(0.4))
                         .scaleEffect(on ? 2.6 : 1).opacity(on ? 0 : 0.9)
                         .animation(on ? .easeOut(duration: 1.8).repeatForever(autoreverses: false) : nil, value: on)
                 }
             }
             .onAppear {
-                on = isLive && !reduceMotion
+                on = shouldAnimate
             }
-            .onChange(of: isLive) { _, live in
-                on = live && !reduceMotion
+            .onChange(of: shouldAnimate) { _, active in
+                on = active
             }
             .accessibilityHidden(true)
     }

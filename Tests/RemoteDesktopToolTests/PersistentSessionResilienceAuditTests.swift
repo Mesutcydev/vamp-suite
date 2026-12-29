@@ -197,13 +197,17 @@ final class PersistentSessionResilienceAuditTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: escapeLinkURL) }
 
         let service = HostAgentSemanticService(workspaceService: nil)
-        let lock = NSLock()
-        var receivedEvents: [ProviderSemanticEventMessage] = []
+        final class EventBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [ProviderSemanticEventMessage] = []
+            func append(_ message: ProviderSemanticEventMessage) { lock.withLock { items.append(message) } }
+            var isEmpty: Bool { lock.withLock { items.isEmpty } }
+            var first: ProviderSemanticEventMessage? { lock.withLock { items.first } }
+        }
+        let receivedEvents = EventBox()
         service.sendEnvelope = { envelope in
             if let message = try? envelope.decodeProviderSemanticEvent() {
-                lock.lock()
                 receivedEvents.append(message)
-                lock.unlock()
             }
         }
 
@@ -217,15 +221,11 @@ final class PersistentSessionResilienceAuditTests: XCTestCase {
         service.handlePrompt(prompt)
 
         let gotFailure = await waitUntil(timeout: 2.0) {
-            lock.lock()
-            defer { lock.unlock() }
-            return !receivedEvents.isEmpty
+            !receivedEvents.isEmpty
         }
         XCTAssertTrue(gotFailure)
 
-        lock.lock()
         let firstEvent = receivedEvents.first
-        lock.unlock()
         XCTAssertEqual(firstEvent?.event, .failed("workspace-unavailable"))
     }
 

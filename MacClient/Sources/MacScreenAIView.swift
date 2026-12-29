@@ -122,6 +122,7 @@ struct MacScreenAIView: View {
     @State private var showsTranslation = false
     @State private var textToTranslate = ""
     @State private var activeTask: Task<Void, Never>?
+    @State private var taskGeneration: UInt64 = 0
 
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
@@ -292,6 +293,7 @@ struct MacScreenAIView: View {
     }
 
     private func cancelActiveTask() {
+        taskGeneration &+= 1
         activeTask?.cancel()
         activeTask = nil
         isRecognizing = false
@@ -330,12 +332,14 @@ struct MacScreenAIView: View {
     private func recognize() {
         guard let image = snapshotCG else { return }
         cancelActiveTask()
+        let generation = taskGeneration
         isRecognizing = true
         ocrText = ""
         activeTask = Task {
             let text = await ScreenTextRecognizer.recognizeText(in: image)
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard taskGeneration == generation else { return }
                 ocrText = text.isEmpty ? "No text found on this screen." : text
                 isRecognizing = false
                 activeTask = nil
@@ -346,6 +350,7 @@ struct MacScreenAIView: View {
     private func ask() {
         guard let image = snapshotCG else { return }
         cancelActiveTask()
+        let generation = taskGeneration
         let q = question
         isAsking = true
         answer = ""
@@ -353,6 +358,7 @@ struct MacScreenAIView: View {
             let result = await ScreenExplainer.answer(question: q, about: image)
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard taskGeneration == generation else { return }
                 answer = result?.text ?? "Couldn’t answer that — the on-device model didn’t respond. Try again."
                 isAsking = false
                 activeTask = nil
@@ -362,6 +368,7 @@ struct MacScreenAIView: View {
 
     private func makePlan() {
         cancelActiveTask()
+        let generation = taskGeneration
         let text = instruction
         isPlanning = true
         plan = []
@@ -370,6 +377,7 @@ struct MacScreenAIView: View {
             let steps = await RemoteActionPlanner.plan(instruction: text)
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard taskGeneration == generation else { return }
                 isPlanning = false
                 activeTask = nil
                 if steps.isEmpty { planError = "Couldn’t build a plan from that. Try rephrasing it as simple steps." }
@@ -384,6 +392,7 @@ struct MacScreenAIView: View {
             return
         }
         cancelActiveTask()
+        let generation = taskGeneration
         let steps = plan
         plan = []
         instruction = ""
@@ -392,6 +401,7 @@ struct MacScreenAIView: View {
         activeTask = Task {
             defer {
                 Task { @MainActor in
+                    guard taskGeneration == generation else { return }
                     isRunningPlan = false
                     activeTask = nil
                 }
@@ -404,6 +414,7 @@ struct MacScreenAIView: View {
                 case .key:
                     guard let code = MacScreenAIKeyMapping.keyCode(for: step.value) else {
                         await MainActor.run {
+                            guard taskGeneration == generation else { return }
                             planError = "Skipped unsupported key “\(step.value)”."
                         }
                         continue

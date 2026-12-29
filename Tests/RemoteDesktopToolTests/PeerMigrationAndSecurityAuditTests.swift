@@ -735,13 +735,16 @@ final class PeerMigrationAndSecurityAuditTests: XCTestCase {
         let controlChannel = try XCTUnwrap(provider.lastConnection?.channels["control"])
         let stream = manager.receiveDataMessages()
 
-        let receivedBox = NSLock()
-        var receivedEnvelopes: [DataChannelEnvelope] = []
+        final class EnvelopeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [DataChannelEnvelope] = []
+            func append(_ env: DataChannelEnvelope) { lock.withLock { items.append(env) } }
+            func snapshot() -> [DataChannelEnvelope] { lock.withLock { items } }
+        }
+        let receivedBox = EnvelopeBox()
         let consumer = Task {
             for await env in stream {
-                receivedBox.lock()
-                receivedEnvelopes.append(env)
-                receivedBox.unlock()
+                receivedBox.append(env)
                 break
             }
         }
@@ -788,16 +791,11 @@ final class PeerMigrationAndSecurityAuditTests: XCTestCase {
 
         let deadline = Date().addingTimeInterval(1.0)
         while Date() < deadline {
-            receivedBox.lock()
-            let count = receivedEnvelopes.count
-            receivedBox.unlock()
-            if count == 1 { break }
+            if receivedBox.snapshot().count == 1 { break }
             try? await Task.sleep(nanoseconds: 15_000_000)
         }
 
-        receivedBox.lock()
-        let delivered = receivedEnvelopes
-        receivedBox.unlock()
+        let delivered = receivedBox.snapshot()
         XCTAssertEqual(delivered.count, 1)
         XCTAssertEqual(delivered.first?.authCounter, 1)
     }

@@ -309,7 +309,6 @@ struct MacSessionToolsMenu: View {
             ForEach(MacRemoteShortcut.allCases) { key in
                 Button(key.title) { sendKey(key) }
                     .disabled(!canSendInput)
-                    .keyboardShortcut(key == .commandTab ? KeyboardShortcut(.tab, modifiers: [.control, .option]) : nil)
             }
         } label: {
             Label("Send Key", systemImage: "command")
@@ -459,10 +458,14 @@ struct MacSessionQualitySettings: View {
                 Picker("Virtual Display profile", selection: Binding(
                     get: { selectedVirtualDisplayPreset.wrappedValue ?? .laptop16x10 },
                     set: { preset in
+                        guard preset != .custom else { return }
                         selectedVirtualDisplayPreset.wrappedValue = preset
                         onApplyVirtualDisplayPreset?(preset)
                     }
                 )) {
+                    if selectedVirtualDisplayPreset.wrappedValue == .custom {
+                        Text(VirtualDisplayProfilePreset.custom.displayName).tag(VirtualDisplayProfilePreset.custom)
+                    }
                     ForEach(VirtualDisplayProfilePreset.allCases.filter { $0 != .custom }, id: \.self) { preset in
                         Text(preset.displayName).tag(preset)
                     }

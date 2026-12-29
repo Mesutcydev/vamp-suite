@@ -66,6 +66,7 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
     /// a button stuck down in macOS's HID event system.
     private var _heldButtons: [MouseButton] = []
     private var heldKeys: Set<UInt16> = []
+    private var sentNonEmptyModifiers = false
     private static let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 58, 59, 60, 61, 62, 63]
     // Carry the truncated fraction of a scroll between events so slow, precise
     // scrolling isn't silently dropped by Int32() rounding to zero.
@@ -411,19 +412,19 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
     // MARK: - Keyboard
 
     public func releaseHeldKeys() {
-        let keys = withStateLock { () -> Set<UInt16> in
+        let (keys, shouldClearModifiers) = withStateLock { () -> (Set<UInt16>, Bool) in
             let keys = heldKeys
             heldKeys.removeAll()
-            return keys
+            let hadModifiers = sentNonEmptyModifiers || keys.contains(where: { Self.modifierKeyCodes.contains($0) })
+            sentNonEmptyModifiers = false
+            return (keys, hadModifiers)
         }
-        var releasedModifier = false
         for key in keys {
-            if Self.modifierKeyCodes.contains(key) { releasedModifier = true }
             guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: key, keyDown: false) else { continue }
             event.flags = []
             event.post(tap: .cghidEventTap)
         }
-        if releasedModifier, let clearFlags = CGEvent(source: eventSource) {
+        if shouldClearModifiers, let clearFlags = CGEvent(source: eventSource) {
             clearFlags.type = .flagsChanged
             clearFlags.flags = []
             clearFlags.post(tap: .cghidEventTap)
@@ -448,13 +449,15 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
         ) else {
             throw InputInjectionError.platformBridgeFailed("Failed to create key event")
         }
-        event.flags = cgEventFlags(from: modifiers)
+        let flags = cgEventFlags(from: modifiers)
+        event.flags = flags
         if let unicodeString, !unicodeString.isEmpty {
             let utf16 = Array(unicodeString.utf16)
             event.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
         }
         withStateLock {
             if keyDown { heldKeys.insert(keyCode) } else { heldKeys.remove(keyCode) }
+            if !flags.isEmpty { sentNonEmptyModifiers = true }
         }
         event.post(tap: .cghidEventTap)
     }
@@ -484,18 +487,23 @@ public final class CGEventInputBridge: PlatformInputBridge, @unchecked Sendable 
             }
             downEvent.flags = flags
             downEvent.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-            _ = withStateLock { heldKeys.insert(keyCode) }
-            downEvent.post(tap: .cghidEventTap)
-            if let upEvent = CGEvent(
+            if !flags.isEmpty {
+                withStateLock { sentNonEmptyModifiers = true }
+            }
+            let upEvent = CGEvent(
                 keyboardEventSource: eventSource,
                 virtualKey: keyCode,
                 keyDown: false
-            ) {
+            )
+            if upEvent == nil {
+                withStateLock { _ = heldKeys.insert(keyCode) }
+            }
+            downEvent.post(tap: .cghidEventTap)
+            if let upEvent {
                 upEvent.flags = flags
                 upEvent.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
                 upEvent.post(tap: .cghidEventTap)
             }
-            _ = withStateLock { heldKeys.remove(keyCode) }
         }
     }
 

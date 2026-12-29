@@ -174,6 +174,11 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     func sendFile(url: URL, deleteTempAfterSend: Bool = false) {
+        guard !sessionCoordinator.sessionMode.blocksRemoteInput else {
+            if deleteTempAfterSend { cleanupTempOutgoingURL(url) }
+            lastMessage = "File transfer is disabled in View Only mode."
+            return
+        }
         guard isEnabled else {
             if deleteTempAfterSend { cleanupTempOutgoingURL(url) }
             lastMessage = "Enable File Transfer in Settings first."
@@ -633,7 +638,7 @@ final class ClientFileTransferManager: ObservableObject {
     }
 
     private func handleIncomingChunk(_ chunk: FileTransferChunkMessage) async {
-        guard var state = incomingTransferState, chunk.transferID == state.offer.transferID else { return }
+        guard let state = incomingTransferState, chunk.transferID == state.offer.transferID else { return }
         guard chunk.sessionID == sessionCoordinator.activeSessionID,
               chunk.sessionID == state.offer.sessionID,
               chunk.senderDeviceID == state.offer.senderDeviceID,
@@ -885,9 +890,11 @@ final class ClientFileTransferManager: ObservableObject {
         acceptTimeoutTask?.cancel()
         progressTimeoutTask?.cancel()
         completionTimeoutTask?.cancel()
+        sendingTask?.cancel()
         acceptTimeoutTask = nil
         progressTimeoutTask = nil
         completionTimeoutTask = nil
+        sendingTask = nil
         if let accept = acceptContinuation {
             acceptContinuation = nil
             accept.resume(returning: .failed(cancel.reason))
@@ -912,9 +919,11 @@ final class ClientFileTransferManager: ObservableObject {
         acceptTimeoutTask?.cancel()
         progressTimeoutTask?.cancel()
         completionTimeoutTask?.cancel()
+        sendingTask?.cancel()
         acceptTimeoutTask = nil
         progressTimeoutTask = nil
         completionTimeoutTask = nil
+        sendingTask = nil
         if acceptContinuation != nil {
             acceptContinuation?.resume(returning: .failed(error.message))
             acceptContinuation = nil

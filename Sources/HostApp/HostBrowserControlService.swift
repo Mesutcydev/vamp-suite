@@ -206,6 +206,9 @@ final class HostBrowserControlService: @unchecked Sendable {
     static let webSocketAuthProtocol = "vamp-auth"
     static let maxHTTPBodyBytes = 4 * 1024
     static let maxWebSocketFrameBytes = 64 * 1024
+    /// Maximum raw terminal bytes encoded into a single WebSocket output JSON event.
+    /// 32 KB raw base64-encodes to ~43.7 KB, keeping the full JSON frame well under `maxWebSocketFrameBytes`.
+    static let maxTerminalOutputChunkBytes = 32 * 1024
     /// Open connections that have not become the terminal WebSocket. Every request is short and
     /// answered with `Connection: close`, so anything still waiting after the timeout is idle.
     /// Without these two limits a handful of silent sockets can use up the host's file descriptors,
@@ -553,9 +556,8 @@ final class HostBrowserControlService: @unchecked Sendable {
 
     private func remove(clientID: UUID, connection: NWConnection?) {
         guard let client = clients.removeValue(forKey: clientID) else { return }
-        if let sessionID = client.sessionID {
-            client.terminalService?.transportDetached(sessionID: sessionID)
-        }
+        client.terminalService?.sessionDidEnd(reason: "browser-disconnected")
+        client.agentSemanticService?.sessionDidEnd()
         if connection == nil || connection === client.connection {
             client.connection.cancel()
         }
@@ -1140,7 +1142,18 @@ final class HostBrowserControlService: @unchecked Sendable {
                 logger.error("Could not decode terminal-output envelope for browser")
                 return
             }
-            sendJSON(BrowserOutputEvent(terminalID: message.terminalID, data: message.data.base64EncodedString(), sequence: message.sequence), to: client)
+            let chunkSize = Self.maxTerminalOutputChunkBytes
+            if message.data.count <= chunkSize {
+                sendJSON(BrowserOutputEvent(terminalID: message.terminalID, data: message.data.base64EncodedString(), sequence: message.sequence), to: client)
+            } else {
+                var offset = message.data.startIndex
+                while offset < message.data.endIndex {
+                    let end = message.data.index(offset, offsetBy: chunkSize, limitedBy: message.data.endIndex) ?? message.data.endIndex
+                    let slice = message.data[offset..<end]
+                    sendJSON(BrowserOutputEvent(terminalID: message.terminalID, data: Data(slice).base64EncodedString(), sequence: message.sequence), to: client)
+                    offset = end
+                }
+            }
         case .terminalClose:
             guard let message = try? envelope.decodeTerminalClose() else {
                 logger.error("Could not decode terminal-close envelope for browser")

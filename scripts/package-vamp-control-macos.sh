@@ -31,6 +31,22 @@ if [[ "$CLEAN" -eq 1 ]]; then
   find "$OUTPUT_DIR" -maxdepth 1 -type f -name 'VampControl-macOS-*' -delete 2>/dev/null || true
 fi
 mkdir -p "$WORK" "$OUTPUT_DIR"
+PROJECT_BACKUP=""
+if [[ -d "$PROJECT" ]]; then
+  PROJECT_BACKUP="$WORK/MacClient.xcodeproj.backup"
+  rm -rf "$PROJECT_BACKUP"
+  ditto "$PROJECT" "$PROJECT_BACKUP"
+fi
+restore_project() {
+  if [[ -n "$PROJECT_BACKUP" && -d "$PROJECT_BACKUP" ]]; then
+    rm -rf "$PROJECT"
+    ditto "$PROJECT_BACKUP" "$PROJECT"
+    rm -rf "$PROJECT_BACKUP"
+  elif [[ -f "$ROOT/macclient-project.yml" ]]; then
+    (cd "$ROOT" && xcodegen generate --spec macclient-project.yml >/dev/null) || true
+  fi
+}
+trap restore_project EXIT
 (cd "$ROOT" && xcodegen generate --spec macclient-core-project.yml >/dev/null)
 xcodebuild -quiet -project "$PROJECT" -scheme MacClient -configuration Release -sdk macosx \
   -destination 'generic/platform=macOS' -derivedDataPath "$WORK/DerivedData" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
@@ -51,6 +67,17 @@ fi
 if find "$APP" -iname '*Sparkle*' -print -quit | grep -q .; then
   fail "Sparkle files must not be embedded in the Vamp Control macOS client"
 fi
+# Strip Sparkle updater metadata from the ad-hoc no-Sparkle bundle's Info.plist.
+for key in SUFeedURL SUPublicEDKey SURequireSignedFeed SUScheduledCheckInterval SUAutomaticallyUpdate SUVerifyUpdateBeforeExtraction; do
+  if plutil -extract "$key" xml1 "$INFO" >/dev/null 2>&1; then
+    plutil -remove "$key" "$INFO"
+  fi
+done
+for key in SUFeedURL SUPublicEDKey SURequireSignedFeed SUScheduledCheckInterval SUAutomaticallyUpdate SUVerifyUpdateBeforeExtraction; do
+  if plutil -extract "$key" xml1 "$INFO" >/dev/null 2>&1; then
+    fail "Sparkle key $key must not remain in ad-hoc Info.plist"
+  fi
+done
 # Sign the whole bundle inside-out with a single ad-hoc identity. Signing every
 # nested framework/xpc/app with the same (empty) Team ID as the app keeps macOS
 # library validation happy at launch: a bundled framework signed by a different

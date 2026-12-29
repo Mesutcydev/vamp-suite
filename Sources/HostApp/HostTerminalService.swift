@@ -98,6 +98,29 @@ final class HostTerminalService: @unchecked Sendable {
         self.detachedRetentionSeconds = detachedRetentionSeconds
     }
 
+    deinit {
+        for timer in detachTimers.values {
+            timer.cancel()
+        }
+        detachTimers.removeAll()
+        detachedSessions.removeAll()
+        for session in activeTerminals.values {
+            session.reaperTask?.cancel()
+            session.reaperTask = nil
+            if let readSource = session.readSource {
+                readSource.cancel()
+                session.readSource = nil
+            } else {
+                session.closeMasterFDIfNeeded()
+            }
+            if session.childPID > 0 {
+                _ = kill(-session.childPID, SIGHUP)
+                _ = kill(session.childPID, SIGHUP)
+            }
+        }
+        activeTerminals.removeAll()
+    }
+
     // MARK: - API
 
     /// Open a new terminal for `sessionID`. Re-opening the same terminal ID is

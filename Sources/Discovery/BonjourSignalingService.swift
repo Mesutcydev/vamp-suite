@@ -180,16 +180,19 @@ public final class BonjourSignalingService: @unchecked Sendable {
         }
         let l = try NWListener(using: params, on: requestedPort)
 
-        var assignedPort: UInt16?
+        let assignedPort = OSAllocatedUnfairLock<UInt16?>(initialState: nil)
         let semaphore = DispatchSemaphore(value: 0)
 
-        l.stateUpdateHandler = { [weak self] state in
+        l.stateUpdateHandler = { [weak self, weak l] state in
             switch state {
             case .ready:
-                assignedPort = l.port?.rawValue
+                let port = l?.port?.rawValue
+                assignedPort.withLock { $0 = port }
                 semaphore.signal()
             case .failed(let error):
                 self?.logger.error("Signaling listener failed: \(error.localizedDescription)")
+                semaphore.signal()
+            case .cancelled:
                 semaphore.signal()
             default:
                 break
@@ -210,7 +213,8 @@ public final class BonjourSignalingService: @unchecked Sendable {
 
         _ = semaphore.wait(timeout: .now() + 5)
 
-        guard let port = assignedPort else {
+        guard let port = assignedPort.withLock({ $0 }) else {
+            l.stateUpdateHandler = nil
             l.cancel()
             throw SignalingError.listenerFailed
         }
@@ -243,16 +247,19 @@ public final class BonjourSignalingService: @unchecked Sendable {
 
         let l = try NWListener(using: params, on: requestedPort)
 
-        var assignedPort: UInt16?
+        let assignedPort = OSAllocatedUnfairLock<UInt16?>(initialState: nil)
         let semaphore = DispatchSemaphore(value: 0)
 
-        l.stateUpdateHandler = { [weak self] state in
+        l.stateUpdateHandler = { [weak self, weak l] state in
             switch state {
             case .ready:
-                assignedPort = l.port?.rawValue
+                let port = l?.port?.rawValue
+                assignedPort.withLock { $0 = port }
                 semaphore.signal()
             case .failed(let error):
                 self?.logger.error("TLS signaling listener failed: \(error.localizedDescription)")
+                semaphore.signal()
+            case .cancelled:
                 semaphore.signal()
             default:
                 break
@@ -269,7 +276,8 @@ public final class BonjourSignalingService: @unchecked Sendable {
 
         _ = semaphore.wait(timeout: .now() + 5)
 
-        guard let p = assignedPort else {
+        guard let p = assignedPort.withLock({ $0 }) else {
+            l.stateUpdateHandler = nil
             l.cancel()
             throw SignalingError.listenerFailed
         }

@@ -31,7 +31,7 @@ private final class LegacyTerminalChatStore: ObservableObject {
 
     @Published private(set) var blocks: [Block] = []
     private var inputBuffer = Data()
-    private var lastSequence: UInt64 = 0
+    private var lastSequence: UInt64? = nil
     private var activeOutputID: UUID?
     private let maxBlocks = 160
     private let maxCharacters = 14_000
@@ -39,12 +39,12 @@ private final class LegacyTerminalChatStore: ObservableObject {
     func reset() {
         blocks = [Block(id: UUID(), role: .system, text: "Opening shell…", isStreaming: true)]
         inputBuffer.removeAll(keepingCapacity: true)
-        lastSequence = 0
+        lastSequence = nil
         activeOutputID = nil
     }
 
     func ingest(_ messages: [TerminalOutputMessage]) {
-        for message in messages where message.sequence > lastSequence {
+        for message in messages where lastSequence.map({ message.sequence > $0 }) ?? true {
             lastSequence = message.sequence
             appendOutput(message.data)
         }
@@ -157,7 +157,16 @@ private final class LegacyTerminalChatStore: ObservableObject {
         while index < scalars.endIndex {
             let scalar = scalars[index]
             if skippingOSC {
-                if scalar.value == 7 { skippingOSC = false }
+                if scalar.value == 7 {
+                    skippingOSC = false
+                } else if scalar.value == 0x1B {
+                    let next = scalars.index(after: index)
+                    if next < scalars.endIndex, scalars[next].value == 0x5C {
+                        skippingOSC = false
+                        index = scalars.index(after: next)
+                        continue
+                    }
+                }
                 index = scalars.index(after: index)
                 continue
             }
@@ -201,6 +210,7 @@ private final class LegacyTerminalChatStore: ObservableObject {
 /// commands and output readable on iPhone and iPad.
 struct TerminalModeView: View {
     @ObservedObject var session: ClientTerminalSessionManager
+    var onPrepare: (() -> Bool)? = nil
     @StateObject private var input = TerminalInputController()
     @StateObject private var transcript = LegacyTerminalChatStore()
     @Environment(\.dismiss) private var dismiss
@@ -285,6 +295,15 @@ struct TerminalModeView: View {
         }
         .onAppear {
             transcript.reset()
+            if let onPrepare {
+                guard onPrepare() else {
+                    transcript.appendFailure("The terminal channel is not ready. Return to the host screen and reconnect.")
+                    return
+                }
+            }
+            if session.terminalID != nil, !session.output.isEmpty {
+                transcript.ingest(session.output)
+            }
             let canOpen: Bool
             switch session.state {
             case .idle, .closed(_, _, _):
@@ -1170,6 +1189,7 @@ import SwiftUI
 
 struct TerminalModeView: View {
     @ObservedObject var session: ClientTerminalSessionManager
+    var onPrepare: (() -> Bool)? = nil
     var body: some View {
         EmptyView()
     }

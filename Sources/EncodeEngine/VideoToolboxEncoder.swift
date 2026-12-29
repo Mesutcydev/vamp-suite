@@ -35,6 +35,8 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     /// `stopEncoding()` and at the start of `configure(...)` so a lowered rate from
     /// an earlier session or preset never ratchets into a brand-new session.
     private var lastRequestedBitrate: Int?
+    private var bitrateGeneration: UInt64 = 0
+    private let rebuildQueue = DispatchQueue(label: "com.remotedesktop.host.videotoolbox.rebuild")
     private var shouldForceNextFrameKeyframe = false
     /// `true` only when the active compression session accepted the LTR
     /// properties (hardware HEVC). Gates the LTR frame options and token tracking.
@@ -103,6 +105,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // session cannot ratchet the new session down before it begins.
         let useTextSharpness = lock.withLock { () -> Bool in
             lastRequestedBitrate = nil
+            bitrateGeneration &+= 1
             consecutiveSessionRebuilds = 0
             return textSharpnessEnabled && VideoEncoderCapabilities.supportsHardwareHEVC444Encode
         }
@@ -323,9 +326,10 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // Remember the requested bitrate even when the session is momentarily nil
         // (mid-reconfigure) so buildSession can re-apply it; otherwise the new session
         // would start at the preset's full bitrate and diverge from the controller.
-        let session = lock.withLock { () -> VTCompressionSession? in
+        let (session, capturedGeneration) = lock.withLock { () -> (VTCompressionSession?, UInt64) in
             lastRequestedBitrate = bps
-            return self.session
+            bitrateGeneration &+= 1
+            return (self.session, self.bitrateGeneration)
         }
         guard let session else { return }
         // VideoToolbox accepts dynamic AverageBitRate updates without
@@ -334,6 +338,7 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         setSessionProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
                            value: NSNumber(value: bps), label: "AverageBitRate")
         lock.withLock {
+            guard self.bitrateGeneration == capturedGeneration else { return }
             _encoderDiagnostics.configuredBitrate = bps
         }
     }
@@ -439,26 +444,31 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
     }
 
     private func rebuildSessionAfterFatalError(status: OSStatus, failedGeneration: UInt64) {
-        let cfgToRebuild: EncoderConfiguration? = lock.withLock {
-            guard _encoderState == .encoding,
-                  sessionGeneration == failedGeneration,
-                  consecutiveSessionRebuilds < Self.maxConsecutiveSessionRebuilds,
-                  let cfg = configuration else { return nil }
-            consecutiveSessionRebuilds += 1
-            _encoderDiagnostics.encodeErrors += 1
-            return cfg
-        }
-        guard let cfgToRebuild else { return }
-        logger.warning("VideoToolbox session error (OSStatus \(status)); rebuilding session automatically")
-        do {
-            try buildSession(configuration: cfgToRebuild)
-            lock.withLock {
-                shouldForceNextFrameKeyframe = true
-                _encoderDiagnostics.reconfigureCount += 1
+        // Never call VTCompressionSessionInvalidate synchronously from inside
+        // VideoToolbox's own outputHandler callback — hop to a dedicated serial queue.
+        rebuildQueue.async { [weak self] in
+            guard let self else { return }
+            let cfgToRebuild: EncoderConfiguration? = self.lock.withLock {
+                guard self._encoderState == .encoding,
+                      self.sessionGeneration == failedGeneration,
+                      self.consecutiveSessionRebuilds < Self.maxConsecutiveSessionRebuilds,
+                      let cfg = self.configuration else { return nil }
+                self.consecutiveSessionRebuilds += 1
+                self._encoderDiagnostics.encodeErrors += 1
+                return cfg
             }
-        } catch {
-            logger.error("Automatic VideoToolbox session rebuild failed: \(error.localizedDescription, privacy: .public)")
-            transition(to: .failed)
+            guard let cfgToRebuild else { return }
+            self.logger.warning("VideoToolbox session error (OSStatus \(status)); rebuilding session automatically")
+            do {
+                try self.buildSession(configuration: cfgToRebuild)
+                self.lock.withLock {
+                    self.shouldForceNextFrameKeyframe = true
+                    self._encoderDiagnostics.reconfigureCount += 1
+                }
+            } catch {
+                self.logger.error("Automatic VideoToolbox session rebuild failed: \(error.localizedDescription, privacy: .public)")
+                self.transition(to: .failed)
+            }
         }
     }
 
@@ -644,15 +654,23 @@ public final class VideoToolboxEncoder: EncoderPipelineProtocol, @unchecked Send
         // then apply it to the session *outside* the lock (VTSessionSetProperty must not run
         // while holding it). A nil value means the controller never lowered the rate, so the
         // freshly-built preset bitrate already stands.
-        let pendingBitrate = lock.withLock { () -> Int? in
+        let (pendingBitrate, capturedBitrateGeneration) = lock.withLock { () -> (Int?, UInt64) in
             self.session = created
             self.ltrEnabled = ltrActive
-            return self.lastRequestedBitrate
+            return (self.lastRequestedBitrate, self.bitrateGeneration)
         }
         if let pendingBitrate, pendingBitrate > 0 {
-            setSessionProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,
-                               value: NSNumber(value: pendingBitrate), label: "AverageBitRate")
-            lock.withLock { _encoderDiagnostics.configuredBitrate = pendingBitrate }
+            let shouldApply = lock.withLock {
+                self.session === created && self.bitrateGeneration == capturedBitrateGeneration
+            }
+            if shouldApply {
+                setSessionProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,
+                                   value: NSNumber(value: pendingBitrate), label: "AverageBitRate")
+                lock.withLock {
+                    guard self.session === created, self.bitrateGeneration == capturedBitrateGeneration else { return }
+                    _encoderDiagnostics.configuredBitrate = pendingBitrate
+                }
+            }
         }
     }
 

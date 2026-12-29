@@ -1,5 +1,7 @@
 # Vamp host products
 
+> **Discontinued / Historical:** `Vamp Host`, `Vamp Terminal Host`, `Vamp Terminal`, and `Vamp Linux Host` are discontinued and retained only for historical compatibility and shared-source verification. Do not package, reinstall, or advertise discontinued products. For active Mac hosting, use **Vamp Sync** (`com.mesutcy.remotedesktop.host`, scheme `VampMiniHost`) with **Vamp Control** or **Vamp Stream**.
+
 [Download latest Vamp Host](https://github.com/Mesutcydev/vamp-suite/releases/latest/download/VampHost-macOS-2.3.0-build-47-adhoc.zip) ·
 [Download latest Vamp Terminal Host](https://github.com/Mesutcydev/vamp-suite/releases/latest/download/VampTerminalHost-macOS-2.3.0-build-47-adhoc.zip) ·
 [Vamp Sync product page](mini-host/)

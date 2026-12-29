@@ -120,7 +120,8 @@ struct MacClientApp: App {
                 environment: environment,
                 usage: usage,
                 unlock: unlock,
-                ageGate: ageGate
+                ageGate: ageGate,
+                screenSharing: screenSharing
             )
         }
     }
@@ -323,6 +324,7 @@ private struct MacRefreshCommand: View {
     @ObservedObject var environment: ClientAppEnvironment
     @ObservedObject private var coordinator: ClientSessionCoordinator
     @FocusedObject private var assistant: MacAssistantSession?
+    @FocusedObject private var screenSharing: MacScreenSharingSessionModel?
 
     init(environment: ClientAppEnvironment) {
         self.environment = environment
@@ -336,7 +338,11 @@ private struct MacRefreshCommand: View {
             Label("Refresh Macs", systemImage: "arrow.clockwise")
         }
         .keyboardShortcut("r", modifiers: .command)
-        .disabled((coordinator.phase != .idle && coordinator.phase != .error) || assistant?.connected != nil)
+        .disabled(
+            (coordinator.phase != .idle && coordinator.phase != .error)
+                || assistant?.connected != nil
+                || screenSharing?.isConnectedOrConnecting == true
+        )
     }
 }
 

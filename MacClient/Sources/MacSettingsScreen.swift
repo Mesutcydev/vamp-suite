@@ -35,19 +35,25 @@ struct MacSettingsScreen: View {
     @ObservedObject var unlock: StreamingUnlockStore
     @ObservedObject var usage: DailyStreamingUsage
     @ObservedObject var ageGate: DeclaredAgeRangeGateModel
+    @ObservedObject private var screenSharingLibrary: ScreenSharingLibraryViewModel
+    private let screenSharing: MacScreenSharingSessionModel?
     @State private var showsPaywall = false
+    @State private var editingScreenSharingHost: SavedScreenSharingHost?
 
     @MainActor
     init(
         environment: ClientAppEnvironment,
         usage: DailyStreamingUsage,
         unlock: StreamingUnlockStore,
-        ageGate: DeclaredAgeRangeGateModel? = nil
+        ageGate: DeclaredAgeRangeGateModel? = nil,
+        screenSharing: MacScreenSharingSessionModel? = nil
     ) {
         self.environment = environment
         self.usage = usage
         self.unlock = unlock
         self.ageGate = ageGate ?? DeclaredAgeRangeGateModel(isStoreDistribution: false)
+        self.screenSharing = screenSharing
+        self._screenSharingLibrary = ObservedObject(wrappedValue: screenSharing?.library ?? ScreenSharingLibraryViewModel())
         _trustedHostsVM = StateObject(wrappedValue: ClientTrustedHostsViewModel(
             peerStore: environment.trustedPeerStore
         ))
@@ -90,7 +96,17 @@ struct MacSettingsScreen: View {
                 }
                 // Sized to the tallest tab; each tab scrolls rather than clipping.
                 .frame(width: 560, height: 600)
-                .preferredColorScheme(MacAppearanceTheme(rawValue: appearanceThemeRaw)?.preferredColorScheme)
+            }
+        }
+        .preferredColorScheme(MacAppearanceTheme(rawValue: appearanceThemeRaw)?.preferredColorScheme)
+        .sheet(item: $editingScreenSharingHost) { saved in
+            if let screenSharing {
+                MacScreenSharingConnectSheet(
+                    model: screenSharing,
+                    editingHost: saved,
+                    allowsNewSession: { true },
+                    onSessionBlocked: {}
+                )
             }
         }
         .onAppear {
@@ -192,11 +208,13 @@ struct MacSettingsScreen: View {
                 }
             }
 
+            #if !VAMP_APP_STORE
             MacSettingsGroup(title: "Experimental",
                              footer: "Early features for a future app. Off by default.") {
                 toggleRow("Vamp Assistant", detail: "Pair a Mac running Vamp Assistant from its own tab",
                           systemImage: "flask", isOn: $assistantEnabled)
             }
+            #endif
 
             MacSettingsGroup(title: "This Mac",
                              footer: "Your private key stays on this Mac. Your public identity and fingerprint are shared with hosts so they can verify a connection.") {
@@ -251,7 +269,17 @@ struct MacSettingsScreen: View {
 
     private var trustedHostsTab: some View {
         page {
-            MacTrustedMacsList(model: trustedHostsVM, deviceFingerprint: environment.clientIdentity.publicKeyFingerprint)
+            MacTrustedMacsList(
+                model: trustedHostsVM,
+                deviceFingerprint: environment.clientIdentity.publicKeyFingerprint,
+                signIns: screenSharingLibrary.savedHosts,
+                onEditSignIn: { saved in
+                    editingScreenSharingHost = saved
+                },
+                onForgetSignIn: { saved in
+                    screenSharingLibrary.forgetHost(saved.id)
+                }
+            )
         }
     }
 
@@ -375,7 +403,7 @@ struct MacSettingsScreen: View {
                     }.value
                     exportStatus = "Exported"
                 } catch {
-                    exportStatus = "Export failed"
+                    exportStatus = "Export failed: \(error.localizedDescription)"
                 }
                 isExportingBundle = false
             }

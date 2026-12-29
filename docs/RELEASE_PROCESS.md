@@ -1,19 +1,22 @@
 # Release process
 
-Vamp releases are built from a clean, committed source tree. The iOS IPAs are
-unsigned and must be re-signed by the installer's sideloading tool. The macOS
-hosts are local utilities: Vamp Host is the complete host, Vamp Terminal Host
-is the terminal-only variant, and Vamp Sync is the pairing-first menu-bar
-variant. Vamp Assistant remains a separate compatible control surface on port
-9575.
+Vamp releases are built from a clean, committed source tree. The website iOS
+IPAs are unsigned and must be re-signed by the installer's sideloading tool.
+Active products are **Vamp Sync** (macOS host, scheme `VampMiniHost`),
+**Vamp Control** (macOS and iOS/iPadOS), and **Vamp Stream** (focused
+iOS/iPadOS app-window client). `Vamp Host`, `Vamp Terminal Host`, and
+`Vamp Terminal` are discontinued and kept only for historical compatibility and
+shared-source verification — do not package or distribute them. Vamp Assistant
+and Vamp Companion remain separate compatibility endpoints on ports 9575 and
+9675.
 
 ## Prepare
 
 1. Update `CHANGELOG.md`, versions, documentation, and dependency locks.
 2. Run `swift test`.
-3. Build `MacHost`, `VampTerminalHost`, and `VampMiniHost` from `RemoteDesktopToolApps.xcodeproj` with signing disabled.
-4. Build the `VampTerminalApp` and standalone `VampStream` schemes for a generic iOS device with signing disabled.
-5. Run `swift test --parallel` and the Linux host tests.
+3. Build `VampMiniHost` from `RemoteDesktopToolApps.xcodeproj` and `MacClient` from `MacClient.xcodeproj` with signing disabled.
+4. Build `iOSRemote` from `RemoteDesktopToolApps.xcodeproj` and `VampStream` from `VampStream.xcodeproj` for a generic iOS device with signing disabled.
+5. Run `swift test --parallel` and the Linux host tests (`go test -race ./... && go vet ./...` in `vamp-sync-linux/`).
 6. Review `git diff`, secret scanning results, dependency notices, and the provenance
    attestation in `PROVENANCE.md`.
 7. Commit and tag the exact release source as `vX.Y.Z`.
@@ -23,30 +26,34 @@ variant. Vamp Assistant remains a separate compatible control surface on port
 From the clean tagged commit:
 
 ```bash
-scripts/package-vamp-terminal-ios.sh --clean
+scripts/package-vamp-control-ios.sh --clean
+scripts/package-vamp-control-macos.sh --clean
 scripts/package-vamp-stream-ios.sh --clean
 scripts/package-vamp-mini-host.sh --clean
 ```
 
 The packaging scripts:
 
-- build arm64 device IPAs for Vamp Terminal and Vamp Stream;
-- build and ad-hoc sign the Vamp Sync DMG;
-- creates SHA-256 checksum files;
-- records the source commit and tree state in JSON manifests; and
-- generates a CycloneDX SBOM.
+- build unsigned arm64 device IPAs for Vamp Control iOS and Vamp Stream;
+- build and ad-hoc sign the Vamp Sync and Vamp Control macOS DMGs/ZIPs;
+- create SHA-256 checksum files;
+- record the source commit and tree state in JSON manifests; and
+- generate CycloneDX SBOMs.
 
-The Vamp Terminal and Vamp Stream scripts create unsigned, arm64 IPAs for a
-sideload tool to re-sign. Their app bundles contain no provisioning profile,
-code signature, or project-owned entitlements; Local Network access is declared
-through `Info.plist` because the Bonjour discovery contract does not require a
-team-managed entitlement. The Mini Host script creates an ad-hoc signed DMG for
-local macOS distribution. All scripts create checksums, source manifests, and
-CycloneDX SBOMs, and refuse a dirty tree unless `--allow-dirty` is explicitly
-used for development.
+The iOS scripts create unsigned, arm64 IPAs for a sideload tool to re-sign.
+Their app bundles contain no provisioning profile or code signature; Local
+Network access is declared through `Info.plist` because the Bonjour discovery
+contract does not require a team-managed entitlement. The macOS scripts create
+ad-hoc signed artifacts for local distribution. All scripts create checksums,
+source manifests, and CycloneDX SBOMs, and refuse a dirty tree unless
+`--allow-dirty` is explicitly used for development.
 
 Packaging with `--release` refuses a dirty tree, a missing commit, or a version that
 does not match the `vX.Y.Z` tag.
+
+Store archives use `scripts/archive-vamp-app-store.sh` with `--team` (and
+optional `--distribution-profile` / `--live-activity-profile`) supplied at
+build time — never hard-code a team ID or profile in public specs.
 
 ## Verify
 

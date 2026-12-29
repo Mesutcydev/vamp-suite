@@ -200,19 +200,23 @@ struct ControlSettingsView: View {
                 // Store builds show the Pro section; TestFlight betas too, so the
                 // internal password unlock (paywall entry) can be reached there.
                 if StreamingUnlockStore.isEnforced || StreamingUnlockStore.allowsSecretUnlock {
-                    ControlConfigSection(command: "config pro", label: "Vamp Pro",
-                                         note: "15 minutes a day are free. Vamp Pro is one payment, with no subscription.") {
+                    let proNote: LocalizedStringKey = StreamingUnlockStore.isEnforced
+                        ? "15 minutes a day are free. Vamp Pro is one payment, with no subscription."
+                        : "TestFlight beta — streaming is unlimited with no daily cap."
+                    ControlConfigSection(command: "config pro", label: "Vamp Pro", note: proNote) {
                         Button { showsPaywall = true } label: {
                             ControlValueRow(key: "Vamp Pro", value: proStatus)
                         }
                         .buttonStyle(ControlRowPressStyle())
                         .accessibilityIdentifier("control.pro")
-                        ControlRule()
-                        Button { Task { await unlock.restore() } } label: {
-                            ControlValueRow(key: "Restore Purchase", value: unlock.isLoading ? "…" : "↻")
+                        if StreamingUnlockStore.isEnforced {
+                            ControlRule()
+                            Button { Task { await unlock.restore() } } label: {
+                                ControlValueRow(key: "Restore Purchase", value: unlock.isLoading ? "…" : "↻")
+                            }
+                            .buttonStyle(ControlRowPressStyle())
+                            .disabled(unlock.isLoading)
                         }
-                        .buttonStyle(ControlRowPressStyle())
-                        .disabled(unlock.isLoading)
                         if let message = unlock.purchaseError ?? unlock.purchaseNotice {
                             ControlRule()
                             Text(message).font(.footnote).foregroundStyle(ControlDesign.secondary)
@@ -340,6 +344,9 @@ struct ControlSettingsView: View {
     }
 
     private var proStatus: String {
+        if !StreamingUnlockStore.isEnforced {
+            return unlock.isEffectivelyUnlocked ? String(localized: "Beta — Unlocked") : String(localized: "Beta — Unlimited")
+        }
         if unlock.isEffectivelyUnlocked { return String(localized: "Unlocked") }
         let left = max(0, Int((DailyStreamingUsage.dailyLimitSeconds - usage.secondsUsedToday) / 60))
         return String(localized: "\(left) min left today")

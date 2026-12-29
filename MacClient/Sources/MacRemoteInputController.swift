@@ -23,6 +23,7 @@ final class MacRemoteInputController: ObservableObject {
             pendingMove = nil
             pendingScrollDX = 0
             pendingScrollDY = 0
+            flushGeneration &+= 1
             flushTask?.cancel()
             flushTask = nil
             sendQueue.discardPendingInteractions()
@@ -40,6 +41,7 @@ final class MacRemoteInputController: ObservableObject {
 
     private var sendQueue = MacRemoteInputSendQueue()
     private var sendTask: Task<Void, Never>?
+    private var sendGeneration: UInt64 = 0
 
     // Coalesced continuous input
     private var pendingMove: PointerMoveCommand?
@@ -47,18 +49,21 @@ final class MacRemoteInputController: ObservableObject {
     private var pendingScrollDY: Double = 0
     private var pendingScrollPrecise = true
     private var flushTask: Task<Void, Never>?
+    private var flushGeneration: UInt64 = 0
 
     init(sessionManager: any WebRTCSessionManaging) {
         self.sessionManager = sessionManager
     }
 
     func teardown() {
+        flushGeneration &+= 1
         flushTask?.cancel()
         flushTask = nil
         pendingMove = nil
         pendingScrollDX = 0
         pendingScrollDY = 0
         sendQueue.removeAll()
+        sendGeneration &+= 1
         sendTask?.cancel()
         sendTask = nil
     }
@@ -176,15 +181,18 @@ final class MacRemoteInputController: ObservableObject {
     private func startSenderIfNeeded() {
         // App Store edition is View Only: never start the sender.
         guard MacDistributionPolicy.allowsRemoteChanges, sendTask == nil else { return }
+        sendGeneration &+= 1
+        let generation = sendGeneration
         sendTask = Task { [weak self] in
-            await self?.drainSendQueue()
+            await self?.drainSendQueue(generation: generation)
         }
     }
 
-    private func drainSendQueue() async {
+    private func drainSendQueue(generation: UInt64) async {
         while !Task.isCancelled, let message = sendQueue.popFirst() {
             try? await sessionManager.sendInputCommand(message)
         }
+        guard sendGeneration == generation else { return }
         sendTask = nil
         // An event can arrive as the loop observes an empty queue. Recheck on
         // the actor before parking so that sample cannot be stranded.
@@ -215,13 +223,19 @@ final class MacRemoteInputController: ObservableObject {
     /// then parks itself.
     private func ensureFlushLoop() {
         guard flushTask == nil else { return }
+        flushGeneration &+= 1
+        let generation = flushGeneration
         flushTask = Task { [weak self] in
-            defer { self?.flushTask = nil }
-            while let self, !Task.isCancelled {
+            defer {
+                if let self, self.flushGeneration == generation {
+                    self.flushTask = nil
+                }
+            }
+            while let self, !Task.isCancelled, self.flushGeneration == generation {
                 self.flushPendingMove()
                 self.flushPendingScroll()
                 try? await Task.sleep(nanoseconds: 8_000_000)
-                guard let again = self.flushTask, !again.isCancelled else { return }
+                guard !Task.isCancelled, self.flushGeneration == generation else { return }
                 if self.pendingMove == nil, self.pendingScrollDX == 0, self.pendingScrollDY == 0 {
                     return
                 }

@@ -93,18 +93,39 @@ enum HostProductMode: String, CaseIterable, Sendable {
         switch self {
         case .full:
             var flags: HostCapabilityFlags = [
-                .supportsHEVC,
                 .supportsH264,
                 .supportsMultiDisplay,
                 .supportsAudioLater,
                 .supportsMacClient,
                 .supportsCursorlessCapture,
+                .supportsVideoFragmentation,
+                .supportsCursorShape,
+                .supportsBinaryFraming,
+                .supportsControlAuthV2,
+                .supportsQUICTransport,
                 .supportsTerminal,
                 .supportsMultipleTerminals,
                 .supportsTerminalChat,
                 .supportsTaskPlans,
                 .supportsWorkspaces
             ]
+            if VideoEncoderCapabilities.supportsHardwareHEVCEncode {
+                flags.insert(.supportsHEVC)
+                if #available(macOS 15.0, *), VideoEncoderCapabilities.supportsHardwareHEVCMain10Encode {
+                    flags.insert(.supportsHDR10)
+                }
+                if VideoEncoderCapabilities.supportsHardwareHEVC444Encode {
+                    flags.insert(.supportsTextSharpness)
+                }
+            }
+            if VideoEncoderCapabilities.supportsHardwareAV1Encode {
+                flags.insert(.supportsAV1)
+            }
+            #if !VAMP_APP_STORE
+            if ClamshellVirtualDisplayService.isSupportedNonIsolated {
+                flags.insert(.supportsVirtualDisplayProfiles)
+            }
+            #endif
             // App Streaming (window capture) needs ScreenCaptureKit APIs added in macOS 14.
             // Older hosts simply never advertise it, so clients keep plain Remote Control.
             if #available(macOS 14, *) { flags.insert(.supportsAppStreaming) }

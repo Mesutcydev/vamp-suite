@@ -340,26 +340,39 @@ final class AppStreamViewModel: ObservableObject {
 
 
     /// The start of the Mac's app list, where its running apps are, without opening the browser.
-    /// Ends with the session when the Mac does not answer.
+    /// Ends with the session or after a bounded timeout when the Mac does not answer.
     func runningApplications(atLeast count: Int) async -> [RemoteApplication] {
         let coordinator = environment.sessionCoordinator
         guard coordinator.hostLockState == .unlockedActiveSession, let sessionID = coordinator.activeSessionID else { return [] }
         let messages = environment.webRTCSessionManager.receiveDataMessages()
+        let senderDeviceID = environment.clientIdentity.id
         func request(_ offset: Int) {
             try? Self.sendApplicationListRequest(
-                ApplicationListRequestMessage(sessionID: sessionID, senderDeviceID: environment.clientIdentity.id, offset: offset),
+                ApplicationListRequestMessage(sessionID: sessionID, senderDeviceID: senderDeviceID, offset: offset),
                 sessionTokenHex: coordinator.currentSessionTokenHex, over: environment.webRTCSessionManager)
         }
         var found: [RemoteApplication] = []
-        var offset = 0
-        request(offset)
-        for await envelope in messages where envelope.kind == .applicationList && isEnvelopeAuthenticated(envelope) {
-            guard let page = try? envelope.decodeApplicationListSnapshot(), page.sessionID == sessionID,
-                  page.senderDeviceID == environment.clientIdentity.id, (page.offset ?? 0) == offset else { continue }
-            found += page.applications
-            guard found.count < count, let next = page.nextOffset, next > offset else { break }
-            offset = next
-            request(offset)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
+                var offset = 0
+                request(offset)
+                for await envelope in messages {
+                    guard !Task.isCancelled else { break }
+                    guard envelope.kind == .applicationList && self.isEnvelopeAuthenticated(envelope) else { continue }
+                    guard let page = try? envelope.decodeApplicationListSnapshot(), page.sessionID == sessionID,
+                          page.senderDeviceID == senderDeviceID, (page.offset ?? 0) == offset else { continue }
+                    found += page.applications
+                    guard found.count < count, let next = page.nextOffset, next > offset else { break }
+                    offset = next
+                    request(offset)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(8))
+            }
+            _ = await group.next()
+            group.cancelAll()
         }
         return found
     }

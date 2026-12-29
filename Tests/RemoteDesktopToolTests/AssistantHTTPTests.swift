@@ -177,6 +177,7 @@ final class AssistantHTTPTests: XCTestCase {
         part.append(parameterSets)
         part.append(avcc)
         part.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        let immutablePart = part
 
         let server = try ScriptedServer { _ in
             var steps: [ScriptedServer.Step] = [.bytes(Data((
@@ -185,8 +186,8 @@ final class AssistantHTTPTests: XCTestCase {
             // The chunk framing is cut at arbitrary points, as TCP is free to do.
             var framed = Data()
             var offset = 0
-            for size in [5, 9, 7, part.count] where offset < part.count {
-                let piece = part.subdata(in: offset..<min(offset + size, part.count))
+            for size in [5, 9, 7, immutablePart.count] where offset < immutablePart.count {
+                let piece = immutablePart.subdata(in: offset..<min(offset + size, immutablePart.count))
                 framed.append(Data((String(piece.count, radix: 16) + "\r\n").utf8) + piece + Data("\r\n".utf8))
                 offset += piece.count
             }

@@ -554,7 +554,7 @@ struct MirrorFullscreenStreamView: View {
             // Consume host cursor-shape updates so the local zero-latency cursor glyph
             // actually reflects the Mac (I-beam over text, hand over links, etc.).
             cursorModel.updateShape(sessionCoordinator.remoteCursorShape)
-            sessionCoordinator.onCursorState = { [weak cursorModel] message in
+            sessionCoordinator.onCursorState = { [weak cursorModel = cursorModel] message in
                 cursorModel?.applyCursorState(message)
             }
             pictureInPicture.onPauseStateChanged = { [weak rendererVM = rendererVM, weak audioRenderer = audioRenderer] paused in
@@ -730,7 +730,9 @@ struct MirrorFullscreenStreamView: View {
             bluetoothInput.sink = paused ? nil : interactionVM
         }
         .prFullscreenCompat(isPresented: $isTerminalModePresented) {
-            TerminalModeView(session: terminalSession)
+            TerminalModeView(session: terminalSession) {
+                prepareTerminalSession()
+            }
         }
         .sheet(isPresented: $showScreenAITools) {
             ScreenAIToolsView(
@@ -1666,6 +1668,21 @@ struct MirrorFullscreenStreamView: View {
         .buttonStyle(.plain)
     }
 
+    private func prepareTerminalSession() -> Bool {
+        guard let sessionID = sessionCoordinator.activeSessionID else { return false }
+        let send: (DataChannelEnvelope) throws -> Void = { [weak sessionCoordinator = sessionCoordinator] env in
+            try sessionCoordinator?.sendTerminalEnvelope(env)
+        }
+        if terminalSession.terminalID != nil {
+            if terminalSession.state == .open || terminalSession.state == .opening {
+                return true
+            }
+            return terminalSession.reattach(sessionID: sessionID, send: send)
+        }
+        terminalSession.activate(sessionID: sessionID, send: send)
+        return true
+    }
+
     @ViewBuilder
     private func modernMoreButton() -> some View {
         ControlUIKitMenu(accessibilityLabel: String(localized: "More options")) {
@@ -2482,9 +2499,9 @@ struct MirrorFullscreenStreamView: View {
                     } label: {
                         Text("Accept")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(ControlDesign.ink)
+                            .foregroundStyle(ControlDesign.chrome)
                             .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                            .controlButtonGlass()
+                            .controlButtonGlass(shade: 0.48)
                     }
                     .buttonStyle(.plain)
                 }
@@ -2594,10 +2611,10 @@ struct MirrorFullscreenStreamView: View {
                             } label: {
                                 Text("Save")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(ControlDesign.ink)
+                                    .foregroundStyle(ControlDesign.chrome)
                                     .padding(.horizontal, 12)
                                     .frame(minHeight: 28)
-                                    .controlButtonGlass()
+                                    .controlButtonGlass(shade: 0.48)
                                     .controlHitTarget()
                             }
                             .buttonStyle(.plain)
@@ -2672,10 +2689,10 @@ struct MirrorFullscreenStreamView: View {
             } label: {
                 Text("Send")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(ControlDesign.ink)
+                    .foregroundStyle(ControlDesign.chrome)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 34)
-                    .controlButtonGlass()
+                    .controlButtonGlass(shade: 0.48)
                     .controlHitTarget()
             }
             .buttonStyle(ControlPressStyle())

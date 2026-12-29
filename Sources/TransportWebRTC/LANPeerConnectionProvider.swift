@@ -44,10 +44,14 @@ public final class LANPeerConnectionProvider: PeerConnectionProviding, LANTransp
     private let lock = NSLock()
     private var _remoteHost: String?
     private var _sessionTokenHex: String?
+    private var _useFixedDataPort: Bool = false
     /// When true, the host listener uses a fixed well-known port
     /// (RemoteDesktopConstants.defaultDataPort) instead of a random one.
     /// This makes port-forwarding feasible for remote (non-LAN) access.
-    public var useFixedDataPort: Bool = false
+    public var useFixedDataPort: Bool {
+        get { lock.withLock { _useFixedDataPort } }
+        set { lock.withLock { _useFixedDataPort = newValue } }
+    }
 
     public init() {}
 
@@ -68,10 +72,10 @@ public final class LANPeerConnectionProvider: PeerConnectionProviding, LANTransp
         configuration: WebRTCConfiguration,
         delegate: any PeerConnectionDelegate
     ) throws -> any PeerConnectionProtocol {
-        let state = lock.withLock { (_remoteHost, _sessionTokenHex) }
+        let state = lock.withLock { (_remoteHost, _sessionTokenHex, _useFixedDataPort) }
         return LANPeerConnection(
             remoteHost: state.0,
-            fixedDataPort: useFixedDataPort ? RemoteDesktopConstants.defaultDataPort : nil,
+            fixedDataPort: state.2 ? RemoteDesktopConstants.defaultDataPort : nil,
             sessionTokenHex: state.1,
             delegate: delegate
         )
@@ -103,6 +107,8 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
     // Networking
     private var listener: NWListener?
     private var connection: NWConnection?
+    private var reconnectWorkItem: DispatchWorkItem?
+    private var reconnectToken = UUID()
     /// Bounded set of accepted sockets currently completing their TLS-PSK handshake.
     /// Each candidate gets a short handshake timeout so unauthenticated TCP clients can
     /// neither evict a healthy session nor abort an in-flight legitimate handshake.
@@ -141,6 +147,7 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
     }
 
     deinit {
+        reconnectWorkItem?.cancel()
         listener?.cancel()
         pendingHandshakeTimers.values.forEach { $0.cancel() }
         pendingAcceptedConnections.values.forEach { $0.cancel() }
@@ -220,23 +227,35 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
 
             if payloadLen == 0 {
                 self.dispatchFrame(tag: tag, payload: Data())
+                if isComplete {
+                    self.logger.info("Peer closed the data connection")
+                    conn.cancel()
+                    return
+                }
                 self.receiveFrame(on: conn)
                 return
             }
 
             conn.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { [weak self] payloadData, _, isComplete, error in
                 guard let self else { return }
-                if let payloadData {
-                    self.dispatchFrame(tag: tag, payload: payloadData)
-                }
                 if let error {
                     if !self.isCancellationError(error) {
                         self.handleConnectionError(error, from: conn)
                     }
+                    conn.cancel()
                     return
                 }
-                if payloadData == nil && isComplete {
+                guard let payloadData, payloadData.count == payloadLen else {
+                    self.logger.warning(
+                        "Truncated frame payload on data connection (expected=\(payloadLen), got=\(payloadData?.count ?? 0))"
+                    )
                     self.handleConnectionError(nil, from: conn)
+                    conn.cancel()
+                    return
+                }
+                self.dispatchFrame(tag: tag, payload: payloadData)
+                if isComplete {
+                    self.logger.info("Peer closed the data connection")
                     conn.cancel()
                     return
                 }
@@ -258,8 +277,23 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
             lock.unlock()
             channel.receiveData(payload)
         } else {
-            // Auto-discover channel from remote peer (client side)
-            let label = BinaryHotPathTag(rawValue: tag)?.channelLabel ?? (tag == 0 ? "control" : "video")
+            // Auto-discover known channels from remote peer (client side), but never map
+            // unrecognized tags onto "video" or overwrite an existing channel label.
+            let resolvedLabel: String?
+            if let hotPathTag = BinaryHotPathTag(rawValue: tag) {
+                resolvedLabel = hotPathTag.channelLabel
+            } else if tag == 0 {
+                resolvedLabel = "control"
+            } else if tag == 1 {
+                resolvedLabel = "video"
+            } else {
+                resolvedLabel = nil
+            }
+            guard let label = resolvedLabel, channels[label] == nil else {
+                lock.unlock()
+                logger.warning("Dropping LAN frame with unrecognized or conflicting channel tag \(tag)")
+                return
+            }
             let channel = LANDataChannel(label: label, channelTag: tag, connection: self)
             channels[label] = channel
             channelsByTag[tag] = channel
@@ -630,10 +664,14 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
             lock.unlock()
             return
         }
+        let pendingReconnect = reconnectWorkItem
+        reconnectWorkItem = nil
+        reconnectToken = UUID()
         pendingRemoteEndpoint = (host, port)
         connectAttempt += 1
         let attempt = connectAttempt
         lock.unlock()
+        pendingReconnect?.cancel()
 
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else {
             logger.error("Client connect skipped due to invalid port \(port)")
@@ -651,9 +689,17 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
             return
         }
         let conn = NWConnection(to: endpoint, using: params)
-        lock.lock()
-        connection = conn
-        lock.unlock()
+        let (closedWhilePreparing, previousConnection) = lock.withLock { () -> (Bool, NWConnection?) in
+            guard !isClosed else { return (true, nil) }
+            let previous = connection
+            connection = conn
+            return (false, previous)
+        }
+        if closedWhilePreparing {
+            conn.cancel()
+            return
+        }
+        previousConnection?.cancel()
 
         transitionState(.connecting)
 
@@ -663,15 +709,32 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
             guard let self else { return }
             switch state {
             case .ready:
-                self.lock.lock()
-                self.connectAttempt = 0
-                self.lock.unlock()
+                let (isCurrent, pendingWork) = self.lock.withLock { () -> (Bool, DispatchWorkItem?) in
+                    guard !self.isClosed, self.connection === conn else { return (false, nil) }
+                    self.connectAttempt = 0
+                    let work = self.reconnectWorkItem
+                    self.reconnectWorkItem = nil
+                    self.reconnectToken = UUID()
+                    return (true, work)
+                }
+                pendingWork?.cancel()
+                guard isCurrent else {
+                    conn.cancel()
+                    return
+                }
                 self.transitionState(.connected)
                 self.onConnectionEstablished()
             case .failed(let error):
                 self.logger.error("Client connect failed: \(error.localizedDescription)")
-                self.transitionState(.failed)
-                self.scheduleReconnectIfNeeded(failedConnection: conn)
+                let wasCurrent = self.lock.withLock { () -> Bool in
+                    guard self.connection === conn else { return false }
+                    self.connection = nil
+                    return true
+                }
+                if wasCurrent {
+                    self.transitionState(.failed)
+                    self.scheduleReconnectIfNeeded()
+                }
                 conn.cancel()
             case .waiting(let error):
                 // On LAN with peer-to-peer, .waiting is a normal transient
@@ -679,8 +742,15 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
                 // either transition to .ready or .failed on its own.
                 self.logger.info("Data connection waiting: \(error.localizedDescription)")
             case .cancelled:
-                self.transitionState(.closed)
-                self.scheduleReconnectIfNeeded(failedConnection: conn)
+                let wasCurrent = self.lock.withLock { () -> Bool in
+                    guard self.connection === conn else { return false }
+                    self.connection = nil
+                    return true
+                }
+                if wasCurrent {
+                    self.transitionState(.closed)
+                    self.scheduleReconnectIfNeeded()
+                }
             default:
                 break
             }
@@ -691,26 +761,40 @@ public final class LANPeerConnection: LANTransportSecurityConfigurable, Transpor
         conn.start(queue: connQueue)
     }
 
-    private func scheduleReconnectIfNeeded(failedConnection: NWConnection) {
-        let retryInfo: (host: String, port: UInt16, attempt: Int)?
-        lock.lock()
-        defer { lock.unlock() }
-        guard connection === failedConnection else { return }
-        guard let target = pendingRemoteEndpoint else { return }
-        // Bumped from 3 → 6 attempts.  With exponential backoff this is a
-        // ~16-second budget total, which comfortably rides through brief
-        // Wi-Fi flaps without giving up on the session.
-        guard connectAttempt < 6 else { return }
-        retryInfo = (target.host, target.port, connectAttempt + 1)
+    private func scheduleReconnectIfNeeded() {
+        var previousWorkItem: DispatchWorkItem?
+        var nextSchedule: (delay: Double, item: DispatchWorkItem)?
 
-        // Exponential backoff: 0.5s, 1s, 2s, 4s, 8s (capped).  Previous
-        // fixed 0.5s missed any flap longer than half a second.
-        let delays: [Double] = [0.5, 1.0, 2.0, 4.0, 8.0]
-        let delay = delays[min(connectAttempt, delays.count - 1)]
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, let retryInfo else { return }
-            guard !self.lock.withLock({ self.isClosed }) else { return }
-            self.connectToHost(host: retryInfo.host, port: retryInfo.port)
+        lock.lock()
+        if !isClosed, connection == nil, let target = pendingRemoteEndpoint, connectAttempt < 6 {
+            // Bumped from 3 → 6 attempts. With exponential backoff this is a
+            // ~16-second budget total, which comfortably rides through brief
+            // Wi-Fi flaps without giving up on the session.
+            let delays: [Double] = [0.5, 1.0, 2.0, 4.0, 8.0]
+            let delay = delays[min(connectAttempt, delays.count - 1)]
+            let host = target.host
+            let port = target.port
+            let token = UUID()
+            previousWorkItem = reconnectWorkItem
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let shouldConnect = self.lock.withLock { () -> Bool in
+                    guard !self.isClosed, self.reconnectToken == token else { return false }
+                    self.reconnectWorkItem = nil
+                    return true
+                }
+                guard shouldConnect else { return }
+                self.connectToHost(host: host, port: port)
+            }
+            reconnectToken = token
+            reconnectWorkItem = workItem
+            nextSchedule = (delay, workItem)
+        }
+        lock.unlock()
+
+        previousWorkItem?.cancel()
+        if let nextSchedule {
+            DispatchQueue.global().asyncAfter(deadline: .now() + nextSchedule.delay, execute: nextSchedule.item)
         }
     }
 
@@ -867,6 +951,9 @@ extension LANPeerConnection: PeerConnectionProtocol {
         lock.lock()
         isClosed = true
         let conn = connection
+        let pendingReconnect = reconnectWorkItem
+        reconnectWorkItem = nil
+        reconnectToken = UUID()
         let pending = Array(pendingAcceptedConnections.values)
         let timers = Array(pendingHandshakeTimers.values)
         let l = listener
@@ -882,6 +969,7 @@ extension LANPeerConnection: PeerConnectionProtocol {
         channelsByTag.removeAll()
         lock.unlock()
 
+        pendingReconnect?.cancel()
         for timer in timers { timer.cancel() }
         for ch in chs { ch.transitionState(.closed) }
         for p in pending { p.cancel() }

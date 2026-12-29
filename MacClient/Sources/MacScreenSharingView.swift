@@ -97,6 +97,15 @@ final class MacScreenSharingSessionModel: ObservableObject {
         library.markConnected(id)
     }
 
+    func setViewOnly(_ viewOnly: Bool) {
+        let enforced = viewOnly || !MacDistributionPolicy.allowsRemoteChanges
+        rfbSession.isViewOnly = enforced
+        guard var host = activeHost else { return }
+        guard host.viewOnly != enforced else { return }
+        host.viewOnly = enforced
+        activeHost = library.saveHost(host, password: nil)
+    }
+
     func showClipboardToast(_ message: String) {
         clipboardToast = message
         MacBrand.announce(message)
@@ -125,22 +134,26 @@ final class MacScreenSharingSessionModel: ObservableObject {
 struct MacRFBCanvasView: NSViewRepresentable {
     @ObservedObject var session: RFBClientSession
     var displayMode: DisplayMappingEngine.DisplayMode = .fitDisplay
+    var keepsDisplayShortcutsLocal = true
 
     func makeNSView(context: Context) -> InteractiveRFBNSView {
         let view = InteractiveRFBNSView()
         view.session = session
         view.displayMode = displayMode
+        view.keepsDisplayShortcutsLocal = keepsDisplayShortcutsLocal
         return view
     }
 
     func updateNSView(_ nsView: InteractiveRFBNSView, context: Context) {
         nsView.session = session
         nsView.displayMode = displayMode
+        nsView.keepsDisplayShortcutsLocal = keepsDisplayShortcutsLocal
         nsView.updateFrame(session.latestFrame)
     }
 
     final class InteractiveRFBNSView: NSView {
         weak var session: RFBClientSession?
+        var keepsDisplayShortcutsLocal = true
         var displayMode: DisplayMappingEngine.DisplayMode = .fitDisplay {
             didSet {
                 guard oldValue != displayMode else { return }
@@ -422,7 +435,7 @@ struct MacRFBCanvasView: NSViewRepresentable {
                   !RemoteKeyEquivalentPolicy.staysLocal(
                       characters: event.charactersIgnoringModifiers ?? "",
                       modifiers: event.modifierFlags,
-                      keepsDisplayShortcutsLocal: false
+                      keepsDisplayShortcutsLocal: keepsDisplayShortcutsLocal
                   ) else { return false }
             keyDown(with: event)
             keyUp(with: event)
@@ -517,12 +530,17 @@ struct MacScreenSharingRemoteView: View {
             Color.black.ignoresSafeArea()
 
             if case .connected = session.state {
-                MacRFBCanvasView(session: session, displayMode: displayMode)
+                MacRFBCanvasView(
+                    session: session,
+                    displayMode: displayMode,
+                    keepsDisplayShortcutsLocal: preferences.keepsDisplayShortcutsLocal
+                )
             } else {
                 statusOverlay
             }
         }
         .focusedSceneValue(\.remoteDisplayMode, $preferences.displayModeRaw)
+        .focusedSceneValue(\.keepsDisplayShortcutsLocal, preferences.keepsDisplayShortcutsLocal)
         .focusedSceneValue(\.sessionActions, MacSessionFocusedActions(
             canScreenshot: session.latestFrame != nil,
             captureScreenshot: captureScreenshot
@@ -635,7 +653,10 @@ struct MacScreenSharingRemoteView: View {
             sourceTitle: "Desktop",
             sourceSymbol: "display",
             displayModeRaw: $preferences.displayModeRaw,
-            viewOnly: $session.isViewOnly,
+            viewOnly: Binding(
+                get: { effectiveViewOnly },
+                set: { model.setViewOnly($0) }
+            ),
             showsStats: $showsStats,
             quickActionID: $preferences.quickActionID,
             actions: sessionActions,
@@ -700,7 +721,9 @@ struct MacScreenSharingRemoteView: View {
         }))
         actions.append(.init(id: "pasteClipboard", title: "Paste on Remote Mac", symbol: "doc.on.clipboard.fill",
                              section: .clipboard, enabled: canSend, perform: { sendClipboard(thenPaste: true) }))
-        if !model.currentPassword.isEmpty && model.activeHost?.authMode == .macAccount {
+        if MacUnlockCredentialStore.canAuthenticateDeviceOwner,
+           !model.currentPassword.isEmpty,
+           model.activeHost?.authMode == .macAccount {
             actions.append(.init(id: "unlockMac", title: "Unlock with \(MacUnlockCredentialStore.currentBiometry.displayName)…",
                                  symbol: "lock.open", section: .remoteMac, enabled: canSend,
                                  perform: { confirmBiometricUnlock = true }))
@@ -777,12 +800,21 @@ struct MacScreenSharingRemoteView: View {
         }
     }
 
+    private func screenshotFileName() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let stamp = formatter.string(from: Date())
+        let rawHost = model.activeHost?.displayName ?? ""
+        let host = rawHost.isEmpty ? "" : " — \(MacRemoteSessionView.sanitizeFileNameComponent(rawHost))"
+        return "Vamp Screen Sharing Screenshot\(host) \(stamp).png"
+    }
+
     private func captureScreenshot() {
         guard let cgImage = session.latestFrame else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "Vamp Screen Sharing Screenshot.png"
+        panel.nameFieldStringValue = screenshotFileName()
         panel.title = "Save Screenshot"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }

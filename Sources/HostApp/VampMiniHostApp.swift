@@ -178,6 +178,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
                         await environment.startRuntimeIfNeeded()
                     }
                 } else {
+                    ageGate.setRequiresBlockingCheck(false)
                     await environment.startRuntimeIfNeeded()
                 }
             }
@@ -318,7 +319,7 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
             context.fillPath(using: .evenOdd)
             return true
         }
-        image.accessibilityDescription = phase == .error ? "\(VampProductIdentity.syncName) needs attention" : "\(VampProductIdentity.syncName)"
+        image.accessibilityDescription = phase == .error ? String(localized: "\(VampProductIdentity.syncName) needs attention") : "\(VampProductIdentity.syncName)"
         image.isTemplate = true
         return image
     }
@@ -409,10 +410,10 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
 
         addSection("Pairing", to: menu)
         addMenuItem("Copy Address", symbol: "network",
-                    subtitle: localIPv4AddressForPairing().map { "\($0):\(RemoteDesktopConstants.defaultSignalingPort)" },
+                    subtitle: localIPv4AddressForPairing().map { vampSyncMenuLeftToRight("\($0):\(RemoteDesktopConstants.defaultSignalingPort)") },
                     action: #selector(copyPairingAddress), to: menu)
         addMenuItem("Copy Fingerprint", symbol: "checkmark.shield",
-                    subtitle: (environment?.hostIdentity.publicKeyFingerprint).map { vampSyncMenuChunks($0).prefix(3).joined(separator: " ") + " …" },
+                    subtitle: (environment?.hostIdentity.publicKeyFingerprint).map { vampSyncMenuLeftToRight(vampSyncMenuChunks($0).prefix(3).joined(separator: " ") + " …") },
                     action: #selector(copyHostFingerprint), to: menu)
 
         addSection("Access", to: menu)
@@ -426,13 +427,13 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         // Terminal Mode is carried over from an older Vamp Host install, so it can be on without
         // anything in this app saying so. Show it, and let it be switched.
         if environment?.runtimePolicy.supportsTerminalSessions == true {
-            addMenuItem("Terminal Mode", symbol: "terminal", subtitle: "Safari terminal and Chat",
+            addMenuItem("Terminal Mode", symbol: "terminal", subtitle: String(localized: "Safari terminal and Chat"),
                         action: #selector(toggleTerminalMode), to: menu)
                 .state = environment?.terminalModeEnabled == true ? .on : .off
         }
         // Apps that predate the signed key exchange send their session token unsealed. Accepted by
         // default so no installed app stops working; switch off once every device is updated.
-        addMenuItem("Allow Older Vamp Apps", symbol: "clock.arrow.circlepath", subtitle: "Accepts an unsealed token",
+        addMenuItem("Allow Older Vamp Apps", symbol: "clock.arrow.circlepath", subtitle: String(localized: "Accepts an unsealed token"),
                     action: #selector(toggleLegacyClients), to: menu)
             .state = HostSessionTokenPolicy.acceptsLegacyPlaintextToken ? .on : .off
         menu.addItem(.separator())
@@ -446,30 +447,30 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
         return menu
     }
 
-    private func addSection(_ title: String, to menu: NSMenu) {
+    private func addSection(_ title: LocalizedStringResource, to menu: NSMenu) {
         menu.addItem(.separator())
-        if #available(macOS 14.0, *) { menu.addItem(.sectionHeader(title: title)) }
+        if #available(macOS 14.0, *) { menu.addItem(.sectionHeader(title: String(localized: title))) }
     }
 
     /// Subtitles need macOS 14.4 and badges macOS 14; older systems show the title alone.
     @discardableResult
     private func addMenuItem(
-        _ title: String,
+        _ title: LocalizedStringResource,
         symbol: String,
         subtitle: String? = nil,
-        badge: String? = nil,
+        badge: LocalizedStringResource? = nil,
         action: Selector,
         keyEquivalent: String = "",
         to menu: NSMenu
     ) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        let item = NSMenuItem(title: String(localized: title), action: action, keyEquivalent: keyEquivalent)
         item.target = self
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         #if compiler(>=6.4) // macOS 27 SDK: menu icons are hidden unless asked for.
         if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
         #endif
         if #available(macOS 14.4, *) { item.subtitle = subtitle }
-        if #available(macOS 14.0, *), let badge { item.badge = NSMenuItemBadge(string: badge) }
+        if #available(macOS 14.0, *), let badge { item.badge = NSMenuItemBadge(string: String(localized: badge)) }
         menu.addItem(item)
         return item
     }
@@ -480,16 +481,16 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     }
 
     private var statusMenuTitle: String {
-        guard let environment else { return "Starting" }
-        if environment.pendingTrustPrompt != nil { return "Pairing approval required" }
-        if environment.fileTransferStore.pendingPrompt != nil { return "File transfer approval required" }
-        if let blocker = environment.permissionsViewModel.blockers.first { return "\(blocker.title) required" }
+        guard let environment else { return String(localized: "Starting") }
+        if environment.pendingTrustPrompt != nil { return String(localized: "Pairing approval required") }
+        if environment.fileTransferStore.pendingPrompt != nil { return String(localized: "File transfer approval required") }
+        if let blocker = environment.permissionsViewModel.blockers.first { return String(localized: "\(blocker.localizedTitle) required") }
         switch environment.sessionCoordinator.phase {
-        case .streaming: return "Connected"
-        case .advertising, .awaitingClient: return "Ready"
-        case .error: return "Needs attention"
-        case .idle: return "Stopped"
-        default: return "Starting"
+        case .streaming: return String(localized: "Connected")
+        case .advertising, .awaitingClient: return String(localized: "Ready")
+        case .error: return String(localized: "Needs attention")
+        case .idle: return String(localized: "Stopped")
+        default: return String(localized: "Starting")
         }
     }
 
@@ -525,8 +526,9 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
 
     private func stopRuntimeWithConfirmation() {
         guard let environment else { return }
-        guard confirmEndingClientSession(verb: "Stop") else { return }
-        Task { await environment.stopRuntime() }
+        confirmEndingClientSession(restarting: false) {
+            Task { await environment.stopRuntime() }
+        }
     }
 
     private func restartRuntimeWithConfirmation() {
@@ -535,10 +537,11 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
             openPopover()
             return
         }
-        guard confirmEndingClientSession(verb: "Restart") else { return }
-        Task {
-            await environment.stopRuntime()
-            await environment.startRuntimeIfNeeded()
+        confirmEndingClientSession(restarting: true) {
+            Task {
+                await environment.stopRuntime()
+                await environment.startRuntimeIfNeeded()
+            }
         }
     }
 
@@ -558,15 +561,26 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     }
 
     /// Stopping or restarting while a device is connected ends its session, so ask first.
-    private func confirmEndingClientSession(verb: String) -> Bool {
-        guard let environment, environment.sessionCoordinator.connectedClientName != nil else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "\(verb) Vamp Sync?"
-        alert.informativeText = "The connected device will be disconnected."
-        alert.addButton(withTitle: verb)
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+    private func confirmEndingClientSession(restarting: Bool, onConfirm: @escaping () -> Void) {
+        guard let environment, environment.sessionCoordinator.connectedClientName != nil else {
+            onConfirm()
+            return
+        }
+        let hasTerminals = environment.runtimePolicy.supportsTerminalSessions && environment.terminalModeEnabled
+        DispatchQueue.main.async {
+            activateVampSyncForModalAlert()
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = restarting ? String(localized: "Restart Vamp Sync?") : String(localized: "Stop Vamp Sync?")
+            alert.informativeText = hasTerminals
+                ? String(localized: "The connected device will be disconnected, and any running terminal sessions or agents will exit.")
+                : String(localized: "The connected device will be disconnected.")
+            alert.addButton(withTitle: restarting ? String(localized: "Restart Host") : String(localized: "Stop Host"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            if alert.runModal() == .alertFirstButtonReturn {
+                onConfirm()
+            }
+        }
     }
 
     @objc private func toggleLegacyClients() {
@@ -582,14 +596,17 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
             environment.setTerminalModeEnabled(false)
             return
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Turn on Terminal Mode?"
-        alert.informativeText = "Paired devices, and the Safari terminal on this Mac's Tailscale address, will be able to open shells and run coding agents as you. Only turn it on if you use them."
-        alert.addButton(withTitle: "Turn On")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        environment.setTerminalModeEnabled(true)
+        DispatchQueue.main.async {
+            activateVampSyncForModalAlert()
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = String(localized: "Turn on Terminal Mode?")
+            alert.informativeText = String(localized: "Paired devices, and the Safari terminal on this Mac's Tailscale address, will be able to open shells and run coding agents as you. Only turn it on if you use them.")
+            alert.addButton(withTitle: String(localized: "Turn On"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            environment.setTerminalModeEnabled(true)
+        }
     }
 
     @objc private func copyPairingAddress() {
@@ -653,6 +670,17 @@ private final class VampMiniHostAppDelegate: NSObject, NSApplicationDelegate, NS
     }
 }
 
+private extension FriendlyPermissionStatus {
+    /// The permission service names these in English; the panel uses the app's translation.
+    var localizedTitle: String {
+        switch kind {
+        case .screenRecording: String(localized: "Screen Recording")
+        case .accessibility: String(localized: "Accessibility")
+        default: title
+        }
+    }
+}
+
 private enum VampSyncAppearance: String, CaseIterable, Identifiable {
     case system
     case light
@@ -660,7 +688,7 @@ private enum VampSyncAppearance: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    var title: LocalizedStringResource {
         switch self {
         case .system: "System"
         case .light: "Light"
@@ -890,15 +918,15 @@ private struct VampSyncCompanionPopover: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await permissionsViewModel.refresh(requestOSPromptIfNeeded: false) }
         }
-        .onChange(of: environment.pendingTrustPrompt?.id) { promptID in
+        .vampSyncOnChange(of: environment.pendingTrustPrompt?.id) { promptID in
             if promptID != nil { page = .home }
             Task { await refreshPeers() }
         }
-        .onChange(of: fileTransferStore.pendingPrompt?.id) { promptID in
+        .vampSyncOnChange(of: fileTransferStore.pendingPrompt?.id) { promptID in
             if promptID != nil { page = .home }
         }
         // An approved device is saved after its prompt closes, once the session starts.
-        .onChange(of: sessionCoordinator.phase) { _ in
+        .vampSyncOnChange(of: sessionCoordinator.phase) { _ in
             Task { await refreshPeers() }
         }
         .alert("Device update failed", isPresented: Binding(
@@ -907,7 +935,7 @@ private struct VampSyncCompanionPopover: View {
         )) {
             Button("OK", role: .cancel) { deviceManagementError = nil }
         } message: {
-            Text(deviceManagementError ?? "Please try again.")
+            Text(deviceManagementError ?? String(localized: "Please try again."))
         }
     }
 
@@ -956,7 +984,7 @@ private struct VampSyncCompanionPopover: View {
             VampSyncMenuDivider()
             if isRuntimeActive { pairSection }
             #if VAMP_APP_STORE
-            VampSyncMenuRow(label: "Compare editions", value: "View Only") {
+            VampSyncMenuRow(label: "Compare editions", value: String(localized: "View Only")) {
                 NSWorkspace.shared.open(VampProductLinks.syncEditions)
             }
             #endif
@@ -984,7 +1012,7 @@ private struct VampSyncCompanionPopover: View {
             page = .diagnostics
         }
         if isClientAttached && !environment.runtimePolicy.isSandboxedDistribution && fileTransferSettings.isEnabled {
-            VampSyncMenuRow(label: "Send file…", value: "to device") {
+            VampSyncMenuRow(label: "Send file…", value: String(localized: "to device")) {
                 Task { @MainActor in
                     await environment.sendFileToConnectedClient()
                 }
@@ -1057,7 +1085,7 @@ private struct VampSyncCompanionPopover: View {
                             .font(VampSyncMenuFont.text(12))
                             .foregroundStyle(palette.secondary)
                     case .completed(let detail):
-                        Text(detail.isEmpty ? "Sent" : detail)
+                        Text(detail.isEmpty ? String(localized: "Sent") : detail)
                             .font(VampSyncMenuFont.text(12))
                             .foregroundStyle(palette.secondary)
                     case .canceled:
@@ -1098,7 +1126,7 @@ private struct VampSyncCompanionPopover: View {
                     let pct = incoming.totalBytes > 0
                         ? Int((Double(incoming.transferredBytes) / Double(incoming.totalBytes) * 100).rounded())
                         : 0
-                    Text(incoming.detail ?? "Receiving · \(pct)%")
+                    Text(incoming.detail ?? String(localized: "Receiving · \(pct)%"))
                         .font(VampSyncMenuFont.text(12))
                         .foregroundStyle(palette.secondary)
                         .lineLimit(1)
@@ -1175,11 +1203,11 @@ private struct VampSyncCompanionPopover: View {
     }
 
     private var networkValue: String {
-        pairingNetwork == .tailscale ? "Tailscale" : "Local Wi-Fi"
+        pairingNetwork == .tailscale ? "Tailscale" : String(localized: "Local Wi-Fi")
     }
 
     private var pairedDevicesValue: String {
-        trustedPeers.isEmpty ? "None" : "\(trustedPeers.count)"
+        trustedPeers.isEmpty ? String(localized: "None") : trustedPeers.count.formatted()
     }
 
     /// Extra row directly under the header hairline whenever the host is not
@@ -1254,7 +1282,7 @@ private struct VampSyncCompanionPopover: View {
             if let pairingLink {
                 HostBrowserPairingQRCode(
                     pairingURL: pairingLink,
-                    accessibilityLabel: "QR code for \(VampProductIdentity.streamName) pairing",
+                    accessibilityLabel: String(localized: "QR code for \(VampProductIdentity.streamName) pairing"),
                     size: VampSyncMenuMetrics.qrCode,
                     margin: 0
                 )
@@ -1274,11 +1302,11 @@ private struct VampSyncCompanionPopover: View {
     /// wrong with the network when no address can be handed out.
     private var pairNotice: String? {
         let fingerprint = environment.hostIdentity.publicKeyFingerprint
-        if copiedValue == pairingLink { return "Pairing link copied" }
-        if let pairingAddress, copiedValue == pairingAddress { return "Address copied" }
-        if copiedValue == fingerprint { return "Fingerprint copied" }
+        if copiedValue == pairingLink { return String(localized: "Pairing link copied") }
+        if let pairingAddress, copiedValue == pairingAddress { return String(localized: "Address copied") }
+        if copiedValue == fingerprint { return String(localized: "Fingerprint copied") }
         if pairingAddress == nil, pairingNetwork == .tailscale, tailscaleInfo == nil {
-            return "Tailscale is not connected."
+            return String(localized: "Tailscale is not connected.")
         }
         return nil
     }
@@ -1380,7 +1408,7 @@ private struct VampSyncCompanionPopover: View {
                 if index > 0 { VampSyncMenuDivider() }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text(status.title)
+                        Text(status.localizedTitle)
                             .font(VampSyncMenuFont.text(14))
                             .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
                         Spacer(minLength: 8)
@@ -1411,7 +1439,7 @@ private struct VampSyncCompanionPopover: View {
             VampSyncMenuDivider()
             accessToggleRow(
                 title: "Open at Login",
-                detail: environment.startAtLoginErrorMessage ?? "Keeps this Mac reachable after a restart, once you log in.",
+                detail: environment.startAtLoginErrorMessage.map { Text($0) } ?? Text("Keeps this Mac reachable after a restart, once you log in."),
                 isOn: Binding(
                     get: { environment.startAtLoginEnabled },
                     set: { environment.setStartAtLogin($0) }
@@ -1423,7 +1451,7 @@ private struct VampSyncCompanionPopover: View {
                 VampSyncMenuDivider()
                 accessToggleRow(
                     title: "Terminal Mode",
-                    detail: "Allow remote shells, agent prompts, and browser terminal control.",
+                    detail: Text("Allow remote shells, agent prompts, and browser terminal control."),
                     isOn: terminalModeBinding
                 )
                 .help("Terminal Mode carries over from an older Vamp Host install, so it can be on without anything saying so.")
@@ -1433,7 +1461,7 @@ private struct VampSyncCompanionPopover: View {
                 VampSyncMenuDivider()
                 accessToggleRow(
                     title: "Remote Unlock",
-                    detail: "Let a paired device unlock this Mac with your login password. Passwords are never stored on this Mac.",
+                    detail: Text("Let a paired device unlock this Mac with your login password. Passwords are never stored on this Mac."),
                     isOn: $remoteUnlockEnabled
                 )
             }
@@ -1442,7 +1470,7 @@ private struct VampSyncCompanionPopover: View {
                 VampSyncMenuDivider()
                 accessToggleRow(
                     title: "Lid-Closed Virtual Display",
-                    detail: "Creates a 1080p HiDPI virtual display and keeps this Mac awake so you can close the lid and keep streaming.",
+                    detail: Text("Creates a 1080p HiDPI virtual display and keeps this Mac awake so you can close the lid and keep streaming."),
                     isOn: Binding(
                         get: { environment.clamshellVirtualDisplayEnabled },
                         set: { environment.setClamshellVirtualDisplayEnabled($0) }
@@ -1464,14 +1492,14 @@ private struct VampSyncCompanionPopover: View {
                 VampSyncMenuDivider()
                 accessToggleRow(
                     title: "File Transfer",
-                    detail: "Allow paired devices to send and receive files during a session.",
+                    detail: Text("Allow paired devices to send and receive files during a session."),
                     isOn: $fileTransferSettings.isEnabled
                 )
                 if fileTransferSettings.isEnabled {
                     VampSyncMenuDivider()
                     accessToggleRow(
                         title: "Confirm Incoming Files",
-                        detail: "Ask before saving a file from a paired device. Turn off to save directly.",
+                        detail: Text("Ask before saving a file from a paired device. Turn off to save directly."),
                         isOn: $fileTransferSettings.requireConfirmation
                     )
                     VampSyncMenuDivider()
@@ -1508,10 +1536,10 @@ private struct VampSyncCompanionPopover: View {
             if let info = tailscaleInfo {
                 return info.ipAddress
             }
-            return "Disconnected"
+            return String(localized: "Disconnected")
         }()
         let streamText: String = {
-            let codec = enc.configuredCodec?.rawValue.uppercased() ?? "Idle"
+            let codec = enc.configuredCodec?.rawValue.uppercased() ?? String(localized: "Idle")
             let fps = framesPerSecond.map { "\($0) fps" } ?? "—"
             return "\(codec) · \(fps)"
         }()
@@ -1519,7 +1547,7 @@ private struct VampSyncCompanionPopover: View {
             if let stats = latency.captureToEncode {
                 return String(format: "p50 %.1f ms · p95 %.1f ms", stats.p50Ms, stats.p95Ms)
             }
-            return "No samples yet"
+            return String(localized: "No samples yet")
         }()
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -1556,7 +1584,7 @@ private struct VampSyncCompanionPopover: View {
         }
     }
 
-    private func diagnosticInfoRow(label: String, value: String) -> some View {
+    private func diagnosticInfoRow(label: LocalizedStringResource, value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .font(VampSyncMenuFont.text(12))
@@ -1583,10 +1611,10 @@ private struct VampSyncCompanionPopover: View {
             Task { @MainActor in
                 do {
                     let exportedURL = try await environment.exportSupportBundle(to: directory)
-                    diagnosticsExportStatus = "Saved \(exportedURL.lastPathComponent)"
+                    diagnosticsExportStatus = String(localized: "Saved \(exportedURL.lastPathComponent)")
                     NSWorkspace.shared.activateFileViewerSelecting([exportedURL])
                 } catch {
-                    diagnosticsExportStatus = "Export failed: \(error.localizedDescription)"
+                    diagnosticsExportStatus = String(localized: "Export failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -1616,32 +1644,35 @@ private struct VampSyncCompanionPopover: View {
                     environment.setTerminalModeEnabled(false)
                     return
                 }
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "Turn on Terminal Mode?"
-                alert.informativeText = "Paired devices, and the Safari terminal on this Mac's Tailscale address, will be able to open shells and run coding agents as you. Only turn it on if you use them."
-                alert.addButton(withTitle: "Turn On")
-                alert.addButton(withTitle: "Cancel")
-                if alert.runModal() == .alertFirstButtonReturn {
-                    environment.setTerminalModeEnabled(true)
+                DispatchQueue.main.async {
+                    activateVampSyncForModalAlert()
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = String(localized: "Turn on Terminal Mode?")
+                    alert.informativeText = String(localized: "Paired devices, and the Safari terminal on this Mac's Tailscale address, will be able to open shells and run coding agents as you. Only turn it on if you use them.")
+                    alert.addButton(withTitle: String(localized: "Turn On"))
+                    alert.addButton(withTitle: String(localized: "Cancel"))
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        environment.setTerminalModeEnabled(true)
+                    }
                 }
             }
         )
     }
 
-    private func accessToggleRow(title: String, detail: String, isOn: Binding<Bool>) -> some View {
+    private func accessToggleRow(title: LocalizedStringResource, detail: Text, isOn: Binding<Bool>) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(VampSyncMenuFont.text(14))
                     .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
-                Text(detail)
+                detail
                     .font(VampSyncMenuFont.text(12))
                     .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Toggle(title, isOn: isOn)
+            Toggle(isOn: isOn) { Text(title) }
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.mini)
@@ -1716,7 +1747,7 @@ private struct VampSyncCompanionPopover: View {
     @ViewBuilder private var appearancePicker: some View {
         let picker = Picker("Appearance", selection: $appearance) {
             ForEach(VampSyncAppearance.allCases) { option in
-                Label(option.title, systemImage: option.systemImage).tag(option)
+                Label { Text(option.title) } icon: { Image(systemName: option.systemImage) }.tag(option)
             }
         }
         if #available(macOS 14.0, *) { picker.pickerStyle(.palette) } else { picker.pickerStyle(.inline) }
@@ -1732,12 +1763,12 @@ private struct VampSyncCompanionPopover: View {
     private var buildLabel: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        return "v\(version) · build \(build) · \(trustedPeers.count) trusted"
+        return String(localized: "v\(version) · build \(build) · \(trustedPeers.count) trusted")
     }
 
     // MARK: Status presentation
 
-    private var statusLabel: String {
+    private var statusLabel: LocalizedStringResource {
         switch state {
         case .ready: "Ready"
         case .connected: "Connected"
@@ -1760,19 +1791,19 @@ private struct VampSyncCompanionPopover: View {
         // No network name here: Tailscale running does not mean this device came in through it.
         let rate = framesPerSecond.map { " · \($0) fps" } ?? ""
         switch state {
-        case .ready: return "Ready"
-        case .stopped: return "Offline"
-        case .starting: return "Starting…"
+        case .ready: return String(localized: "Ready")
+        case .stopped: return String(localized: "Offline")
+        case .starting: return String(localized: "Starting…")
         case .connected(let client): return client + rate
         case .streaming(let application, let client): return "\(client) · \(application)\(rate)"
-        case .permissionMissing(let permission): return "\(permission) required"
+        case .permissionMissing(let permission): return String(localized: "\(permission) required")
         case .error(let message): return message
         }
     }
 
     private var state: VampSyncCompanionState {
         if sessionCoordinator.phase == .error {
-            return .error(sessionCoordinator.errorMessage ?? "\(VampProductIdentity.syncName) could not start.")
+            return .error(sessionCoordinator.errorMessage ?? String(localized: "\(VampProductIdentity.syncName) could not start."))
         }
         if let application = sessionCoordinator.activeApplicationName {
             return .streaming(
@@ -1784,7 +1815,7 @@ private struct VampSyncCompanionPopover: View {
             return .connected(client: sessionCoordinator.connectedClientName ?? "\(VampProductIdentity.streamName)")
         }
         if let blocker = permissionsViewModel.blockers.first {
-            return .permissionMissing(blocker.title)
+            return .permissionMissing(blocker.localizedTitle)
         }
         switch sessionCoordinator.phase {
         case .idle: return .stopped
@@ -1821,42 +1852,58 @@ private struct VampSyncCompanionPopover: View {
         Task { await environment.startRuntimeIfNeeded() }
     }
 
-    private func confirmEndingClient(verb: String) -> Bool {
-        guard sessionCoordinator.connectedClientName != nil else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "\(verb) Vamp Sync?"
-        alert.informativeText = "The connected device will be disconnected."
-        alert.addButton(withTitle: verb)
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+    private func confirmEndingClient(restarting: Bool, onConfirm: @escaping () -> Void) {
+        guard sessionCoordinator.connectedClientName != nil else {
+            onConfirm()
+            return
+        }
+        let hasTerminals = environment.runtimePolicy.supportsTerminalSessions && environment.terminalModeEnabled
+        DispatchQueue.main.async {
+            activateVampSyncForModalAlert()
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = restarting ? String(localized: "Restart Vamp Sync?") : String(localized: "Stop Vamp Sync?")
+            alert.informativeText = hasTerminals
+                ? String(localized: "The connected device will be disconnected, and any running terminal sessions or agents will exit.")
+                : String(localized: "The connected device will be disconnected.")
+            alert.addButton(withTitle: restarting ? String(localized: "Restart Host") : String(localized: "Stop Host"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            if alert.runModal() == .alertFirstButtonReturn {
+                onConfirm()
+            }
+        }
     }
 
     /// Stopping or restarting while a client is connected ends its session; confirm via NSAlert
-    /// so dismissing the transient popover cannot cancel the dialog.
+    /// deferred off the popover/menu interaction so the dialog never stalls or hides behind windows.
     private func stop() {
-        guard confirmEndingClient(verb: "Stop") else { return }
-        Task { await environment.stopRuntime() }
+        confirmEndingClient(restarting: false) {
+            Task { await environment.stopRuntime() }
+        }
     }
 
     private func restart() {
         guard !(ageGate.isPendingInitialCheck || ageGate.isBlocked) else { return }
-        guard confirmEndingClient(verb: "Restart") else { return }
-        Task {
-            await environment.stopRuntime()
-            await environment.startRuntimeIfNeeded()
+        confirmEndingClient(restarting: true) {
+            Task {
+                await environment.stopRuntime()
+                await environment.startRuntimeIfNeeded()
+            }
         }
     }
 
     private func confirmRevoke(_ peer: TrustedPeer) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Revoke \(peer.displayName)?"
-        alert.informativeText = "It is disconnected now and must be approved again before it can reconnect."
-        alert.addButton(withTitle: "Revoke")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        revoke(peer)
+        DispatchQueue.main.async {
+            activateVampSyncForModalAlert()
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = String(localized: "Revoke \(peer.displayName)?")
+            alert.informativeText = String(localized: "It is disconnected now and must be approved again before it can reconnect.")
+            alert.addButton(withTitle: String(localized: "Revoke"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            revoke(peer)
+        }
     }
 
     private func copy(_ value: String) {
@@ -1908,7 +1955,7 @@ private struct VampSyncCompanionPopover: View {
                 try await sessionCoordinator.revokePeer(peer, store: environment.trustedPeerStore)
                 await refreshPeers()
             } catch {
-                deviceManagementError = "Could not revoke this device: \(error.localizedDescription)"
+                deviceManagementError = String(localized: "Could not revoke this device: \(error.localizedDescription)")
             }
         }
     }
@@ -1920,7 +1967,7 @@ private struct VampSyncCompanionPopover: View {
                 try await store.removePeer(id: peer.id)
                 await refreshPeers()
             } catch {
-                deviceManagementError = "Could not reset this device for pairing: \(error.localizedDescription)"
+                deviceManagementError = String(localized: "Could not reset this device for pairing: \(error.localizedDescription)")
             }
         }
     }
@@ -1946,13 +1993,13 @@ private struct VampSyncCompanionPopover: View {
 
 /// Pushed-page header: back chevron, title, optional trailing control.
 private struct VampSyncMenuPageHeader<Trailing: View>: View {
-    let title: String
+    let title: LocalizedStringResource
     let onBack: () -> Void
     @ViewBuilder let trailing: Trailing
     @Environment(\.colorScheme) private var colorScheme
 
     init(
-        title: String,
+        title: LocalizedStringResource,
         onBack: @escaping () -> Void,
         @ViewBuilder trailing: () -> Trailing
     ) {
@@ -1964,7 +2011,7 @@ private struct VampSyncMenuPageHeader<Trailing: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             Button(action: onBack) {
-                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.backward")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
                     .frame(width: 24, height: 24)
@@ -1986,7 +2033,7 @@ private struct VampSyncMenuPageHeader<Trailing: View>: View {
 }
 
 extension VampSyncMenuPageHeader where Trailing == EmptyView {
-    init(title: String, onBack: @escaping () -> Void) {
+    init(title: LocalizedStringResource, onBack: @escaping () -> Void) {
         self.init(title: title, onBack: onBack) { EmptyView() }
     }
 }
@@ -1995,7 +2042,7 @@ extension VampSyncMenuPageHeader where Trailing == EmptyView {
 /// its confirmation: revoking is destructive, pairing again resets the record.
 private struct VampSyncMenuDeviceRow: View {
     let peer: TrustedPeer
-    let actionTitle: String
+    let actionTitle: LocalizedStringResource
     let isDestructive: Bool
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -2007,14 +2054,15 @@ private struct VampSyncMenuDeviceRow: View {
                     .font(VampSyncMenuFont.text(14, .semibold))
                     .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
                     .lineLimit(1)
-                Text(peer.fingerprint)
+                Text(vampSyncMenuLeftToRight(peer.fingerprint))
                     .font(VampSyncMenuFont.mono(11))
                     .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .environment(\.layoutDirection, .leftToRight)
             }
             Spacer(minLength: 8)
-            Button(actionTitle, action: action)
+            Button(action: action) { Text(actionTitle).fixedSize() }
                 .buttonStyle(.plain)
                 .font(VampSyncMenuFont.text(13))
                 .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).primary)
@@ -2027,6 +2075,16 @@ private struct VampSyncMenuDeviceRow: View {
         .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
         .frame(minHeight: 28)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Brings the menu-bar host to the foreground before running a modal NSAlert.
+@MainActor
+private func activateVampSyncForModalAlert() {
+    if #available(macOS 14.0, *) {
+        NSApp.activate()
+    } else {
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
 

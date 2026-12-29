@@ -616,6 +616,7 @@ final class HostSessionCoordinator: ObservableObject {
         webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: nil)
         webRTCSessionManager.usesControlChannelAuthV2 = false
         webRTCSessionManager.usesBinaryHotPathFraming = false
+        webRTCSessionManager.preferQUICTransport = false
         await captureEngine.stopCapture()
         captureEngine.setAudioReceiver(nil)
         #if os(macOS)
@@ -941,16 +942,16 @@ final class HostSessionCoordinator: ObservableObject {
             fecEnabled: false
         )
         webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: sessionTokenHex)
-        // Direction-bound v2 control MACs and binary hot-path framing only when the client
-        // advertised them in the signed offer. Legacy plaintext peers keep v1 JSON envelopes.
-        let clientCaps = offer.clientCapabilities ?? []
-        webRTCSessionManager.usesControlChannelAuthV2 = clientCaps.contains(.supportsControlAuthV2)
+        // Direction-bound v2 control MACs, binary hot-path framing, and QUIC only when
+        // both host and client negotiated them in the signed offer. Legacy plaintext peers
+        // keep v1 JSON envelopes and TCP transport.
+        let negotiated = negotiatedCapabilities
+        webRTCSessionManager.usesControlChannelAuthV2 = negotiated.supportsControlAuthV2
             && !sessionToken.isLegacyPlaintext
-        webRTCSessionManager.usesBinaryHotPathFraming = clientCaps.contains(.supportsBinaryFraming)
+        webRTCSessionManager.usesBinaryHotPathFraming = negotiated.supportsBinaryFraming
             && !sessionToken.isLegacyPlaintext
-        // Only offer QUIC when the client's signed offer explicitly advertises it; older
-        // clients receive the normal v1 TCP descriptor. QUIC itself falls back per-answer.
-        webRTCSessionManager.preferQUICTransport = clientCaps.contains(.supportsQUICTransport)
+        // QUIC itself falls back per-answer when unavailable.
+        webRTCSessionManager.preferQUICTransport = negotiated.supportsQUICTransport
             && !sessionToken.isLegacyPlaintext
         // Set only now that this offer owns the session: releasing the previous device's session
         // above clears the flag, and an offer declined above must not change it for that device.
@@ -2159,6 +2160,7 @@ final class HostSessionCoordinator: ObservableObject {
         webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: nil)
         webRTCSessionManager.usesControlChannelAuthV2 = false
         webRTCSessionManager.usesBinaryHotPathFraming = false
+        webRTCSessionManager.preferQUICTransport = false
 
         // Drop stale signaling connection so the next client can attach cleanly. A
         // takeover keeps it: the new device's offer arrived on it.
@@ -3167,7 +3169,11 @@ extension HostSessionCoordinator {
         guard applicationRegistry.streamableWindow(forPID: application.processIdentifier) != nil else {
             return
         }
-        application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        if #available(macOS 14.0, *) {
+            application.activate(options: .activateAllWindows)
+        } else {
+            application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        }
         let axApp = AXUIElementCreateApplication(application.processIdentifier)
         var windowsRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
@@ -3427,7 +3433,11 @@ extension HostSessionCoordinator {
         for application: NSRunningApplication,
         bundleID: String
     ) {
-        application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        if #available(macOS 14.0, *) {
+            application.activate(options: .activateAllWindows)
+        } else {
+            application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        }
 
         // Finder is always running and its desktop is not a streamable normal window. Opening
         // the user's home folder is the supported way to make Finder present a real window;

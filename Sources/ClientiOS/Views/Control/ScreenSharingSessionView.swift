@@ -1393,10 +1393,10 @@ struct ScreenSharingSessionView: View {
                     } label: {
                         Text("Send")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(ControlDesign.ink)
+                            .foregroundStyle(ControlDesign.chrome)
                             .padding(.horizontal, 12)
                             .frame(minHeight: 34)
-                            .controlButtonGlass()
+                            .controlButtonGlass(shade: 0.48)
                             .controlHitTarget()
                     }
                     .buttonStyle(ControlPressStyle())

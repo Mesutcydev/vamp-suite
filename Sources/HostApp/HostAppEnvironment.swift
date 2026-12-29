@@ -150,6 +150,8 @@ final class HostAppEnvironment: ObservableObject {
 
     private var trustPromptContinuation: CheckedContinuation<Bool, Never>?
     private var cancellables: Set<AnyCancellable> = []
+    private var tailscaleProbeTask: Task<TailscaleConnectionInfo?, Never>?
+    private var tailscaleProbeGeneration: UInt64 = 0
     #if os(macOS)
     private let launchAtLoginManager = HostLaunchAtLoginManager()
     nonisolated(unsafe) private var sleepObserver: NSObjectProtocol?
@@ -544,17 +546,41 @@ final class HostAppEnvironment: ObservableObject {
                         lastSequence: terminal.lastSequence
                     )
                 }
+                let lastJournalSequence = sessionJournal.lastSequence(sessionID: message.sessionID)
+                let maxReplayEvents = 5_000
+                let maxReplayPages = 10
+                var cursor = message.afterSequence
+                var eventsToReplay: [HostSessionJournal.Event] = []
+                for _ in 0..<maxReplayPages {
+                    let page = sessionJournal.eventsPage(sessionID: message.sessionID, after: cursor)
+                    guard !page.events.isEmpty else { break }
+                    let remaining = maxReplayEvents - eventsToReplay.count
+                    if remaining <= 0 { break }
+                    eventsToReplay.append(contentsOf: page.events.prefix(remaining))
+                    guard page.hasMore,
+                          eventsToReplay.count < maxReplayEvents,
+                          page.nextSequence > cursor else {
+                        break
+                    }
+                    cursor = page.nextSequence
+                }
+                let replayFloorSequence: UInt64
+                if let firstEvent = eventsToReplay.first {
+                    replayFloorSequence = firstEvent.sequence > 0 ? firstEvent.sequence - 1 : 0
+                } else {
+                    replayFloorSequence = lastJournalSequence
+                }
                 let snapshot = SessionSnapshotMessage(
                     sessionID: message.sessionID,
                     sessionState: record?.state.rawValue ?? "reaped",
-                    lastJournalSequence: sessionJournal.lastSequence(sessionID: message.sessionID),
-                    terminals: terminals
+                    lastJournalSequence: lastJournalSequence,
+                    terminals: terminals,
+                    replayFloorSequence: replayFloorSequence
                 )
                 if let envelope = try? DataChannelEnvelope.sessionSnapshot(snapshot) {
                     try? webRTCSessionManager.sendDataMessage(envelope)
                 }
-                let page = sessionJournal.eventsPage(sessionID: message.sessionID, after: message.afterSequence)
-                for event in page.events {
+                for event in eventsToReplay {
                     let syncEvent = SessionSyncEventMessage(
                         sessionID: message.sessionID,
                         journalSequence: event.sequence,
@@ -856,17 +882,9 @@ final class HostAppEnvironment: ObservableObject {
         // HostSessionTokenPolicy). Resolve synchronously from disk before any listener
         // can receive an offer — the old async Task raced startup and a fast offer could
         // see the permissive `?? true` default on a brand-new install.
-        if let persistentStore = trustedPeerStore as? PersistentTrustedPeerStore {
-            HostSessionTokenPolicy.settleLegacyDefault(
-                hasPairedDevices: persistentStore.hasAnyTrustedPeerOnDisk()
-            )
-        } else {
-            Task {
-                if let peers = try? await trustedPeerStore.trustedPeers() {
-                    HostSessionTokenPolicy.settleLegacyDefault(hasPairedDevices: !peers.isEmpty)
-                }
-            }
-        }
+        HostSessionTokenPolicy.settleLegacyDefault(
+            hasPairedDevices: trustedPeerStore.hasAnyTrustedPeerOnDisk()
+        )
         return environment
     }
 
@@ -1498,9 +1516,15 @@ final class HostAppEnvironment: ObservableObject {
             let isWiFiOnly = path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
             Task { @MainActor in
                 await self.discoveryAdvertiserViewModel.updateActiveInterface(isWiFiOnly: isWiFiOnly)
-                let info = await Task.detached(priority: .utility) {
+                self.tailscaleProbeTask?.cancel()
+                self.tailscaleProbeGeneration &+= 1
+                let generation = self.tailscaleProbeGeneration
+                let probeTask = Task.detached(priority: .utility) {
                     getTailscaleConnectionInfo()
-                }.value
+                }
+                self.tailscaleProbeTask = probeTask
+                let info = await probeTask.value
+                guard !Task.isCancelled, generation == self.tailscaleProbeGeneration else { return }
                 await self.discoveryAdvertiserViewModel.updateTailscaleIdentity(hostname: info?.dnsName, ip: info?.ipAddress)
                 #if os(macOS)
                 let newIP = info?.ipAddress

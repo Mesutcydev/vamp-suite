@@ -902,13 +902,11 @@ struct ControlInputDeckView<LeadingBarContent: View>: View {
                 .onChange(of: draft) { _, _ in
                     if composerFeedback != nil { composerFeedback = nil }
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-                    guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-                    let screenHeight = UIScreen.main.bounds.height
-                    observedKeyboardHeight = max(0, screenHeight - frame.minY)
-                }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                    observedKeyboardHeight = 0
+                .background {
+                    ControlKeyboardHeightObserver { height in
+                        observedKeyboardHeight = height
+                    }
+                    .allowsHitTesting(false)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .controlComposerHardwareChord)) { note in
                     guard isInputEnabled,
@@ -3622,6 +3620,61 @@ struct ControlFullScreenTrackpadOverlay: View {
         }
         .background { if isPaper { ControlPaper() } else { ControlDesign.canvas.ignoresSafeArea() } }
         .preferredColorScheme(isPaper ? .light : .dark)
+    }
+}
+
+/// Observes keyboard frame changes relative to this view's own `UIWindow` bounds,
+/// avoiding deprecated `UIScreen.main` and remaining accurate in iPad Split View,
+/// Slide Over, Stage Manager, and foldable multi-window scenes.
+private struct ControlKeyboardHeightObserver: UIViewRepresentable {
+    var onHeightChange: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.onHeightChange = onHeightChange
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverView, context: Context) {
+        uiView.onHeightChange = onHeightChange
+    }
+
+    final class ObserverView: UIView {
+        var onHeightChange: ((CGFloat) -> Void)?
+        private var tokens: [NSObjectProtocol] = []
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            let center = NotificationCenter.default
+            tokens.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self,
+                      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                MainActor.assumeIsolated {
+                    self.report(keyboardScreenFrame: frame)
+                }
+            })
+            tokens.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.onHeightChange?(0)
+                }
+            })
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        deinit {
+            tokens.forEach(NotificationCenter.default.removeObserver)
+        }
+
+        private func report(keyboardScreenFrame: CGRect) {
+            guard let window else { return }
+            let frameInWindow = window.convert(keyboardScreenFrame, from: nil)
+            let overlap = window.bounds.intersection(frameInWindow)
+            let isDocked = !overlap.isNull && frameInWindow.maxY >= window.bounds.maxY - 1
+            onHeightChange?(isDocked ? max(0, overlap.height) : 0)
+        }
     }
 }
 #endif

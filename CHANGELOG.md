@@ -7,12 +7,80 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.10 (build 107), Vamp Control macOS 2.1.8 (build 88), Vamp Control iOS 4.2.0 (build 102)
+
+- Transport & Security: fixed client `.ping` handling so `.pong`, RTT measurement,
+  half-open liveness detection, and receiver-loss adaptive bitrate feedback work across
+  all clients; enforced AuthV2 `requireV2` + direction binding + fail-closed nil-token
+  validation + v2 `0x06` file-chunk re-signing; reset stale AuthV2/binary-framing flags
+  across sessions; fixed `QUICPeerConnection` double-TCP-fallback/close races, stream
+  `.failed` cancellation, and `NWMultiplexGroup` pre-auth stream capping; fixed
+  `LANPeerConnection` double-reconnect/EOF truncation; added 64 MB global byte ceiling
+  in `VideoFrameReassembler` and timestamp overflow guards.
+- Vamp Sync (macOS host): fixed Mac App Store age-gate menu/deep-link deadlock outside
+  regulated regions, isolated `VampSyncAppStore` to the `AppStore` build configuration
+  (no Sparkle/BrowserControl leakage on shared DerivedData), fixed `HostWidgetBridge`
+  `ifa_addr` crash, serialized `SCStreamConfiguration` updates, moved fatal
+  `VTCompressionSessionInvalidate` onto a dedicated serial queue, guarded Remote Unlock
+  and Virtual Display profiles in View-Only/locked modes, enforced `0o700`/`0o600` on
+  `HostSessionRegistry`, hardened browser WebSocket teardown & 32 KB output chunking,
+  added `HostTerminalService` `deinit` cleanup, fixed inline modifier release, and
+  completed all 18 non-English `Localizable.xcstrings` locales with RTL/VoiceOver polish.
+- Vamp Control iOS: fixed Terminal Mode close/reopen reattachment, journal compaction
+  `replayFloorSequence` handling, 8 s timeout in `runningApplications(atLeast:)`,
+  Night Desk `launchWhenListed` leak, TestFlight *"Beta — Unlimited"* Settings/paywall
+  copy, Night `ProjectionTransform` NaN guard + Reduce Transparency + background
+  animation pause, dark contrast scrims on clear glass overlay buttons, `VideoFrameDecoder`
+  retain cycle, `LegacyTerminalChatStore` seq-0/OSC ST parsing, file transfer
+  cancel/View-Only guards, window-relative keyboard height for iPad multitasking/Duo,
+  release-event preservation under input backpressure, and full 18-locale localization.
+- Vamp Control macOS: fixed `MacTerminalWorkspace` journal replay dropping events,
+  enforced async App Store Guideline 4.2.7(a) DNS/interface validation for App Window
+  Streaming, fixed multi-window screen-change resizing, prevented duplicate Tailscale
+  connects, cancelled in-flight Assistant reconnects on forget, gated macOS iCloud KVS
+  behind entitlement check, kept View-Only/Quality changes per-host, applied persisted
+  Text Sharpness on connect, gated `sleepMac` behind input readiness, fixed file-transfer
+  draining, streaming saves, sanitized/cleaned screenshot shares, verified Keychain
+  Remote Unlock saving, shortcut tap ownership, keyboard shortcut policy alignment,
+  dark-capsule `MacStatusPill` border contrast, off-main-actor thumbnails, and cached
+  app icons.
+- Build, Specs & Compliance: removed hard-coded team/signing/profile values from
+  `project.yml` and `macclient-appstore-project.yml` (wired `$(VAMP_*_DISTRIBUTION_PROFILE)`),
+  hardened packaging scripts, fixed all `verify-pages-links.py` errors, kept `SwiftTerm`
+  pinned at `1.18.0`, resolved Swift 6 warnings, and added 9 regression tests in
+  `ReleaseHardeningRegressionTests`.
+
 ### Vamp Control iOS 4.2.0 (build 101, TestFlight)
 
 - New Night theme: the user's Macs stand together on a moonlit desk, with a clear-glass drawer
   holding the Mac's apps, a preview, picture quality and the other Macs.
 - Connect and the other shared buttons are clear, colorless glass in Light and Dark.
 - The Paper theme is hidden. A saved Paper choice shows as Light.
+
+### Vamp Control iOS 4.1.9 (build 100)
+
+- Fixed floating "More Macs" / "Look nearby" animation leak in Control iOS Home.
+- Published Vamp Control iOS 4.1.9 (build 100) AltStore metadata and website download links.
+
+### Vamp Control iOS 4.1.8 (build 99)
+
+- Fixed iOS "More Macs" moving/overlap layout issue in Control Home and discovery rows.
+- Published Vamp Control iOS 4.1.8 (build 99) AltStore metadata and website download links.
+
+### Vamp Sync 4.0.9 (build 106), Vamp Control macOS 2.1.7 (build 87), Vamp Control iOS 4.1.7 (build 98), Vamp Stream 1.0 (build 20)
+
+- Transport: hardened QUIC transport authentication, stream ordering, pin fail-closed
+  behavior, and automatic TCP fallback (`QUICPeerConnectionProvider`, `QUICEphemeralIdentity`).
+- Release: refreshed website links, AltStore metadata (`docs/apps.json`), and re-signed
+  Sparkle feeds for Sync and Control macOS.
+
+### Vamp Sync 4.0.8 (build 105), Vamp Control macOS 2.1.6 (build 86)
+
+- UI: redesigned the Mac session bar (named host readout, segmented Fit/Fill/1:1 control,
+  End Session), Tools/display/right-click menus, Terminal tabs, markup bar, Picture in
+  Picture glass, and Trusted Macs pairing view; polished Vamp Sync's right-click and
+  settings menus with an icon action row and sections.
+- Release: published notarized Developer ID builds with signed Sparkle appcast entries.
 
 ### Vamp Sync 4.0.7 (build 104), Vamp Control iOS 4.1.6 (build 97), Vamp Control macOS 2.1.5 (build 85), Vamp Stream 1.0 (build 19)
 

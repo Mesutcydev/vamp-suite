@@ -817,27 +817,28 @@ extension DataChannelEnvelope {
         envelope.authNonce = nonceData
         envelope.authVersion = 2
         envelope.authTag = nil
+        guard let transcript = envelope.validatedAuthenticatedBytesV2(direction: direction) else {
+            return nil
+        }
         let mac = HMAC<SHA256>.authenticationCode(
-            for: envelope.authenticatedBytesV2(direction: direction),
+            for: transcript,
             using: key
         )
         envelope.authTag = Data(mac)
         return envelope
     }
 
-    public func hasValidAuthentication(sessionTokenHex: String) -> Bool {
-        hasValidAuthentication(sessionTokenHex: sessionTokenHex, expectedDirection: nil)
-    }
-
     /// Validates the envelope's MAC.
+    /// - When `requireV2 == true`: rejects v1, omitted `authVersion`, or any non-v2 version.
     /// - When `authVersion == 2`: strictly verifies against `authenticatedBytesV2(direction:)`
     ///   without falling back to v1. If `expectedDirection` is supplied, only that direction
     ///   is accepted (blocking reflection attacks).
-    /// - When `authVersion == nil` or `1`: verifies against the legacy v1 transcript so v1
-    ///   peers and existing tests remain compatible.
+    /// - When `authVersion == nil` or `1` (and `requireV2 == false`): verifies against the legacy
+    ///   v1 transcript so v1 peers and existing tests remain compatible.
     public func hasValidAuthentication(
         sessionTokenHex: String,
-        expectedDirection: ControlChannelAuthDirection?
+        expectedDirection: ControlChannelAuthDirection? = nil,
+        requireV2: Bool = false
     ) -> Bool {
         guard let counter = authCounter,
               let nonce = authNonce,
@@ -848,6 +849,9 @@ extension DataChannelEnvelope {
               counter > 0 else {
             return false
         }
+        if requireV2 && authVersion != 2 {
+            return false
+        }
         let key = SymmetricKey(data: token)
         var unsigned = self
         unsigned.authTag = nil
@@ -856,19 +860,26 @@ extension DataChannelEnvelope {
             switch version {
             case 2:
                 if let expectedDirection {
+                    guard let transcript = unsigned.validatedAuthenticatedBytesV2(direction: expectedDirection) else {
+                        return false
+                    }
                     let expected = HMAC<SHA256>.authenticationCode(
-                        for: unsigned.authenticatedBytesV2(direction: expectedDirection),
+                        for: transcript,
                         using: key
                     )
                     return Self.constantTimeEqual(Data(expected), tag)
                 }
+                guard let c2hTranscript = unsigned.validatedAuthenticatedBytesV2(direction: .clientToHost),
+                      let h2cTranscript = unsigned.validatedAuthenticatedBytesV2(direction: .hostToClient) else {
+                    return false
+                }
                 let c2h = HMAC<SHA256>.authenticationCode(
-                    for: unsigned.authenticatedBytesV2(direction: .clientToHost),
+                    for: c2hTranscript,
                     using: key
                 )
                 if Self.constantTimeEqual(Data(c2h), tag) { return true }
                 let h2c = HMAC<SHA256>.authenticationCode(
-                    for: unsigned.authenticatedBytesV2(direction: .hostToClient),
+                    for: h2cTranscript,
                     using: key
                 )
                 return Self.constantTimeEqual(Data(h2c), tag)
@@ -885,15 +896,39 @@ extension DataChannelEnvelope {
 
     private static let authV2Domain = Data("vamp-control-auth-v2".utf8)
 
+    /// Safely converts a `Date` to integer milliseconds since 1970 without trapping on NaN,
+    /// infinity, or extreme finite values outside the representable `Int64` range.
+    static func safeTimestampMilliseconds(_ timestamp: Date) -> Int64? {
+        let seconds = timestamp.timeIntervalSince1970
+        guard seconds.isFinite else { return nil }
+        let millis = seconds * 1000.0
+        guard millis.isFinite else { return nil }
+        return Int64(exactly: millis.rounded())
+    }
+
+    func validatedAuthenticatedBytesV2(direction: ControlChannelAuthDirection) -> Data? {
+        guard let timestampMs = Self.safeTimestampMilliseconds(timestamp) else {
+            return nil
+        }
+        return buildAuthenticatedBytesV2(direction: direction, timestampMs: timestampMs)
+    }
+
     /// Canonical v2 MAC transcript: domain-separated, direction-tagged, fixed integer-millisecond
     /// timestamp, and big-endian length-prefixed variable fields so no two distinct field splits
     /// can ever produce identical authenticated bytes.
     public func authenticatedBytesV2(direction: ControlChannelAuthDirection) -> Data {
+        let timestampMs = Self.safeTimestampMilliseconds(timestamp) ?? 0
+        return buildAuthenticatedBytesV2(direction: direction, timestampMs: timestampMs)
+    }
+
+    private func buildAuthenticatedBytesV2(
+        direction: ControlChannelAuthDirection,
+        timestampMs: Int64
+    ) -> Data {
         var material = Data()
         material.append(Self.authV2Domain)
         material.append(direction.rawValue)
 
-        let timestampMs = Int64((timestamp.timeIntervalSince1970 * 1000.0).rounded())
         var tsBE = timestampMs.bigEndian
         withUnsafeBytes(of: &tsBE) { material.append(contentsOf: $0) }
 
@@ -1268,14 +1303,16 @@ public enum BinaryHotPathCodec {
            counter > 0,
            let token = DataChannelEnvelope.tokenFromHex(sessionTokenHex) {
             let nonce = DataChannelEnvelope.generateAuthNonce()
-            let transcript = fileChunkAuthTranscript(
+            guard let transcript = fileChunkAuthTranscript(
                 direction: direction,
                 sessionID: sessionID,
                 timestamp: timestamp,
                 counter: counter,
                 nonce: nonce,
                 body: body
-            )
+            ) else {
+                throw BinaryHotPathError.invalidField("file-chunk timestamp out of Int64 millisecond range")
+            }
             let mac = HMAC<SHA256>.authenticationCode(for: transcript, using: SymmetricKey(data: token))
             authCounterValue = counter
             authNonce = nonce
@@ -1378,14 +1415,16 @@ public enum BinaryHotPathCodec {
         }
         let key = SymmetricKey(data: token)
         let checkDirection: (ControlChannelAuthDirection) -> Bool = { direction in
-            let transcript = fileChunkAuthTranscript(
+            guard let transcript = fileChunkAuthTranscript(
                 direction: direction,
                 sessionID: frame.sessionID,
                 timestamp: frame.timestamp,
                 counter: counter,
                 nonce: nonce,
                 body: frame.authenticatedBody
-            )
+            ) else {
+                return false
+            }
             let expected = HMAC<SHA256>.authenticationCode(for: transcript, using: key)
             return DataChannelEnvelope.constantTimeEqual(Data(expected), tag)
         }
@@ -1402,11 +1441,13 @@ public enum BinaryHotPathCodec {
         counter: UInt64,
         nonce: Data,
         body: Data
-    ) -> Data {
+    ) -> Data? {
+        guard let tsMs = DataChannelEnvelope.safeTimestampMilliseconds(timestamp) else {
+            return nil
+        }
         var out = Data()
         out.append(fileChunkAuthDomain)
         out.append(direction.rawValue)
-        let tsMs = Int64((timestamp.timeIntervalSince1970 * 1000.0).rounded())
         appendBE(tsMs, to: &out)
         if let sessionID {
             appendBE(UInt32(16), to: &out)

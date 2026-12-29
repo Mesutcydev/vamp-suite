@@ -67,6 +67,13 @@ final class MacTerminalWorkspaceModel: ObservableObject {
     private var sendEnvelope: ((DataChannelEnvelope) throws -> Void)?
     private var tabCancellables: [UUID: AnyCancellable] = [:]
     private let maxRetainedJournalEvents = 200
+    private var nextTabNumber = 1
+
+    private func nextShellTitle() -> String {
+        let title = "Shell \(nextTabNumber)"
+        nextTabNumber += 1
+        return title
+    }
 
     func activate(sessionID: UUID, send: @escaping (DataChannelEnvelope) throws -> Void) {
         let sameSession = self.sessionID == sessionID
@@ -107,6 +114,7 @@ final class MacTerminalWorkspaceModel: ObservableObject {
             journalEvents.removeAll()
             lastJournalSequence = 0
             sessionSnapshotState = "idle"
+            nextTabNumber = 1
         }
     }
 
@@ -161,7 +169,7 @@ final class MacTerminalWorkspaceModel: ObservableObject {
         guard let sessionID, let sendEnvelope else { return nil }
         let useCols = max(20, cols ?? measuredCols)
         let useRows = max(5, rows ?? measuredRows)
-        let label = title ?? "Shell \(tabs.count + 1)"
+        let label = title ?? nextShellTitle()
         let tab = MacTerminalTab(
             title: label,
             cols: useCols,
@@ -213,8 +221,10 @@ final class MacTerminalWorkspaceModel: ObservableObject {
     func receiveSnapshot(_ snapshot: SessionSnapshotMessage) {
         guard snapshot.sessionID == sessionID, let sessionID, let sendEnvelope else { return }
         sessionSnapshotState = snapshot.sessionState
-        if snapshot.lastJournalSequence > lastJournalSequence {
-            lastJournalSequence = snapshot.lastJournalSequence
+        // Advance only to the host's replay floor so replayed SessionSyncEventMessages
+        // immediately following this snapshot are accepted and deduped in sequence order.
+        if let floor = snapshot.replayFloorSequence, floor > lastJournalSequence {
+            lastJournalSequence = floor
         }
         for remoteTerminal in snapshot.terminals where remoteTerminal.state != "reaped" {
             if let existing = tabs.first(where: { $0.session.terminalID == remoteTerminal.terminalID }) {
@@ -229,7 +239,7 @@ final class MacTerminalWorkspaceModel: ObservableObject {
             let shortName = remoteTerminal.workspacePath
                 .map { URL(fileURLWithPath: $0).lastPathComponent }
                 .flatMap { $0.isEmpty ? nil : $0 }
-                ?? "Shell \(tabs.count + 1)"
+                ?? nextShellTitle()
             let tab = MacTerminalTab(
                 title: shortName,
                 cols: remoteTerminal.cols,
@@ -302,6 +312,7 @@ final class MacTerminalWorkspaceModel: ObservableObject {
 /// Full-window persistent multi-tab Terminal Mode with an Agent Control Room overview tab.
 struct MacTerminalScreen: View {
     @ObservedObject var workspace: MacTerminalWorkspaceModel
+    var clipboardEnabled: Bool? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var pendingOpenURL: URL?
     @State private var pendingCloseTab: MacTerminalTab?
@@ -487,6 +498,7 @@ struct MacTerminalScreen: View {
             VStack(spacing: 0) {
                 MacSwiftTermView(
                     tab: selected,
+                    clipboardEnabled: clipboardEnabled,
                     onMeasureSize: { cols, rows in
                         workspace.measuredCols = max(20, cols)
                         workspace.measuredRows = max(5, rows)
@@ -662,11 +674,12 @@ struct MacTerminalScreen: View {
 /// `feed(byteArray:)`, layout changes → `requestResize`, safe title & link callbacks.
 private struct MacSwiftTermView: NSViewRepresentable {
     @ObservedObject var tab: MacTerminalTab
+    var clipboardEnabled: Bool?
     let onMeasureSize: (UInt16, UInt16) -> Void
     let onOpenLink: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(tab: tab, onMeasureSize: onMeasureSize, onOpenLink: onOpenLink)
+        Coordinator(tab: tab, clipboardEnabled: clipboardEnabled, onMeasureSize: onMeasureSize, onOpenLink: onOpenLink)
     }
 
     func makeNSView(context: Context) -> TerminalView {
@@ -679,6 +692,7 @@ private struct MacSwiftTermView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: TerminalView, context: Context) {
+        context.coordinator.clipboardEnabled = clipboardEnabled
         context.coordinator.deliverPendingOutput(to: nsView)
         if let window = nsView.window, window.firstResponder !== nsView, !context.coordinator.hasFocused {
             window.makeFirstResponder(nsView)
@@ -687,7 +701,10 @@ private struct MacSwiftTermView: NSViewRepresentable {
         let terminal = nsView.getTerminal()
         let cols = UInt16(clamping: max(20, terminal.cols))
         let rows = UInt16(clamping: max(5, terminal.rows))
-        if cols != tab.cols || rows != tab.rows {
+        if (cols != tab.cols || rows != tab.rows),
+           (cols != context.coordinator.lastMeasuredCols || rows != context.coordinator.lastMeasuredRows) {
+            context.coordinator.lastMeasuredCols = cols
+            context.coordinator.lastMeasuredRows = rows
             DispatchQueue.main.async {
                 onMeasureSize(cols, rows)
             }
@@ -696,18 +713,23 @@ private struct MacSwiftTermView: NSViewRepresentable {
 
     final class Coordinator: NSObject, TerminalViewDelegate {
         private let tab: MacTerminalTab
+        var clipboardEnabled: Bool?
         private let onMeasureSize: (UInt16, UInt16) -> Void
         private let onOpenLink: (URL) -> Void
         private var lastDeliveredSequence: UInt64 = 0
         private var lastTerminalID: UUID?
+        var lastMeasuredCols: UInt16 = 0
+        var lastMeasuredRows: UInt16 = 0
         var hasFocused = false
 
         init(
             tab: MacTerminalTab,
+            clipboardEnabled: Bool?,
             onMeasureSize: @escaping (UInt16, UInt16) -> Void,
             onOpenLink: @escaping (URL) -> Void
         ) {
             self.tab = tab
+            self.clipboardEnabled = clipboardEnabled
             self.onMeasureSize = onMeasureSize
             self.onOpenLink = onOpenLink
         }
@@ -716,6 +738,8 @@ private struct MacSwiftTermView: NSViewRepresentable {
         func reset() {
             lastDeliveredSequence = 0
             lastTerminalID = tab.session.terminalID
+            lastMeasuredCols = 0
+            lastMeasuredRows = 0
             hasFocused = false
         }
 
@@ -769,7 +793,10 @@ private struct MacSwiftTermView: NSViewRepresentable {
         }
 
         func clipboardCopy(source: TerminalView, content: Data) {
-            guard UserDefaults.standard.object(forKey: "client.clipboard.enabled") as? Bool ?? true,
+            guard MacDistributionPolicy.allowsRemoteChanges else { return }
+            let allowed = clipboardEnabled
+                ?? (UserDefaults.standard.object(forKey: "client.clipboard.enabled") as? Bool ?? true)
+            guard allowed,
                   content.count <= 100_000,
                   let text = String(data: content, encoding: .utf8) else { return }
             Task { @MainActor in

@@ -54,6 +54,9 @@ struct MacRemoteSessionView: View {
     /// Re-fits the Actual Size window when it moves between screens of different
     /// backing scale (Retina → non-Retina), so 1:1 stays 1:1.
     @State private var screenChangeObserver: NSObjectProtocol?
+    @State private var owningWindowBox = MacOwningWindowBox()
+    @State private var appStreamValidationTask: Task<Void, Never>?
+    @State private var pendingUnlockSaveCandidate: (hostKey: String, password: String)?
     /// Actual Size is a persisted per-host preference: on a session that STARTS
     /// in 1:1 the window was never resized to the picture (the refit used to run
     /// only when the user *entered* the mode), leaving a 1:1 picture floating in
@@ -186,7 +189,6 @@ struct MacRemoteSessionView: View {
             set: { newValue in
                 guard MacDistributionPolicy.allowsRemoteChanges else { return }
                 preferences.prefersViewOnly = newValue
-                environment.prefersViewOnly = newValue
             }
         )
     }
@@ -230,6 +232,9 @@ struct MacRemoteSessionView: View {
                 onSystemShortcutCaptureDisengaged: {
                     preferences.systemShortcutCaptureEnabled = false
                     showSessionToast("System shortcut capture turned off", isError: false)
+                },
+                onWindowChanged: { window in
+                    owningWindowBox.window = window
                 }
             )
             .ignoresSafeArea()
@@ -354,7 +359,6 @@ struct MacRemoteSessionView: View {
                             supportsUltra: environment.isUltraQualityEntitled
                         )
                         preferences.preferredQualityPreset = sanitized
-                        environment.preferredQualityPreset = sanitized
                         coordinator.setPreferredQuality(sanitized)
                     }
                 ),
@@ -379,7 +383,16 @@ struct MacRemoteSessionView: View {
         .sheet(isPresented: $showsKeyboardHelp) {
             MacKeyboardHelp(
                 keepsDisplayShortcutsLocal: $preferences.keepsDisplayShortcutsLocal,
-                systemShortcutCaptureEnabled: $preferences.systemShortcutCaptureEnabled
+                systemShortcutCaptureEnabled: Binding(
+                    get: { preferences.systemShortcutCaptureEnabled },
+                    set: { enabled in
+                        if enabled, MacDistributionPolicy.allowsRemoteChanges,
+                           !MacSystemShortcutTap.hasAccessibilityPermission {
+                            _ = MacSystemShortcutTap.requestAccessibilityPermission()
+                        }
+                        preferences.systemShortcutCaptureEnabled = enabled
+                    }
+                )
             )
         }
         .overlay(alignment: .bottom) {
@@ -440,6 +453,10 @@ struct MacRemoteSessionView: View {
             }
         }
         .onDisappear {
+            appStreamValidationTask?.cancel()
+            appStreamValidationTask = nil
+            pendingUnlockSaveCandidate = nil
+            owningWindowBox.window = nil
             fileTransferAutoDismissTask?.cancel()
             fileTransferAutoDismissTask = nil
             unlockWatchdogTask?.cancel()
@@ -471,10 +488,22 @@ struct MacRemoteSessionView: View {
         .onChange(of: coordinator.appStreamingOnlySession) { _ in
             startAppStreamingIfNeeded()
         }
+        .onChange(of: coordinator.phase) { _ in
+            applyPersistedTextSharpnessIfReady()
+        }
+        .onChange(of: coordinator.negotiatedCapabilities?.supportsTextSharpness) { _ in
+            applyPersistedTextSharpnessIfReady()
+        }
         .onChange(of: coordinator.hostLockState) { lockState in
             if lockState == .unlockedActiveSession {
                 unlockWatchdogTask?.cancel()
                 unlockWatchdogTask = nil
+                if let candidate = pendingUnlockSaveCandidate {
+                    pendingUnlockSaveCandidate = nil
+                    if candidate.hostKey == unlockHostKey {
+                        hasSavedUnlockPassword = MacUnlockCredentialStore.savePassword(candidate.password, for: candidate.hostKey)
+                    }
+                }
                 unlockPasswordText = ""
                 isUnlockSubmitting = false
                 unlockDidNotTake = false
@@ -504,7 +533,8 @@ struct MacRemoteSessionView: View {
                 })
             } else {
                 // The session is over: the floating stream panel must not outlive it.
-                pictureInPicture.close()
+                pendingUnlockSaveCandidate = nil
+        pictureInPicture.close()
             }
         }
         .onChange(of: appStream.streamedWindow) { _ in refreshMapping() }
@@ -596,6 +626,10 @@ struct MacRemoteSessionView: View {
             fileTransferAutoDismissTask = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(3.5))
                 guard !Task.isCancelled else { return }
+                if !pendingSendURLs.isEmpty, fileTransferManager.pendingReceivedFile == nil {
+                    drainNextQueuedFile()
+                    return
+                }
                 if fileTransferManager.pendingReceivedFile == nil,
                    case .completed = fileTransferManager.activeTransfer?.status {
                     withAnimation(MacBrand.motion(.easeOut(duration: 0.2))) {
@@ -605,7 +639,10 @@ struct MacRemoteSessionView: View {
             }
         }
         .sheet(isPresented: $isTerminalPresented) {
-            MacTerminalScreen(workspace: terminalWorkspace)
+            MacTerminalScreen(
+                workspace: terminalWorkspace,
+                clipboardEnabled: effectiveClipboardEnabled
+            )
         }
         .sheet(isPresented: $showScreenAI) {
             MacScreenAIView(
@@ -797,7 +834,7 @@ struct MacRemoteSessionView: View {
                     _ = coordinator.sendShortcut(.lockScreen)
                 }))
             actions.append(.init(id: "sleepMac", title: "Sleep", symbol: "moon.zzz",
-                section: .remoteMac, enabled: coordinator.phase == .receiving, perform: {
+                section: .remoteMac, enabled: inputReadiness.canSendInput, perform: {
                     if coordinator.sendShortcut(.sleepMac) {
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(600))
@@ -1106,18 +1143,34 @@ struct MacRemoteSessionView: View {
 
     // MARK: - Session lifecycle
 
+    private func applyPersistedTextSharpnessIfReady() {
+        guard MacDistributionPolicy.allowsRemoteChanges,
+              coordinator.phase == .receiving,
+              coordinator.negotiatedCapabilities?.supportsTextSharpness == true,
+              preferences.textSharpnessEnabled else { return }
+        coordinator.setPreferredTextSharpness(true)
+    }
+
     /// Vamp Sync publishes its app registry only on request, and capabilities
     /// can land either side of this view appearing — so this runs from both
     /// `onAppear` and the capability change.
     private func startAppStreamingIfNeeded() {
         guard isAppStreamingOnlyHost else { return }
-        guard MacDistributionPolicy.allowsAppWindowStreaming(to: coordinator.lastEndpoint) else {
-            appStreamBlocked = true
-            return
-        }
-        appStream.start()
-        if case .idle = appStream.status {
-            appStream.requestApplicationList()
+        let endpoint = coordinator.lastEndpoint
+        let endpointID = endpoint?.id
+        appStreamValidationTask?.cancel()
+        appStreamValidationTask = Task { @MainActor in
+            let allowed = await MacDistributionPolicy.validateAppWindowStreaming(to: endpoint)
+            guard !Task.isCancelled, coordinator.lastEndpoint?.id == endpointID else { return }
+            guard allowed else {
+                appStreamBlocked = true
+                return
+            }
+            guard isAppStreamingOnlyHost else { return }
+            appStream.start()
+            if case .idle = appStream.status {
+                appStream.requestApplicationList()
+            }
         }
     }
 
@@ -1125,10 +1178,24 @@ struct MacRemoteSessionView: View {
     /// that was open instead of showing the whole desktop.
     private func resumeAppWindowIfNeeded() {
         guard coordinator.activeSessionID != nil, appStream.hasPendingResume,
-              case .idle = appStream.status,
-              MacDistributionPolicy.allowsAppWindowStreaming(to: coordinator.lastEndpoint) else { return }
-        appStream.start()
-        appStream.requestApplicationList()
+              case .idle = appStream.status else { return }
+        let endpoint = coordinator.lastEndpoint
+        let endpointID = endpoint?.id
+        appStreamValidationTask?.cancel()
+        appStreamValidationTask = Task { @MainActor in
+            let allowed = await MacDistributionPolicy.validateAppWindowStreaming(to: endpoint)
+            guard !Task.isCancelled,
+                  coordinator.lastEndpoint?.id == endpointID,
+                  coordinator.activeSessionID != nil,
+                  appStream.hasPendingResume,
+                  case .idle = appStream.status else { return }
+            guard allowed else {
+                appStreamBlocked = true
+                return
+            }
+            appStream.start()
+            appStream.requestApplicationList()
+        }
     }
 
     private func startSession() {
@@ -1139,6 +1206,7 @@ struct MacRemoteSessionView: View {
             )
         }
         startAppStreamingIfNeeded()
+        applyPersistedTextSharpnessIfReady()
         inputController.sessionID = coordinator.activeSessionID
         inputController.isEnabled = inputReadiness.canSendInput
         didAutoFitActualSize = false
@@ -1234,9 +1302,11 @@ struct MacRemoteSessionView: View {
             forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main
         ) { note in
             MainActor.assumeIsolated {
-                // Only the window that changed screen, and only if it shows this stream. Using the
-                // key window moved whichever window the user was in (Settings, the host list).
-                guard let changed = note.object as? NSWindow, macWindowHostsRemoteStream(changed) else { return }
+                // Only this session's own window. Using the key window moved whichever window
+                // the user was in, and scanning for any RemoteStreamNSView resized sibling windows.
+                guard let changed = note.object as? NSWindow,
+                      let owningWindow = owningWindowBox.window,
+                      changed === owningWindow else { return }
                 // The session view is a struct, so this closure can't weakly capture
                 // it; read live state from the class references instead, and take the
                 // display mode from the per-host preference store so a long-lived
@@ -1437,6 +1507,9 @@ struct MacRemoteSessionView: View {
             .macGlassSurface(in: RoundedRectangle(cornerRadius: 22, style: .continuous), isInteractive: false)
         }
         .task(id: unlockHostKey) {
+            if let candidate = pendingUnlockSaveCandidate, candidate.hostKey != unlockHostKey {
+                pendingUnlockSaveCandidate = nil
+            }
             refreshSavedUnlockState()
             if canUnlock, hasSavedUnlockPassword, !showsManualUnlockField, !didAutoPromptBiometricUnlock,
                MacUnlockCredentialStore.canAuthenticateDeviceOwner {
@@ -1469,6 +1542,7 @@ struct MacRemoteSessionView: View {
               !isUnlockSubmitting else { return }
         unlockAuthError = nil
         unlockDidNotTake = false
+        pendingUnlockSaveCandidate = nil
         do {
             let password = try await MacUnlockCredentialStore.authenticateAndLoadPassword(
                 for: key,
@@ -1520,27 +1594,34 @@ struct MacRemoteSessionView: View {
                 guard unlockHostKey == hostKey,
                       coordinator.activeSessionID == targetSessionID,
                       coordinator.hostLockState == .lockedOrLoginWindow else { return }
-                hasSavedUnlockPassword = MacUnlockCredentialStore.savePassword(password, for: hostKey)
+                // Hold the candidate transiently; persist ONLY once the host confirms unlock.
+                pendingUnlockSaveCandidate = (hostKey: hostKey, password: password)
             } catch MacUnlockCredentialStore.AuthError.cancelled {
                 return
             } catch {
                 unlockAuthError = error.localizedDescription
                 return
             }
+        } else {
+            pendingUnlockSaveCandidate = nil
         }
 
         guard coordinator.activeSessionID == targetSessionID,
-              coordinator.hostLockState == .lockedOrLoginWindow else { return }
+              coordinator.hostLockState == .lockedOrLoginWindow else {
+            pendingUnlockSaveCandidate = nil
+            return
+        }
         isUnlockSubmitting = true
         unlockPasswordText = ""
         coordinator.sendUnlockPassword(password)
-        // Surface a warning if the Mac stays locked; NEVER auto-delete the user's Keychain item.
+        // Surface a warning if the Mac stays locked; clear any unsaved password candidate.
         unlockWatchdogTask?.cancel()
         unlockWatchdogTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(6))
             guard !Task.isCancelled else { return }
             isUnlockSubmitting = false
             if coordinator.hostLockState == .lockedOrLoginWindow {
+                pendingUnlockSaveCandidate = nil
                 unlockDidNotTake = true
                 focusUnlockPasswordField()
             }
@@ -1554,6 +1635,7 @@ struct MacRemoteSessionView: View {
     }
 
     private func stopSession() {
+        pendingUnlockSaveCandidate = nil
         pictureInPicture.close()
         if let sessionActivity {
             ProcessInfo.processInfo.endActivity(sessionActivity)
@@ -1651,17 +1733,24 @@ struct MacRemoteSessionView: View {
     }
 
     private func browseApps() {
-        guard MacDistributionPolicy.allowsAppWindowStreaming(to: coordinator.lastEndpoint) else {
-            appStreamBlocked = true
-            return
+        let endpoint = coordinator.lastEndpoint
+        let endpointID = endpoint?.id
+        appStreamValidationTask?.cancel()
+        appStreamValidationTask = Task { @MainActor in
+            let allowed = await MacDistributionPolicy.validateAppWindowStreaming(to: endpoint)
+            guard !Task.isCancelled, coordinator.lastEndpoint?.id == endpointID else { return }
+            guard allowed else {
+                appStreamBlocked = true
+                return
+            }
+            if appStream.streamedWindow == nil && !showsAppBrowser {
+                desktopDisplays = displayLayoutVM.displays
+            }
+            exitMultiDisplay(notifyHost: true)
+            browsingApps = true
+            appStream.start()
+            appStream.backToApps()
         }
-        if appStream.streamedWindow == nil && !showsAppBrowser {
-            desktopDisplays = displayLayoutVM.displays
-        }
-        exitMultiDisplay(notifyHost: true)
-        browsingApps = true
-        appStream.start()
-        appStream.backToApps()
     }
 
     private func requestDesktop(to displayID: String) {
@@ -1735,7 +1824,8 @@ struct MacRemoteSessionView: View {
     private func togglePictureInPicture() {
         guard activeVideoRenderer.hasDecodedFrame, !showsAppBrowser else { return }
         if pictureInPicture.isActive {
-            pictureInPicture.close()
+            pendingUnlockSaveCandidate = nil
+        pictureInPicture.close()
         } else {
             pictureInPicture.present(
                 renderer: activeVideoRenderer,
@@ -1792,25 +1882,33 @@ struct MacRemoteSessionView: View {
         let context = Self.screenshotContext
         let fileName = screenshotFileName()
         Task {
+            let tempFolder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("vamp-share-\(UUID().uuidString)", isDirectory: true)
             let url = await Task.detached(priority: .userInitiated) { () -> URL? in
                 let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
                 guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return nil }
                 let rep = NSBitmapImageRep(cgImage: cgImage)
                 rep.size = NSSize(width: cgImage.width, height: cgImage.height)
                 guard let pngData = rep.representation(using: .png, properties: [:]) else { return nil }
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
                 do {
+                    try FileManager.default.createDirectory(at: tempFolder, withIntermediateDirectories: true)
+                    let url = tempFolder.appendingPathComponent(fileName)
                     try pngData.write(to: url, options: .atomic)
                     return url
                 } catch {
+                    try? FileManager.default.removeItem(at: tempFolder)
                     return nil
                 }
             }.value
-            guard let url, let view = NSApp.keyWindow?.contentView else {
+            guard let url, let view = owningWindowBox.window?.contentView ?? NSApp.keyWindow?.contentView else {
+                try? FileManager.default.removeItem(at: tempFolder)
                 showSessionToast("Couldn't prepare screenshot to share", isError: true)
                 return
             }
+            let delegate = MacTempShareCleanupDelegate(directoryURL: tempFolder)
             let picker = NSSharingServicePicker(items: [url])
+            picker.delegate = delegate
+            MacTempShareCleanupDelegate.retain(delegate)
             picker.show(
                 relativeTo: NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1),
                 of: view,
@@ -1927,8 +2025,15 @@ struct MacRemoteSessionView: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         let stamp = formatter.string(from: Date())
-        let host = coordinator.connectedHostName.map { " — \($0)" } ?? ""
+        let host = coordinator.connectedHostName.map { " — \(Self.sanitizeFileNameComponent($0))" } ?? ""
         return "Vamp Control Screenshot\(host) \(stamp).png"
+    }
+
+    static func sanitizeFileNameComponent(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:\n\r\t\0").union(.controlCharacters)
+        let cleaned = raw.components(separatedBy: invalid).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Mac" : cleaned
     }
 
     // MARK: - Session toast
@@ -1968,7 +2073,13 @@ struct MacRemoteSessionView: View {
     private func enqueueFilesToSend(_ urls: [URL]) {
         guard dataChannelReady, !urls.isEmpty else { return }
         pendingSendURLs.append(contentsOf: urls)
-        if fileTransferManager.activeTransfer == nil {
+        let isIdle: Bool
+        if let active = fileTransferManager.activeTransfer {
+            isIdle = !fileTransferIsActive(active.status)
+        } else {
+            isIdle = true
+        }
+        if isIdle {
             drainNextQueuedFile()
         } else {
             showSessionToast("Queued \(urls.count) file\(urls.count == 1 ? "" : "s") to send", isError: false)
@@ -2010,10 +2121,36 @@ struct MacRemoteSessionView: View {
             let sourceURL = pending.url
             Task {
                 do {
-                    // Offload disk I/O off the main actor; atomic replace protects existing files.
+                    // Stream-copy off the main actor; sandbox-safe atomic replacement protects existing files.
                     try await Task.detached(priority: .userInitiated) {
-                        let data = try Data(contentsOf: sourceURL, options: .mappedIfSafe)
-                        try data.write(to: url, options: .atomic)
+                        let fm = FileManager.default
+                        if fm.fileExists(atPath: url.path) {
+                            let stagingDir = try fm.url(
+                                for: .itemReplacementDirectory,
+                                in: .userDomainMask,
+                                appropriateFor: url,
+                                create: true
+                            )
+                            defer { try? fm.removeItem(at: stagingDir) }
+                            let tempURL = stagingDir.appendingPathComponent(url.lastPathComponent)
+                            try fm.copyItem(at: sourceURL, to: tempURL)
+                            _ = try fm.replaceItemAt(url, withItemAt: tempURL)
+                        } else {
+                            do {
+                                try fm.copyItem(at: sourceURL, to: url)
+                            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                                let stagingDir = try fm.url(
+                                    for: .itemReplacementDirectory,
+                                    in: .userDomainMask,
+                                    appropriateFor: url,
+                                    create: true
+                                )
+                                defer { try? fm.removeItem(at: stagingDir) }
+                                let tempURL = stagingDir.appendingPathComponent(url.lastPathComponent)
+                                try fm.copyItem(at: sourceURL, to: tempURL)
+                                _ = try fm.replaceItemAt(url, withItemAt: tempURL)
+                            }
+                        }
                     }.value
                     fileTransferManager.handleReceivedFileSaveResult(.success(url))
                 } catch {
@@ -2107,13 +2244,60 @@ struct MacRemoteSessionView: View {
     }
 }
 
-/// Whether a window contains this session's video surface.
-private func macWindowHostsRemoteStream(_ window: NSWindow) -> Bool {
-    func contains(_ view: NSView) -> Bool {
-        if view is RemoteStreamNSView { return true }
-        return view.subviews.contains(where: contains)
+/// Weak box holding this session view's owning `NSWindow`.
+@MainActor
+private final class MacOwningWindowBox {
+    weak var window: NSWindow?
+}
+
+/// Cleans up the temporary directory created for sharing a screenshot PNG once the picker finishes.
+private final class MacTempShareCleanupDelegate: NSObject, NSSharingServicePickerDelegate, @unchecked Sendable {
+    @MainActor private static var activeDelegates: [ObjectIdentifier: MacTempShareCleanupDelegate] = [:]
+    private let directoryURL: URL
+    @MainActor private var fallbackCleanupTask: Task<Void, Never>?
+
+    @MainActor
+    init(directoryURL: URL) {
+        self.directoryURL = directoryURL
+        super.init()
+        // Fallback cleanup if the user dismisses the menu without choosing a service.
+        fallbackCleanupTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            guard let self else { return }
+            self.finish()
+        }
     }
-    return window.contentView.map(contains) ?? false
+
+    @MainActor
+    static func retain(_ delegate: MacTempShareCleanupDelegate) {
+        activeDelegates[ObjectIdentifier(delegate)] = delegate
+    }
+
+    func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+        // Give the chosen share extension time to read the file before removing the temp folder.
+        let delaySeconds: UInt64 = service == nil ? 0 : 60
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.fallbackCleanupTask?.cancel()
+            self.fallbackCleanupTask = Task { @MainActor [weak self] in
+                if delaySeconds > 0 {
+                    try? await Task.sleep(for: .seconds(delaySeconds))
+                }
+                self?.finish()
+            }
+        }
+    }
+
+    @MainActor
+    private func finish() {
+        fallbackCleanupTask?.cancel()
+        fallbackCleanupTask = nil
+        let url = directoryURL
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        Self.activeDelegates.removeValue(forKey: ObjectIdentifier(self))
+    }
 }
 
 // MARK: - Local View-Only markup annotations

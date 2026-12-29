@@ -42,6 +42,12 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
     private var streamOutput: StreamOutputHandler?
     private var baseMinimumFrameInterval: CMTime = CMTime(value: 1, timescale: 30)
     private var isIdleThrottled = false
+    private var desiredMinimumFrameInterval: CMTime = CMTime(value: 1, timescale: 30)
+    private var desiredWidth: Int?
+    private var desiredHeight: Int?
+    private var configUpdateGeneration: UInt64 = 0
+    private var configUpdateTask: Task<Void, Never>?
+    private var pendingConfigWaiters: [(generation: UInt64, continuation: CheckedContinuation<Error?, Never>)] = []
     private var _captureState: CaptureState = .stopped
     private var _diagnostics = CaptureDiagnostics()
     private weak var _frameReceiver: (any CaptureFrameReceiver)?
@@ -370,6 +376,10 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         lock.withLock {
             streamConfiguration = streamConfig
             baseMinimumFrameInterval = config.minimumFrameInterval
+            desiredMinimumFrameInterval = config.minimumFrameInterval
+            desiredWidth = config.width
+            desiredHeight = config.height
+            configUpdateGeneration &+= 1
             isIdleThrottled = false
         }
 
@@ -404,85 +414,156 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         guard framesPerSecond > 0 else {
             throw CaptureEngineError.configurationFailed("Frame rate must be positive.")
         }
-        let snapshot: (SCStream, SCStreamConfiguration)? = lock.withLock {
-            guard let activeStream = stream, let configuration = streamConfiguration else { return nil }
-            let newInterval = CMTime(value: 1, timescale: CMTimeScale(framesPerSecond))
+        let newInterval = CMTime(value: 1, timescale: CMTimeScale(framesPerSecond))
+        let error = await enqueueConfigurationUpdate {
             baseMinimumFrameInterval = newInterval
+            desiredMinimumFrameInterval = newInterval
             isIdleThrottled = false
-            configuration.minimumFrameInterval = newInterval
-            return (activeStream, configuration)
+            return stream != nil && streamConfiguration != nil
         }
-        guard let (activeStream, configuration) = snapshot else {
-            throw CaptureEngineError.configurationFailed("No active stream to reconfigure.")
-        }
-        do {
-            try await activeStream.updateConfiguration(configuration)
-            logger.info("Capture frame-rate limit updated to \(framesPerSecond) fps")
-        } catch {
+        if let error {
             throw CaptureEngineError.configurationFailed(error.localizedDescription)
         }
+        logger.info("Capture frame-rate limit updated to \(framesPerSecond) fps")
     }
 
     /// Attempts an in-place SCStream configuration resize so window drags/resizes
     /// don't pay full SCStream teardown and startup latency.
     public func updateCaptureDimensions(width: Int, height: Int) async -> Bool {
         guard width > 0, height > 0 else { return false }
-        let snapshot: (SCStream, SCStreamConfiguration)? = lock.withLock {
-            guard _captureState == .running,
-                  let activeStream = stream,
-                  let configuration = streamConfiguration else { return nil }
-            configuration.width = width
-            configuration.height = height
-            return (activeStream, configuration)
-        }
-        guard let (activeStream, configuration) = snapshot else { return false }
-        do {
-            try await activeStream.updateConfiguration(configuration)
-            logger.info("Updated SCStream dimensions in-place to \(width)×\(height)")
+        let error = await enqueueConfigurationUpdate {
+            guard _captureState == .running, stream != nil, streamConfiguration != nil else { return false }
+            desiredWidth = width
+            desiredHeight = height
             return true
-        } catch {
+        }
+        if let error {
             logger.warning("In-place SCStream resize failed (\(error.localizedDescription, privacy: .public)); caller will restart")
             return false
+        }
+        logger.info("Updated SCStream dimensions in-place to \(width)×\(height)")
+        return true
+    }
+
+    // MARK: - Serialized SCStream Configuration Updates
+
+    private func enqueueConfigurationUpdate(mutate: () -> Bool) async -> Error? {
+        await withCheckedContinuation { continuation in
+            let enqueued = lock.withLock { () -> Bool in
+                guard mutate() else { return false }
+                configUpdateGeneration &+= 1
+                let gen = configUpdateGeneration
+                pendingConfigWaiters.append((generation: gen, continuation: continuation))
+                startConfigUpdateLoopLocked()
+                return true
+            }
+            if !enqueued {
+                continuation.resume(returning: CaptureEngineError.configurationFailed("No active stream to reconfigure."))
+            }
+        }
+    }
+
+    private func scheduleIdleStateUpdateLocked(interval: CMTime) {
+        desiredMinimumFrameInterval = interval
+        configUpdateGeneration &+= 1
+        startConfigUpdateLoopLocked()
+    }
+
+    /// Must be called while holding `lock`. Launches a single draining task that
+    /// applies only the latest desired configuration sequentially to `SCStream`,
+    /// preventing concurrent mutation of `SCStreamConfiguration` and stale idle
+    /// frame-rate overwrites after active resume.
+    private func startConfigUpdateLoopLocked() {
+        guard configUpdateTask == nil else { return }
+        configUpdateTask = Task { [weak self] in
+            while let self {
+                let step = self.lock.withLock { () -> (SCStream, SCStreamConfiguration, CMTime, Int?, Int?, UInt64)? in
+                    guard let activeStream = self.stream,
+                          let configuration = self.streamConfiguration else {
+                        self.configUpdateTask = nil
+                        return nil
+                    }
+                    return (
+                        activeStream,
+                        configuration,
+                        self.desiredMinimumFrameInterval,
+                        self.desiredWidth,
+                        self.desiredHeight,
+                        self.configUpdateGeneration
+                    )
+                }
+                guard let (activeStream, configuration, targetInterval, targetWidth, targetHeight, targetGeneration) = step else {
+                    let waiters = self.lock.withLock { () -> [(generation: UInt64, continuation: CheckedContinuation<Error?, Never>)] in
+                        let current = self.pendingConfigWaiters
+                        self.pendingConfigWaiters.removeAll()
+                        return current
+                    }
+                    for waiter in waiters {
+                        waiter.continuation.resume(returning: CaptureEngineError.configurationFailed("No active stream to reconfigure."))
+                    }
+                    return
+                }
+
+                configuration.minimumFrameInterval = targetInterval
+                if let targetWidth { configuration.width = targetWidth }
+                if let targetHeight { configuration.height = targetHeight }
+
+                var updateError: Error?
+                do {
+                    try await activeStream.updateConfiguration(configuration)
+                } catch {
+                    updateError = error
+                }
+
+                let finishedWaiters = self.lock.withLock { () -> [(generation: UInt64, continuation: CheckedContinuation<Error?, Never>)] in
+                    var ready: [(generation: UInt64, continuation: CheckedContinuation<Error?, Never>)] = []
+                    self.pendingConfigWaiters.removeAll { waiter in
+                        if waiter.generation <= targetGeneration {
+                            ready.append(waiter)
+                            return true
+                        }
+                        return false
+                    }
+                    if self.configUpdateGeneration == targetGeneration || self.stream == nil {
+                        self.configUpdateTask = nil
+                    }
+                    return ready
+                }
+                for waiter in finishedWaiters {
+                    waiter.continuation.resume(returning: updateError)
+                }
+                let shouldContinue = self.lock.withLock { self.configUpdateTask != nil }
+                if !shouldContinue {
+                    return
+                }
+            }
         }
     }
 
     // MARK: - Internal Callbacks
 
     func handleFrame(_ sampleBuffer: CMSampleBuffer, displayID: String) {
-        let shouldRestoreFPS = lock.withLock { () -> (SCStream, SCStreamConfiguration)? in
+        lock.withLock {
             _diagnostics.capturedFrames += 1
             _diagnostics.lastFrameTimestamp = Date()
-            guard isIdleThrottled, let activeStream = stream, let configuration = streamConfiguration else {
-                return nil
-            }
+            guard isIdleThrottled, stream != nil, streamConfiguration != nil else { return }
             isIdleThrottled = false
-            configuration.minimumFrameInterval = baseMinimumFrameInterval
-            return (activeStream, configuration)
-        }
-        if let (activeStream, configuration) = shouldRestoreFPS {
-            Task { try? await activeStream.updateConfiguration(configuration) }
+            scheduleIdleStateUpdateLocked(interval: baseMinimumFrameInterval)
         }
         let receiver = lock.withLock { _frameReceiver }
         receiver?.didCaptureFrame(sampleBuffer, displayID: displayID)
     }
 
     func handleIdleFrame() {
-        let throttleSnapshot: (SCStream, SCStreamConfiguration)? = lock.withLock {
+        lock.withLock {
             guard !isIdleThrottled, _captureState == .running,
-                  let activeStream = stream, let configuration = streamConfiguration else {
-                return nil
-            }
+                  stream != nil, streamConfiguration != nil else { return }
             // Gently throttle to 5 fps while ScreenCaptureKit explicitly reports idle content.
             isIdleThrottled = true
             let idleInterval = CMTime(value: 1, timescale: 5)
             if baseMinimumFrameInterval.seconds < idleInterval.seconds {
-                configuration.minimumFrameInterval = idleInterval
-                return (activeStream, configuration)
+                scheduleIdleStateUpdateLocked(interval: idleInterval)
             }
-            return nil
-        }
-        if let (activeStream, configuration) = throttleSnapshot {
-            Task { try? await activeStream.updateConfiguration(configuration) }
         }
     }
 
@@ -640,7 +721,18 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         stream = nil
         streamOutput = nil
         streamConfiguration = nil
+        desiredWidth = nil
+        desiredHeight = nil
+        configUpdateGeneration &+= 1
+        let taskToCancel = configUpdateTask
+        configUpdateTask = nil
+        let waiters = pendingConfigWaiters
+        pendingConfigWaiters.removeAll()
         lock.unlock()
+        taskToCancel?.cancel()
+        for waiter in waiters {
+            waiter.continuation.resume(returning: CaptureEngineError.configurationFailed("Capture stopped."))
+        }
         return existingStream
     }
 }

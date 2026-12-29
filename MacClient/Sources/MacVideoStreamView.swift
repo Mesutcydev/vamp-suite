@@ -108,6 +108,11 @@ final class MacSystemShortcutTap {
         return true
     }
 
+    func stop(ifOwnedBy view: RemoteStreamNSView) {
+        guard targetView === view else { return }
+        stop()
+    }
+
     func stop() {
         if let eventTap {
             CGEvent.tapEnable(tap: eventTap, enable: false)
@@ -207,6 +212,7 @@ struct MacVideoStreamView: NSViewRepresentable {
     /// Visual only — it sits above the video, never sends input, and is off by default.
     var laserPointerEnabled = false
     var onSystemShortcutCaptureDisengaged: () -> Void = {}
+    var onWindowChanged: (NSWindow?) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -215,6 +221,7 @@ struct MacVideoStreamView: NSViewRepresentable {
         view.keepsDisplayShortcutsLocal = keepsDisplayShortcutsLocal
         view.onKeyboardFocusChange = onKeyboardFocusChange
         view.onSystemShortcutCaptureDisengaged = onSystemShortcutCaptureDisengaged
+        view.onWindowChanged = onWindowChanged
         view.input = input
         view.isInputEnabled = isInputEnabled
         view.usesLocalCursor = usesLocalCursor
@@ -232,6 +239,7 @@ struct MacVideoStreamView: NSViewRepresentable {
         nsView.keepsDisplayShortcutsLocal = keepsDisplayShortcutsLocal
         nsView.onKeyboardFocusChange = onKeyboardFocusChange
         nsView.onSystemShortcutCaptureDisengaged = onSystemShortcutCaptureDisengaged
+        nsView.onWindowChanged = onWindowChanged
         nsView.isInputEnabled = isInputEnabled
         nsView.usesLocalCursor = usesLocalCursor
         nsView.remoteCursorShape = remoteCursorShape
@@ -293,15 +301,11 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
     }
     var onKeyboardFocusChange: (Bool) -> Void = { _ in }
     var onSystemShortcutCaptureDisengaged: () -> Void = {}
+    var onWindowChanged: ((NSWindow?) -> Void)?
     var keepsDisplayShortcutsLocal = true
     var systemShortcutCaptureEnabled = false {
         didSet {
             guard oldValue != systemShortcutCaptureEnabled else { return }
-            if systemShortcutCaptureEnabled, MacDistributionPolicy.allowsRemoteChanges,
-               !MacSystemShortcutTap.hasAccessibilityPermission {
-                // Prompt instead of silently failing below and flipping the toggle back off.
-                _ = MacSystemShortcutTap.requestAccessibilityPermission()
-            }
             reconcileSystemShortcutTap()
         }
     }
@@ -321,6 +325,9 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
     private var markedRangeStorage = NSRange(location: NSNotFound, length: 0)
     private var selectedRangeStorage = NSRange(location: 0, length: 0)
     private var pendingIMEHandled = false
+    /// Key codes whose `.keyDown` was handled by IME/dead-key text input so their matching
+    /// raw `.keyUp` is suppressed instead of sent unpaired to the host.
+    private var imeHandledKeyCodes: Set<UInt16> = []
 
     private func currentSyntheticModifiers(excluding keyCode: UInt16) -> KeyboardModifierFlags {
         var result: KeyboardModifierFlags = []
@@ -361,6 +368,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
 
     private func releaseAllHeldInput() {
         unmarkText()
+        imeHandledKeyCodes.removeAll()
         arrowKeyMonitor.releasePressedKeys()
         releaseHeldButtons()
         releaseHeldModifiers()
@@ -377,7 +385,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
               window?.isKeyWindow == true,
               window?.attachedSheet == nil else {
             if MacSystemShortcutTap.shared.isRunning {
-                MacSystemShortcutTap.shared.stop()
+                MacSystemShortcutTap.shared.stop(ifOwnedBy: self)
             }
             return
         }
@@ -573,6 +581,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
         displayLayer.contentsScale = window?.backingScaleFactor ?? displayLayer.contentsScale
         notifyGeometry()
         window?.makeFirstResponder(self)
+        onWindowChanged?(window)
         laserOverlay.isActive = laserPointerEnabled && window != nil
         if window == nil { laserOverlay.reset() }
         if let window {
@@ -657,7 +666,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
     func stopInputCapture() {
         releaseAllHeldInput()
         if MacSystemShortcutTap.shared.isRunning {
-            MacSystemShortcutTap.shared.stop()
+            MacSystemShortcutTap.shared.stop(ifOwnedBy: self)
         }
         arrowKeyMonitor.stop()
         focusObservers.forEach(NotificationCenter.default.removeObserver)
@@ -712,6 +721,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
         stopInputCapture()
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            onWindowChanged?(nil)
             setLocalCursorHidden(false)
             laserOverlay.isActive = false
             laserOverlay.reset()
@@ -871,6 +881,7 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
             pendingIMEHandled = false
             interpretKeyEvents([event])
             if pendingIMEHandled || hasMarkedText() {
+                imeHandledKeyCodes.insert(event.keyCode)
                 return
             }
         }
@@ -879,6 +890,9 @@ final class RemoteStreamNSView: NSView, NSTextInputClient {
     }
 
     override func keyUp(with event: NSEvent) {
+        if imeHandledKeyCodes.remove(event.keyCode) != nil {
+            return
+        }
         guard isInputEnabled else { return }
         let shortcutMods = event.modifierFlags.intersection([.command, .control])
         if shortcutMods.isEmpty && hasMarkedText() {

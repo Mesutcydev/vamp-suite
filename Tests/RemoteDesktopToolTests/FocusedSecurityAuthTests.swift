@@ -271,6 +271,8 @@ final class ControlChannelAuthEnforcementTests: XCTestCase {
         // it drops packets received before a subscriber is registered.
         let provider = MockPeerConnectionProvider()
         let sessionManager = WebRTCSessionManager(peerConnectionProvider: provider)
+        // This test verifies HostInputCommandRouter's own auth gate over the broadcast stream.
+        sessionManager.allowsUnauthenticatedTransportForTesting = true
         let sessionID = UUID()
         let token = ConnectionSecurity.tokenToHex(ConnectionSecurity.generateSessionToken())
         try await sessionManager.prepareSession(id: sessionID, role: .client)
@@ -294,7 +296,8 @@ final class ControlChannelAuthEnforcementTests: XCTestCase {
         ).wireEncode()
         let request = ApplicationListRequestMessage(sessionID: sessionID, senderDeviceID: UUID())
         let requestData = try XCTUnwrap(
-            try DataChannelEnvelope.applicationListRequest(request).authenticated(using: token, counter: 1)
+            try DataChannelEnvelope.applicationListRequest(request)
+                .authenticatedV2(using: token, counter: 1, direction: .clientToHost)
         ).wireEncode()
         router.onSessionStarted = { _ in
             channel.simulateReceive(handshake)
@@ -355,7 +358,8 @@ final class ControlChannelAuthEnforcementTests: XCTestCase {
         ).wireEncode()
         let request = ApplicationListRequestMessage(sessionID: sessionID, senderDeviceID: clientID)
         let requestData = try XCTUnwrap(
-            try DataChannelEnvelope.applicationListRequest(request).authenticated(using: token, counter: 1)
+            try DataChannelEnvelope.applicationListRequest(request)
+                .authenticatedV2(using: token, counter: 1, direction: .clientToHost)
         ).wireEncode()
         let reached = expectation(description: "application list delivered while connection answer is sent")
         router.onApplicationListRequest = { _ in reached.fulfill() }
@@ -390,6 +394,8 @@ final class ControlChannelAuthEnforcementTests: XCTestCase {
         let token = ConnectionSecurity.tokenToHex(ConnectionSecurity.generateSessionToken())
         let hostProvider = MockPeerConnectionProvider()
         let hostTransport = WebRTCSessionManager(peerConnectionProvider: hostProvider)
+        // This test reproduces a lost initial handshake and verifies HostInputCommandRouter recovers on retry.
+        hostTransport.allowsUnauthenticatedTransportForTesting = true
         try await hostTransport.prepareSession(id: sessionID, role: .host)
         let hostConnection = try XCTUnwrap(hostProvider.lastCreatedConnection)
         let hostChannel = try XCTUnwrap(hostConnection.dataChannels[DataChannelConfiguration.controlChannel.label])

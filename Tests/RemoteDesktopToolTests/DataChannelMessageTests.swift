@@ -457,7 +457,6 @@ final class DataChannelMessageTests: XCTestCase {
     }
 
     func testTerminalOpenRoundTripPreservesStartupCommand() throws {
-        let hostID = UUID()
         let workspaceID = UUID()
         let message = TerminalOpenMessage(
             sessionID: UUID(),

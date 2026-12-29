@@ -24,7 +24,7 @@ final class HostInputCommandRouter: @unchecked Sendable {
     private var _activeSessionID: UUID?
     private var _isEnabled: Bool = false
     private var _terminalOnly: Bool = false
-    private var _terminalModeEnabled: Bool = true
+    private var _terminalModeEnabled: Bool = false
     /// The device that owns the session sent its token unsealed (an app that predates the signed
     /// key exchange). Anyone who read that token on the network holds the session key, so such a
     /// session never gets shells, agent runs or the Mac password.
@@ -583,7 +583,17 @@ final class HostInputCommandRouter: @unchecked Sendable {
     }
 
     private func handlePingEnvelope(_ envelope: DataChannelEnvelope) async {
-        guard validateControlEnvelopeAuth(envelope) else { return }
+        guard envelope.hasAcceptableTimestamp else { return }
+        let state = withLock { (_controlChannelAuthenticated, _activeSessionID) }
+        guard state.0, let activeSessionID = state.1 else { return }
+        // Standard client pings (DataChannelEnvelope.ping) carry nil sessionID and are unsigned.
+        // Reject explicit session mismatches and validate signed pings if authTag is present.
+        if let envelopeSessionID = envelope.sessionID, envelopeSessionID != activeSessionID {
+            return
+        }
+        if envelope.authTag != nil {
+            guard validateControlEnvelopeAuth(envelope) else { return }
+        }
         guard let message = try? envelope.decodePing() else { return }
         if let loss = message.lossPermille {
             webRTCSessionManager.recordClientLossReport(loss)
@@ -736,6 +746,16 @@ final class HostInputCommandRouter: @unchecked Sendable {
             rejectCommand(reason: "Virtual display profile authentication required")
             return
         }
+        guard !runtimePolicy.isSandboxedDistribution,
+              !modeProvider.currentMode.blocksRemoteInput,
+              !lockStateProvider().blocksRemoteInput else {
+            rejectCommand(reason: "Virtual display profile blocked by host policy or lock state")
+            return
+        }
+        guard shouldAllowDisplaySwitch() else {
+            rejectCommand(reason: "Virtual display profile rate-limited")
+            return
+        }
         guard let request = try? envelope.decodeVirtualDisplayProfileRequest(),
               envelope.sessionID == request.sessionID,
               request.sessionID == activeSessionID else {
@@ -816,6 +836,10 @@ final class HostInputCommandRouter: @unchecked Sendable {
         guard envelope.hasAcceptableTimestamp else { return }
         guard validateControlEnvelopeAuth(envelope) else { return }
 
+        guard !modeProvider.currentMode.blocksRemoteInput && runtimePolicy.supportsRemoteUnlock else {
+            rejectCommand(reason: "Remote unlock blocked by View Only policy")
+            return
+        }
         guard !isLegacyTokenSession else {
             rejectCommand(reason: "Remote Unlock needs an updated Vamp app: this session's key was sent unsealed")
             return
@@ -1438,7 +1462,11 @@ final class HostInputCommandRouter: @unchecked Sendable {
         guard state.0, let expectedToken = state.1 else {
             return false
         }
-        guard envelope.hasValidAuthentication(sessionTokenHex: expectedToken),
+        guard envelope.hasValidAuthentication(
+            sessionTokenHex: expectedToken,
+            expectedDirection: .clientToHost,
+            requireV2: webRTCSessionManager.usesControlChannelAuthV2
+        ),
               let counter = envelope.authCounter,
               counter > state.2,
               counter - state.2 <= DataChannelEnvelope.maxCounterGap else {

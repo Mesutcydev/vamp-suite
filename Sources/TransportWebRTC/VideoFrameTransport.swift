@@ -461,6 +461,10 @@ final class VideoFrameReassembler: @unchecked Sendable {
         var fragments: [Data?]
         var receivedByteCount: Int
         var parity: Data?
+
+        var bufferedByteCount: Int {
+            receivedByteCount + (parity?.count ?? 0)
+        }
     }
 
     // Keyed by (displayID, sequenceNumber): each display has its own sequence counter, so
@@ -472,6 +476,22 @@ final class VideoFrameReassembler: @unchecked Sendable {
     // (`Array(repeating:count:)`) or an out-of-range fragment index (crash).
     private static let maxFragmentCount = 8192
     private static let maxBytes = 64 * 1024 * 1024
+    /// Global in-flight byte ceiling across all concurrent assemblies and parity buffers
+    /// to prevent memory exhaustion / iOS Jetsam OOM from concurrent oversized assemblies.
+    static let defaultMaxInFlightBytes = 64 * 1024 * 1024
+    private let maxInFlightBytes: Int
+
+    init(maxInFlightBytes: Int = VideoFrameReassembler.defaultMaxInFlightBytes) {
+        self.maxInFlightBytes = max(1, maxInFlightBytes)
+    }
+
+    var inFlightByteCount: Int {
+        lock.withLock { currentInFlightBytes }
+    }
+
+    private var currentInFlightBytes: Int {
+        assemblies.values.reduce(0) { $0 + $1.bufferedByteCount }
+    }
 
     func reset() {
         lock.withLock { assemblies.removeAll() }
@@ -495,6 +515,7 @@ final class VideoFrameReassembler: @unchecked Sendable {
     private func ingestFragment(_ fragment: VideoFrameFragment) throws -> VideoFrameData? {
         guard fragment.fragmentCount > 0, fragment.fragmentCount <= Self.maxFragmentCount,
               fragment.totalByteCount > 0, fragment.totalByteCount <= Self.maxBytes,
+              fragment.totalByteCount <= maxInFlightBytes,
               fragment.fragmentIndex >= 0, fragment.fragmentIndex < fragment.fragmentCount else {
             throw VideoFrameData.DecodeError.dataTooShort
         }
@@ -504,6 +525,9 @@ final class VideoFrameReassembler: @unchecked Sendable {
                                     totalByteCount: fragment.totalByteCount,
                                     fragmentCount: fragment.fragmentCount)
         if assembly.fragments[fragment.fragmentIndex] == nil {
+            guard enforceInFlightByteCeiling(for: key, incomingBytes: fragment.payload.count) else {
+                throw VideoFrameData.DecodeError.dataTooShort
+            }
             assembly.fragments[fragment.fragmentIndex] = fragment.payload
             assembly.receivedByteCount += fragment.payload.count
         }
@@ -513,6 +537,7 @@ final class VideoFrameReassembler: @unchecked Sendable {
     private func ingestParity(_ parity: VideoFrameParity) throws -> VideoFrameData? {
         guard parity.fragmentCount > 1, parity.fragmentCount <= Self.maxFragmentCount,
               parity.totalByteCount > 0, parity.totalByteCount <= Self.maxBytes,
+              parity.totalByteCount <= maxInFlightBytes,
               !parity.payload.isEmpty, parity.payload.count <= Self.maxBytes else {
             throw VideoFrameData.DecodeError.dataTooShort
         }
@@ -521,8 +546,32 @@ final class VideoFrameReassembler: @unchecked Sendable {
         var assembly = try assembly(for: key,
                                     totalByteCount: parity.totalByteCount,
                                     fragmentCount: parity.fragmentCount)
-        if assembly.parity == nil { assembly.parity = parity.payload }
+        if assembly.parity == nil {
+            guard enforceInFlightByteCeiling(for: key, incomingBytes: parity.payload.count) else {
+                throw VideoFrameData.DecodeError.dataTooShort
+            }
+            assembly.parity = parity.payload
+        }
         return try finalize(assembly, key: key)
+    }
+
+    /// Evicts oldest other assemblies until `incomingBytes` fits under `maxInFlightBytes`.
+    /// Returns `false` (and drops `key`) if `key` alone would exceed the global byte ceiling.
+    private func enforceInFlightByteCeiling(for key: AssemblyKey, incomingBytes: Int) -> Bool {
+        guard incomingBytes >= 0, incomingBytes <= maxInFlightBytes else { return false }
+        while currentInFlightBytes + incomingBytes > maxInFlightBytes {
+            guard let oldestOther = assemblies
+                .filter({ $0.key != key })
+                .min(by: { $0.value.createdAt < $1.value.createdAt })?.key else {
+                break
+            }
+            assemblies.removeValue(forKey: oldestOther)
+        }
+        if currentInFlightBytes + incomingBytes > maxInFlightBytes {
+            assemblies.removeValue(forKey: key)
+            return false
+        }
+        return true
     }
 
     /// Get-or-create an assembly, rejecting a packet whose sizing disagrees with one

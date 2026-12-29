@@ -45,12 +45,13 @@ struct ControlNightBackground: View {
 struct ControlSyncLogo: View {
     var isAwake = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
             Head().fill(ControlDesign.ink, style: FillStyle(eoFill: true))
             Eyes().fill(ControlDesign.ink)
-                .keyframeAnimator(initialValue: 1.0, repeating: isAwake && !reduceMotion) { eyes, lid in
+                .keyframeAnimator(initialValue: 1.0, repeating: isAwake && !reduceMotion && scenePhase == .active) { eyes, lid in
                     eyes.scaleEffect(y: isAwake ? lid : 0.25, anchor: UnitPoint(x: 0.5, y: 11.5 / 31))
                 } keyframes: { _ in
                     LinearKeyframe(1, duration: 6)
@@ -182,9 +183,17 @@ enum ControlNightScene {
 extension ProjectionTransform {
     /// Lays a flat view of `size` onto four corners: top left, top right, bottom right, bottom left.
     init(_ size: CGSize, onto p: [CGPoint]) {
+        guard p.count == 4, size.width > 0, size.height > 0 else {
+            self.init()
+            return
+        }
         let dx1 = p[1].x - p[2].x, dx2 = p[3].x - p[2].x, sx = p[0].x - p[1].x + p[2].x - p[3].x
         let dy1 = p[1].y - p[2].y, dy2 = p[3].y - p[2].y, sy = p[0].y - p[1].y + p[2].y - p[3].y
         let den = dx1 * dy2 - dx2 * dy1
+        guard abs(den) > 1e-6 else {
+            self.init()
+            return
+        }
         let g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den
         self.init()
         m11 = (p[1].x - p[0].x + g * p[1].x) / size.width
@@ -239,18 +248,46 @@ struct ControlNightMac: View {
     }
 }
 
+private struct NightGlassModifier: ViewModifier {
+    let radius: CGFloat
+    let shade: Double
+    let interactive: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if reduceTransparency {
+            content
+                .background(Color(white: 0.12), in: shape)
+                .overlay { shape.strokeBorder(.white.opacity(0.28), lineWidth: 0.8).allowsHitTesting(false) }
+        } else {
+            #if os(iOS) && compiler(>=6.2)
+            if #available(iOS 26, *) {
+                content
+                    .background(.black.opacity(shade), in: shape)
+                    .glassEffect(.clear.interactive(interactive), in: shape)
+            } else {
+                legacyGlass(content: content, shape: shape)
+            }
+            #else
+            legacyGlass(content: content, shape: shape)
+            #endif
+        }
+    }
+
+    private func legacyGlass(content: Content, shape: RoundedRectangle) -> some View {
+        content
+            .background(.black.opacity(shade), in: shape)
+            .background(.ultraThinMaterial, in: shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.6).allowsHitTesting(false) }
+    }
+}
+
 extension View {
     /// Apple's clear Liquid Glass, or the system's thinnest material before iOS 26.
     /// `shade` darkens it so white text reads over a white window.
-    @ViewBuilder func nightGlass(_ radius: CGFloat, shade: Double = 0, interactive: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        if #available(iOS 26, *) {
-            background(.black.opacity(shade), in: shape).glassEffect(.clear.interactive(interactive), in: shape)
-        } else {
-            background(.black.opacity(shade), in: shape)
-                .background(.ultraThinMaterial, in: shape)
-                .overlay { shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.6).allowsHitTesting(false) }
-        }
+    func nightGlass(_ radius: CGFloat, shade: Double = 0, interactive: Bool = false) -> some View {
+        modifier(NightGlassModifier(radius: radius, shade: shade, interactive: interactive))
     }
 }
 
@@ -335,6 +372,8 @@ struct ControlNightDesk: View {
         .overlay(alignment: .topLeading) {
             Text(line)
                 .font(.callout).foregroundStyle(ControlDesign.ink)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
                 .id(selected.id)
                 .transition(.opacity)
                 .padding(.horizontal, ControlDesign.gutter).padding(.top, 2)
@@ -552,6 +591,7 @@ private struct ControlNightPreview: View {
     let renderer: VideoRendererViewModel?
     let isMoving: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private var isOff: Bool { mac.status == .offline && !mac.isLive }
     private var preset: StreamQualityPreset { environment.preferredQualityPreset }
@@ -559,7 +599,7 @@ private struct ControlNightPreview: View {
     var body: some View {
         GeometryReader { proxy in
             let isSlow = mac.usesSync && (preset == .performance || preset == .balanced)
-            TimelineView(.animation(minimumInterval: isSlow ? 1 / 30 : 1 / 60, paused: !isMoving || reduceMotion || isOff)) { context in
+            TimelineView(.animation(minimumInterval: isSlow ? 1 / 30 : 1 / 60, paused: !isMoving || reduceMotion || isOff || scenePhase != .active)) { context in
                 let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
                 ZStack(alignment: .topLeading) {
                     picture

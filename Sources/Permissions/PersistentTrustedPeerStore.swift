@@ -15,6 +15,7 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
     private var peers: [TrustedPeer] = []
     private let fileURL: URL
     private var loaded = false
+    private var activeLoadTask: Task<Data?, Error>?
 
     public init(directory: URL? = nil) {
         let dir = directory ?? PersistentTrustedPeerStore.defaultDirectory
@@ -24,7 +25,7 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
     // MARK: - TrustedPeerStoreProtocol
 
     public func trustedPeers() async throws -> [TrustedPeer] {
-        try loadIfNeeded()
+        try await loadIfNeeded()
         return peers.filter { !$0.isRevoked }
     }
 
@@ -32,7 +33,7 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
         guard PublicKeyFingerprint.isValid(peer.fingerprint) else {
             throw TrustedPeerStoreError.invalidFingerprint
         }
-        try loadIfNeeded()
+        try await loadIfNeeded()
         // Upsert by stable fingerprint first, then by peer ID as a fallback.
         if let idx = peers.firstIndex(where: { $0.fingerprint == peer.fingerprint }) {
             var updated = peer
@@ -55,7 +56,7 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
     }
 
     public func revokePeer(id: UUID) async throws {
-        try loadIfNeeded()
+        try await loadIfNeeded()
         guard let idx = peers.firstIndex(where: { $0.id == id }) else { return }
         peers[idx].isRevoked = true
         try persist()
@@ -64,42 +65,42 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
     // MARK: - Extended API
 
     /// All peers including revoked (for UI display).
-    public func allPeers() throws -> [TrustedPeer] {
-        try loadIfNeeded()
+    public func allPeers() async throws -> [TrustedPeer] {
+        try await loadIfNeeded()
         return peers
     }
 
     /// Check whether a peer ID is trusted (not revoked).
-    public func isTrusted(peerID: UUID) throws -> Bool {
-        try loadIfNeeded()
+    public func isTrusted(peerID: UUID) async throws -> Bool {
+        try await loadIfNeeded()
         return peers.contains { $0.id == peerID && !$0.isRevoked }
     }
 
     /// Check whether a fingerprint matches a trusted peer.
     /// This is the hook for certificate pinning verification.
-    public func isTrustedFingerprint(_ fingerprint: String) throws -> Bool {
-        try loadIfNeeded()
+    public func isTrustedFingerprint(_ fingerprint: String) async throws -> Bool {
+        try await loadIfNeeded()
         return peers.contains { $0.fingerprint == fingerprint && !$0.isRevoked }
     }
 
     /// Update the lastSeenAt timestamp for a peer.
-    public func updateLastSeen(peerID: UUID) throws {
-        try loadIfNeeded()
+    public func updateLastSeen(peerID: UUID) async throws {
+        try await loadIfNeeded()
         guard let idx = peers.firstIndex(where: { $0.id == peerID }) else { return }
         peers[idx].lastSeenAt = Date()
         try persist()
     }
 
-    public func updateLastSeen(fingerprint: String) throws {
-        try loadIfNeeded()
+    public func updateLastSeen(fingerprint: String) async throws {
+        try await loadIfNeeded()
         guard let idx = peers.firstIndex(where: { $0.fingerprint == fingerprint }) else { return }
         peers[idx].lastSeenAt = Date()
         try persist()
     }
 
     /// Permanently remove a peer (forget, not just revoke).
-    public func removePeer(id: UUID) throws {
-        try loadIfNeeded()
+    public func removePeer(id: UUID) async throws {
+        try await loadIfNeeded()
         peers.removeAll { $0.id == id }
         try persist()
     }
@@ -107,6 +108,7 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
     /// Remove all peers.
     public func removeAll() throws {
         peers.removeAll()
+        loaded = true
         try persist()
     }
 
@@ -117,7 +119,7 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
     public nonisolated func hasAnyTrustedPeerOnDisk() -> Bool {
         guard FileManager.default.fileExists(atPath: fileURL.path),
               let data = try? Data(contentsOf: fileURL),
-              let stored = try? JSONDecoder().decode([TrustedPeer].self, from: data) else {
+              let stored = try? Self.decodePeers(from: data) else {
             return false
         }
         return stored.contains { !$0.isRevoked }
@@ -125,30 +127,53 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
 
     // MARK: - Persistence
 
-    private func loadIfNeeded() throws {
+    private func loadIfNeeded() async throws {
         guard !loaded else { return }
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            loaded = true
-            return
-        }
-        let data: Data
-        do {
+        let task: Task<Data?, Error>
+        if let existing = activeLoadTask {
+            task = existing
+        } else {
+            let url = fileURL
+            let log = logger
             // Retry transient read failures before giving up. A paired Mac is most often
             // reached remotely (Tailscale) while it sits at the lock screen, and a file
             // written by an older build with `.completeFileProtection` can be momentarily
             // unreadable there — a single failed read would wrongly re-prompt an already
-            // trusted device. New writes use `...UntilFirstUserAuthentication` (see persist),
-            // so this only bridges legacy files until the next successful write migrates them.
-            data = try Self.readWithRetry(fileURL, attempts: 3, logger: logger)
+            // trusted device. New writes use plain atomic write (see persist), so this
+            // only bridges legacy files until the next successful write migrates them.
+            let created = Task<Data?, Error> {
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    return nil
+                }
+                return try await Self.readWithRetry(url, attempts: 3, logger: log)
+            }
+            activeLoadTask = created
+            task = created
+        }
+
+        let data: Data?
+        do {
+            data = try await task.value
         } catch {
+            if activeLoadTask == task {
+                activeLoadTask = nil
+            }
             // Do NOT mark `loaded` or rename the file — that would erase every
-            // pairing.  Surface the error so the caller falls back to
+            // pairing. Surface the error so the caller falls back to
             // requires-approval for this single offer, and try again on the next.
             logger.error("Trusted peer store read failed after retries: \(error.localizedDescription, privacy: .public)")
             throw error
         }
+        if activeLoadTask == task {
+            activeLoadTask = nil
+        }
+        guard !loaded else { return }
+        guard let data else {
+            loaded = true
+            return
+        }
         do {
-            peers = try JSONDecoder().decode([TrustedPeer].self, from: data)
+            peers = try Self.decodePeers(from: data)
             loaded = true
             // Files written by older builds are 0644; tighten without waiting for the next write.
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
@@ -161,10 +186,47 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
         }
     }
 
+    /// Decodes trusted peers using the default Apple-epoch date strategy first, falling back
+    /// to ISO-8601 (with or without fractional seconds) for legacy files before treating the
+    /// store as corrupt.
+    private static func decodePeers(from data: Data) throws -> [TrustedPeer] {
+        do {
+            return try JSONDecoder().decode([TrustedPeer].self, from: data)
+        } catch let defaultError {
+            let isoDecoder = JSONDecoder()
+            isoDecoder.dateDecodingStrategy = .iso8601
+            if let decoded = try? isoDecoder.decode([TrustedPeer].self, from: data) {
+                return decoded
+            }
+            let fractionalDecoder = JSONDecoder()
+            fractionalDecoder.dateDecodingStrategy = .custom { decoder in
+                let container = try decoder.singleValueContainer()
+                let string = try container.decode(String.self)
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = formatter.date(from: string) {
+                    return date
+                }
+                formatter.formatOptions = [.withInternetDateTime]
+                if let date = formatter.date(from: string) {
+                    return date
+                }
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "Invalid ISO-8601 date string: \(string)"
+                )
+            }
+            if let decoded = try? fractionalDecoder.decode([TrustedPeer].self, from: data) {
+                return decoded
+            }
+            throw defaultError
+        }
+    }
+
     /// Read a file, retrying a few times on transient failures (e.g. a legacy
-    /// data-protected file briefly unreadable at the lock screen). ponytail: fixed 3
-    /// attempts with a short sleep — the real cure is the protection class on write.
-    private static func readWithRetry(_ url: URL, attempts: Int, logger: Logger) throws -> Data {
+    /// data-protected file briefly unreadable at the lock screen). Fixed 3 attempts
+    /// with a non-blocking async sleep so the cooperative thread pool is never stalled.
+    private static func readWithRetry(_ url: URL, attempts: Int, logger: Logger) async throws -> Data {
         var lastError: Error?
         for attempt in 0..<max(1, attempts) {
             do {
@@ -173,7 +235,7 @@ public actor PersistentTrustedPeerStore: TrustedPeerStoreProtocol {
                 lastError = error
                 if attempt < attempts - 1 {
                     logger.error("Trusted peer store read attempt \(attempt + 1) failed (will retry): \(error.localizedDescription, privacy: .public)")
-                    Thread.sleep(forTimeInterval: 0.15)
+                    try? await Task.sleep(nanoseconds: 150_000_000)
                 }
             }
         }

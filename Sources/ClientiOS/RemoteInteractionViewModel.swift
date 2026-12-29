@@ -95,7 +95,9 @@ final class RemoteInteractionViewModel: ObservableObject {
     // order (a per-call Task could reorder). High-frequency continuous input
     // (pointer moves, scroll) is coalesced and flushed once per display refresh
     // instead of emitting one authenticated envelope per touch sample.
-    private var sendContinuation: AsyncStream<InputCommandMessage>.Continuation?
+    private var pendingCommands: [InputCommandMessage] = []
+    private var signalContinuation: AsyncStream<Void>.Continuation?
+    private let maxQueuedNonReleaseCommands = 128
     private var senderTask: Task<Void, Never>?
     private var pendingMove: PointerMoveCommand?
     private var pendingScrollDX: Double = 0
@@ -113,7 +115,7 @@ final class RemoteInteractionViewModel: ObservableObject {
 
     deinit {
         flushLink?.invalidate()
-        sendContinuation?.finish()
+        signalContinuation?.finish()
         senderTask?.cancel()
     }
 
@@ -516,25 +518,69 @@ final class RemoteInteractionViewModel: ObservableObject {
     private func enqueue(_ command: InputCommand) {
         guard let sessionID else { return }
         startSenderIfNeeded()
-        sendContinuation?.yield(InputCommandMessage(sessionID: sessionID, command: command))
+        let message = InputCommandMessage(sessionID: sessionID, command: command)
+        let isRelease = Self.isReleaseCommand(command)
+        if !isRelease && pendingCommands.count >= maxQueuedNonReleaseCommands {
+            // Coalesce continuous pointer moves/scrolls rather than dropping discrete
+            // button/key events (and never drop key-up / pointer-up releases).
+            switch command {
+            case .pointerMove:
+                if let idx = pendingCommands.lastIndex(where: { if case .pointerMove = $0.command { return true }; return false }) {
+                    pendingCommands[idx] = message
+                    signalContinuation?.yield(())
+                    return
+                }
+            case .scroll:
+                if let idx = pendingCommands.lastIndex(where: { if case .scroll = $0.command { return true }; return false }) {
+                    pendingCommands[idx] = message
+                    signalContinuation?.yield(())
+                    return
+                }
+            default:
+                if let dropIdx = pendingCommands.firstIndex(where: { Self.isCoalescible($0.command) }) {
+                    pendingCommands.remove(at: dropIdx)
+                }
+            }
+        }
+        pendingCommands.append(message)
+        signalContinuation?.yield(())
+    }
+
+    private static func isReleaseCommand(_ command: InputCommand) -> Bool {
+        switch command {
+        case .key(let key): return key.action == .up
+        case .pointerButton(let button): return button.action == .up
+        default: return false
+        }
+    }
+
+    private static func isCoalescible(_ command: InputCommand) -> Bool {
+        switch command {
+        case .pointerMove, .scroll: return true
+        default: return false
+        }
     }
 
     private func startSenderIfNeeded() {
         guard senderTask == nil else { return }
-        // Bound the outbound input queue so a stalled transport can never grow memory
-        // unboundedly; continuous pointer/scroll events are already coalesced per frame.
-        let stream = AsyncStream<InputCommandMessage>(bufferingPolicy: .bufferingOldest(128)) { cont in
-            self.sendContinuation = cont
+        // Signal-driven consumer over `pendingCommands` so a stalled transport stays
+        // bounded for continuous motion while discrete `.up` releases are never dropped.
+        let signalStream = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { cont in
+            self.signalContinuation = cont
         }
         senderTask = Task { [weak self] in
-            for await message in stream {
+            for await _ in signalStream {
                 guard let self else { break }
-                do {
-                    try await self.webRTCSessionManager.sendInputCommand(message)
-                    self.commandsSent &+= 1
-                    if self.lastError != nil { self.lastError = nil }
-                } catch {
-                    self.lastError = error.localizedDescription
+                while !self.pendingCommands.isEmpty {
+                    guard !Task.isCancelled else { return }
+                    let message = self.pendingCommands.removeFirst()
+                    do {
+                        try await self.webRTCSessionManager.sendInputCommand(message)
+                        self.commandsSent &+= 1
+                        if self.lastError != nil { self.lastError = nil }
+                    } catch {
+                        self.lastError = error.localizedDescription
+                    }
                 }
             }
         }

@@ -81,10 +81,11 @@ final class HostSessionRegistry: @unchecked Sendable {
             guard !loaded else { return }
             loaded = true
             do {
-                try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+                try Self.ensurePrivateDirectory(at: rootURL)
                 let files = try FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)
                     .filter { $0.pathExtension == "json" }
                 for file in files {
+                    Self.applyPrivateFilePermissions(at: file)
                     guard let data = try? Data(contentsOf: file),
                           let record = try? JSONDecoder.iso8601().decode(SessionRecord.self, from: data) else {
                         logger.warning("Skipping unreadable session registry file \(file.lastPathComponent)")
@@ -251,13 +252,28 @@ final class HostSessionRegistry: @unchecked Sendable {
         let url = fileURL(for: sessionID)
         let temp = url.appendingPathExtension("tmp")
         do {
-            try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            try Self.ensurePrivateDirectory(at: rootURL)
             try data.write(to: temp, options: .atomic)
+            Self.applyPrivateFilePermissions(at: temp)
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+            Self.applyPrivateFilePermissions(at: url)
         } catch {
             logger.warning("Failed to persist session \(sessionID.uuidString): \(error.localizedDescription, privacy: .public)")
             try? FileManager.default.removeItem(at: temp)
         }
+    }
+
+    private static func ensurePrivateDirectory(at url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+    }
+
+    private static func applyPrivateFilePermissions(at url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     private func pruneReapedSessionsLocked(olderThan cutoff: Date) {

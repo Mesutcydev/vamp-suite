@@ -78,8 +78,8 @@ targets:
       - path: Sources/ClientiOS/Localizable.xcstrings
     settings:
       base:
-        MARKETING_VERSION: 2.1.7
-        CURRENT_PROJECT_VERSION: 87
+        MARKETING_VERSION: 2.1.8
+        CURRENT_PROJECT_VERSION: 88
         VAMP_DISTRIBUTION_CHANNEL: website
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.macclient
         PRODUCT_NAME: Vamp Control macOS

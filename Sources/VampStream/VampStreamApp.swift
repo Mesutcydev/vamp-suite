@@ -143,7 +143,7 @@ struct VampStreamRootView: View {
             }
         }
         .task {
-            environment.pictureInPictureStateProvider = { [weak pictureInPicture] in
+            environment.pictureInPictureStateProvider = { [weak pictureInPicture = pictureInPicture] in
                 guard let pictureInPicture else { return (false, false, false) }
                 return (pictureInPicture.isActive, pictureInPicture.isStarting, pictureInPicture.canAutoStartNow)
             }

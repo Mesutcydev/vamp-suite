@@ -16,6 +16,7 @@ struct MacAppStreamPicker: View {
 
     private let columns = [GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 12)]
     @State private var appPendingClose: RemoteApplication?
+    @State private var sortedApplications: [RemoteApplication] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,6 +26,8 @@ struct MacAppStreamPicker: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacBrand.pageBackdrop)
+        .onAppear { rebuildSortedApplications() }
+        .onChange(of: vm.applications) { _ in rebuildSortedApplications() }
         .confirmationDialog(
             "Close \(appPendingClose?.name ?? "this app") on \(hostName)?",
             isPresented: Binding(get: { appPendingClose != nil }, set: { if !$0 { appPendingClose = nil } }),
@@ -135,12 +138,32 @@ struct MacAppStreamPicker: View {
 
     /// Running apps first, then alphabetical — the Mac's frontmost app leads,
     /// which is almost always the one the user came here to open.
-    private var sortedApplications: [RemoteApplication] {
-        vm.applications.sorted { lhs, rhs in
+    private func rebuildSortedApplications() {
+        sortedApplications = vm.applications.sorted { lhs, rhs in
             if lhs.isActive != rhs.isActive { return lhs.isActive }
             if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
+    }
+}
+
+private enum MacAppIconCache {
+    static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 256
+        return c
+    }()
+
+    static func image(for application: RemoteApplication) -> NSImage? {
+        guard let base64 = application.iconPNGBase64, !base64.isEmpty else { return nil }
+        let key = "\(application.bundleIdentifier):\(base64.hashValue)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        guard let data = Data(base64Encoded: base64),
+              let image = NSImage(data: data) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
     }
 }
 
@@ -150,6 +173,7 @@ private struct MacAppStreamTile: View {
     let onSelect: () -> Void
 
     @State private var hovering = false
+    @State private var decodedIcon: NSImage?
 
     var body: some View {
         Button(action: onSelect) {
@@ -174,6 +198,12 @@ private struct MacAppStreamTile: View {
         .buttonStyle(.plain)
         .disabled(isBusy)
         .onHover { hovering = $0 }
+        .onAppear {
+            decodedIcon = MacAppIconCache.image(for: application)
+        }
+        .onChange(of: application.iconPNGBase64) { _ in
+            decodedIcon = MacAppIconCache.image(for: application)
+        }
         .help(application.isRunning
               ? "Stream \(application.name)"
               : "Open \(application.name) on the Mac and stream it")
@@ -183,10 +213,8 @@ private struct MacAppStreamTile: View {
 
     @ViewBuilder
     private var icon: some View {
-        if let base64 = application.iconPNGBase64,
-           let data = Data(base64Encoded: base64),
-           let image = NSImage(data: data) {
-            Image(nsImage: image)
+        if let decodedIcon {
+            Image(nsImage: decodedIcon)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
         } else {

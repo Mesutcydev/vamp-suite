@@ -54,7 +54,13 @@ struct MacStreamingPaywallView: View {
                     Button {
                         Task { await unlock.purchase() }
                     } label: {
-                        Text("Unlock for \(unlock.product?.displayPrice ?? "$14.99")")
+                        if let product = unlock.product {
+                            Text("Unlock for \(product.displayPrice)")
+                        } else if unlock.isLoading {
+                            Text("Loading price…")
+                        } else {
+                            Text("Unlock Vamp Pro")
+                        }
                     }
                     .buttonStyle(MacCapsuleButtonStyle(kind: .primary, large: true))
                     .keyboardShortcut(.defaultAction)

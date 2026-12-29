@@ -358,8 +358,230 @@
         }
       }
     },
-    "%@ free today — go Pro to remove the 15-min daily cap": {},
-    "%@ free today — go pro to remove the daily cap": {},
+    "%@ free today — go Pro to remove the 15-min daily cap": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ مجانًا اليوم — رقِّ إلى Pro لإزالة الحد اليومي البالغ 15 دقيقة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ heute kostenlos — mit Pro entfällt das Tageslimit von 15 Min."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis hoy — pásate a Pro para quitar el límite diario de 15 min"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratuits aujourd’hui — passez à Pro pour retirer la limite de 15 min/jour"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "आज %@ मुफ़्त — 15 मिनट की दैनिक सीमा हटाने के लिए Pro लें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis oggi — passa a Pro per rimuovere il limite giornaliero di 15 min"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本日の無料枠は残り %@ — Pro にアップグレードして1日15分の上限を解除"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오늘 %@ 무료 — Pro로 업그레이드해 일일 15분 제한 해제"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis vandaag — ga Pro om de daglimiet van 15 min te verwijderen"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ za darmo dzisiaj — przejdź na Pro, aby usunąć dzienny limit 15 min"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ grátis hoje — assine o Pro para remover o limite diário de 15 min"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сегодня бесплатно %@ — перейдите на Pro, чтобы снять лимит 15 мин/день"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis idag — uppgradera till Pro för att ta bort gränsen på 15 min/dag"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ฟรี %@ วันนี้ — อัปเกรดเป็น Pro เพื่อปลดล็อกข้อจำกัด 15 นาทีต่อวัน"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bugün %@ ücretsiz — günlük 15 dk sınırını kaldırmak için Pro’ya geçin"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hôm nay miễn phí %@ — nâng cấp Pro để bỏ giới hạn 15 phút/ngày"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日剩余 %@ 免费时长 — 升级 Pro 可移除每日 15 分钟上限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日剩餘 %@ 免費時間 — 升級 Pro 可移除每日 15 分鐘上限"
+          }
+        }
+      }
+    },
+    "%@ free today — go pro to remove the daily cap": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ مجانًا اليوم — رقِّ إلى pro لإزالة الحد اليومي"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ heute kostenlos — mit Pro entfällt das Tageslimit"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis hoy — pásate a Pro para quitar el límite diario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratuits aujourd’hui — passez à Pro pour retirer la limite quotidienne"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "आज %@ मुफ़्त — दैनिक सीमा हटाने के लिए Pro लें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis oggi — passa a pro per rimuovere il limite giornaliero"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本日の無料枠は残り %@ — Pro にアップグレードして1日の上限を解除"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오늘 %@ 무료 — Pro로 업그레이드해 일일 제한 해제"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis vandaag — ga pro om de daglimiet te verwijderen"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ za darmo dzisiaj — przejdź na pro, aby usunąć dzienny limit"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ grátis hoje — assine o Pro para remover o limite diário"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сегодня бесплатно %@ — перейдите на Pro, чтобы снять дневной лимит"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ gratis idag — uppgradera till pro för att ta bort dagsgränsen"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ฟรี %@ วันนี้ — อัปเกรดเป็น Pro เพื่อปลดล็อกข้อจำกัดรายวัน"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bugün %@ ücretsiz — günlük sınırı kaldırmak için pro’ya geçin"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hôm nay miễn phí %@ — nâng cấp Pro để bỏ giới hạn hàng ngày"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日剩余 %@ 免费时长 — 升级 Pro 可移除每日上限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日剩餘 %@ 免費時間 — 升級 Pro 可移除每日上限"
+          }
+        }
+      }
+    },
     "%@ left": {
       "localizations": {
         "ar": {
@@ -1306,7 +1528,118 @@
         }
       }
     },
-    "Built for remote work, IT support, and power users who live in their Mac from their Mac.": {},
+    "Built for remote work, IT support, and power users who live in their Mac from their Mac.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مصمم للعمل عن بُعد ودعم تقنية المعلومات والمستخدمين المحترفين الذين يديرون Mac الخاص بهم من جهاز Mac."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gemacht für Remote-Arbeit, IT-Support und Power-User, die ihren Mac direkt von ihrem Mac aus nutzen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pensado para trabajo remoto, soporte de TI y usuarios avanzados que trabajan en su Mac desde su Mac."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conçu pour le télétravail, le support informatique et les utilisateurs avancés qui pilotent leur Mac depuis leur Mac."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रिमोट काम, IT सहायता और उन पावर उपयोगकर्ताओं के लिए निर्मित जो हमेशा अपने Mac पर निर्भर रहते हैं।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pensato per lavoro remoto, supporto IT e utenti esperti che vivono sul proprio Mac dal proprio Mac."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リモートワーク、IT サポート、そして Mac から別の Mac を使いこなすパワーユーザーのために設計されています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원격 근무, IT 지원, 그리고 Mac에서 다른 Mac을 능숙하게 다루는 파워 유저를 위해 만들었습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gebouwd voor thuiswerken, IT-ondersteuning en gevorderde gebruikers die op hun Mac leven vanaf hun Mac."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stworzony do pracy zdalnej, wsparcia IT i dla zaawansowanych użytkowników, którzy pracują na komputerze Mac z komputera Mac."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feito para trabalho remoto, suporte de TI e usuários avançados que usam seu Mac a partir do próprio Mac."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создано для удалённой работы, ИТ-поддержки и опытных пользователей, которые постоянно работают на Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Byggd för distansarbete, IT-support och avancerade användare som lever i sin Mac från sin Mac."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "สร้างมาเพื่อการทำงานระยะไกล การสนับสนุนด้าน IT และผู้ใช้ระดับสูงที่ทำงานบน Mac เป็นประจำ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uzaktan çalışma, BT desteği ve Mac’ini doğrudan Mac’inden yöneten ileri düzey kullanıcılar için geliştirildi."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Được xây dựng cho làm việc từ xa, hỗ trợ CNTT và người dùng chuyên nghiệp luôn làm việc trên Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专为远程办公、IT 支持以及随时从 Mac 操控 Mac 的高级用户打造。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專為遠端工作、IT 支援，以及習慣在 Mac 上操控 Mac 的進階使用者打造。"
+          }
+        }
+      }
+    },
     "Cancel": {
       "localizations": {
         "ar": {
@@ -3431,13 +3764,220 @@
         }
       }
     },
-    "For outside-LAN access, connect both devices with Tailscale and use the Mac’s Tailscale IP.": {},
+    "For outside-LAN access, connect both devices with Tailscale and use the Mac’s Tailscale IP.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "للوصول من خارج الشبكة المحلية، اربط الجهازين عبر Tailscale واستخدم عنوان IP الخاص بجهاز Mac على Tailscale."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für den Zugriff außerhalb des LAN verbinde beide Geräte mit Tailscale und verwende die Tailscale-IP des Mac."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para acceder desde fuera de la red local, conecta ambos dispositivos con Tailscale y usa la IP de Tailscale del Mac."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pour un accès hors du réseau local, connectez les deux appareils via Tailscale et utilisez l’IP Tailscale du Mac."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAN के बाहर से एक्सेस के लिए, दोनों डिवाइसों को Tailscale से कनेक्ट करें और Mac के Tailscale IP का उपयोग करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per accedere fuori dalla LAN, connetti entrambi i dispositivi con Tailscale e usa l’IP Tailscale del Mac."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAN 外からアクセスするには、両方のデバイスを Tailscale に接続し、Mac の Tailscale IP を使用してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "외부 네트워크에서 접근하려면 두 기기를 Tailscale로 연결하고 Mac의 Tailscale IP를 사용하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voor toegang buiten het LAN verbind je beide apparaten met Tailscale en gebruik je het Tailscale-IP van de Mac."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aby uzyskać dostęp spoza sieci LAN, połącz oba urządzenia przez Tailscale i użyj adresu IP Tailscale komputera Mac."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para acesso fora da rede local, conecte os dois dispositivos com o Tailscale e use o IP do Tailscale do Mac."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для доступа вне локальной сети подключите оба устройства к Tailscale и используйте IP-адрес Mac в Tailscale."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "För åtkomst utanför LAN ansluter du båda enheterna med Tailscale och använder Mac-datorns Tailscale-IP."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "สำหรับการเข้าถึงจากนอก LAN ให้เชื่อมต่อทั้งสองอุปกรณ์ด้วย Tailscale และใช้ IP ของ Tailscale บน Mac"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yerel ağ dışından erişim için iki aygıtı da Tailscale ile bağlayın ve Mac’in Tailscale IP adresini kullanın."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Để truy cập ngoài mạng LAN, hãy kết nối cả hai thiết bị với Tailscale và dùng IP Tailscale của máy Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如需在局域网外访问，请让两台设备都连接 Tailscale，并使用 Mac 的 Tailscale IP。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如需在區域網路外存取，請讓兩部裝置都連線至 Tailscale，並使用 Mac 的 Tailscale IP。"
+          }
+        }
+      }
+    },
     "Full remote control over your Mac — from the sofa, from a coffee shop, or from the other side of the world.": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تحكم كامل عن بُعد في جهاز Mac — من الأريكة أو المقهى أو من الجانب الآخر من العالم."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volle Fernsteuerung für deinen Mac — vom Sofa, aus dem Café oder vom anderen Ende der Welt."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "Full remote control over your Mac — from the sofa, from a coffee shop, or from the other side of the world."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control remoto total de tu Mac: desde el sofá, una cafetería o el otro lado del mundo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contrôle total à distance de votre Mac — depuis le canapé, un café ou l’autre bout du monde."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अपने Mac पर पूरा रिमोट नियंत्रण — सोफ़े से, कॉफ़ी शॉप से या दुनिया के किसी भी कोने से।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controllo remoto completo del tuo Mac — dal divano, da un bar o dall’altra parte del mondo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソファからでも、カフェからでも、世界の反対側からでも、Mac をフルリモート操作。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소파에서든, 카페에서든, 지구 반대편에서든 Mac을 완벽하게 원격 제어하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volledige bediening op afstand van je Mac — vanaf de bank, in een café of vanaf de andere kant van de wereld."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pełne zdalne sterowanie komputerem Mac — z kanapy, kawiarni lub drugiego końca świata."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controle remoto total do seu Mac — do sofá, de um café ou do outro lado do mundo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Полный удалённый доступ к вашему Mac — с дивана, из кофейни или с другого конца света."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full fjärrstyrning av din Mac — från soffan, ett kafé eller andra sidan jorden."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ควบคุม Mac ของคุณจากระยะไกลอย่างเต็มรูปแบบ ไม่ว่าจะจากโซฟา ร้านกาแฟ หรืออีกซีกโลกหนึ่ง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac’iniz üzerinde tam uzaktan denetim — kanepeden, kafeden veya dünyanın öbür ucundan."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Điều khiển hoàn toàn máy Mac từ xa — từ ghế sofa, quán cà phê hay ở nửa kia thế giới."
           }
         },
         "zh-Hans": {
@@ -3456,7 +3996,117 @@
     },
     "GET VAMP TERMINAL HOST": {
       "comment": "A label for a button that downloads the Vamp Host app.",
-      "isCommentAutoGenerated": true
+      "isCommentAutoGenerated": true,
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "احصل على VAMP TERMINAL HOST"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL HOST LADEN"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OBTENER VAMP TERMINAL HOST"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OBTENIR VAMP TERMINAL HOST"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL HOST प्राप्त करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OTTIENI VAMP TERMINAL HOST"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL HOST を入手"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL HOST 받기"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DOWNLOAD VAMP TERMINAL HOST"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "POBIERZ VAMP TERMINAL HOST"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OBTER VAMP TERMINAL HOST"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ПОЛУЧИТЬ VAMP TERMINAL HOST"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HÄMTA VAMP TERMINAL HOST"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "รับ VAMP TERMINAL HOST"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL HOST’U EDİN"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TẢI VAMP TERMINAL HOST"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取 VAMP TERMINAL HOST"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取得 VAMP TERMINAL HOST"
+          }
+        }
+      }
     },
     "Gestures": {
       "localizations": {
@@ -3578,9 +4228,230 @@
     },
     "HOW VAMP TERMINAL WORKS": {
       "comment": "The title of a card that describes how Vamp Control works.",
-      "isCommentAutoGenerated": true
+      "isCommentAutoGenerated": true,
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "كيف يعمل VAMP TERMINAL"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SO FUNKTIONIERT VAMP TERMINAL"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CÓMO FUNCIONA VAMP TERMINAL"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COMMENT FONCTIONNE VAMP TERMINAL"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL कैसे काम करता है"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COME FUNZIONA VAMP TERMINAL"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL の仕組み"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL 작동 방식"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HOE VAMP TERMINAL WERKT"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JAK DZIAŁA VAMP TERMINAL"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COMO O VAMP TERMINAL FUNCIONA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "КАК РАБОТАЕТ VAMP TERMINAL"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SÅ FUNGERAR VAMP TERMINAL"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL ทำงานอย่างไร"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL NASIL ÇALIŞIR"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CÁCH VAMP TERMINAL HOẠT ĐỘNG"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL 的工作原理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VAMP TERMINAL 的運作方式"
+          }
+        }
+      }
     },
-    "It’s an Apple-Silicon Mac on Wi-Fi, which macOS can’t wake from sleep over the network without an Apple TV/HomePod acting as a Sleep Proxy.\n\nFix: on the Mac, open Vamp Host → Settings → turn on “Keep Mac Awake & Reachable” (so it never sleeps), or connect it via Ethernet. Tap “Wake anyway” to try regardless (works if a Sleep Proxy is on the network).": {},
+    "It’s an Apple-Silicon Mac on Wi-Fi, which macOS can’t wake from sleep over the network without an Apple TV/HomePod acting as a Sleep Proxy.\n\nFix: on the Mac, open Vamp Host → Settings → turn on “Keep Mac Awake & Reachable” (so it never sleeps), or connect it via Ethernet. Tap “Wake anyway” to try regardless (works if a Sleep Proxy is on the network).": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "هذا جهاز Mac بمعالج Apple Silicon متصل عبر Wi-Fi، ولا يمكن لنظام macOS إيقاظه من السكون عبر الشبكة دون وجود Apple TV أو HomePod يعمل كوكيل سكون.\n\nالحل: على Mac، افتح Vamp Host ← الإعدادات ← فعّل «إبقاء Mac مستيقظًا وقابلًا للوصول» (حتى لا يدخل في وضع السكون)، أو وصّله عبر Ethernet. اضغط على «الإيقاظ على أي حال» للمحاولة رغم ذلك (ينجح إذا كان هناك وكيل سكون على الشبكة)."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es handelt sich um einen Apple-Silicon-Mac im Wi-Fi, den macOS ohne Apple TV/HomePod als Sleep Proxy nicht über das Netzwerk aus dem Ruhezustand wecken kann.\n\nLösung: Öffne auf dem Mac Vamp Host → Einstellungen → aktiviere „Mac wach und erreichbar halten“ (damit er nicht schläft), oder verbinde ihn per Ethernet. Tippe auf „Trotzdem aufwecken“, um es dennoch zu versuchen (funktioniert mit einem Sleep Proxy im Netzwerk)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es un Mac con Apple Silicon conectado por Wi-Fi, y macOS no puede despertarlo por red sin un Apple TV o HomePod que actúe como Sleep Proxy.\n\nSolución: en el Mac, abre Vamp Host → Ajustes → activa «Mantener Mac despierto y accesible» (para que no entre en reposo), o conéctalo por Ethernet. Toca «Despertar de todos modos» para intentarlo igualmente (funciona si hay un Sleep Proxy en la red)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il s’agit d’un Mac Apple Silicon en Wi-Fi, que macOS ne peut pas sortir de veille par le réseau sans une Apple TV ou un HomePod servant de relais de veille.\n\nSolution : sur le Mac, ouvrez Vamp Host → Réglages → activez « Garder le Mac éveillé et joignable » (pour éviter la mise en veille), ou branchez-le en Ethernet. Touchez « Réveiller quand même » pour essayer malgré tout (fonctionne si un relais de veille est sur le réseau)."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह Wi-Fi पर एक Apple Silicon Mac है, जिसे macOS स्लीप प्रॉक्सी के रूप में कार्य करने वाले Apple TV/HomePod के बिना नेटवर्क पर स्लीप से नहीं जगा सकता।\n\nसमाधान: Mac पर Vamp Host → सेटिंग्स खोलें → “Mac को सक्रिय और पहुँच योग्य रखें” चालू करें (ताकि यह कभी स्लीप न हो), या इसे Ethernet से कनेक्ट करें। फिर भी कोशिश करने के लिए “फिर भी जगाएँ” पर टैप करें (यदि नेटवर्क पर स्लीप प्रॉक्सी हो तो यह काम करता है)।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "È un Mac con Apple Silicon su Wi-Fi, che macOS non può riattivare dallo stop tramite rete senza una Apple TV o un HomePod come Sleep Proxy.\n\nSoluzione: sul Mac, apri Vamp Host → Impostazioni → attiva “Keep Mac Awake & Reachable” (così non va mai in stop), oppure collegalo via Ethernet. Tocca “Wake anyway” per provare comunque (funziona se c’è uno Sleep Proxy nella rete)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi 接続の Apple Silicon Mac は、スリーププロキシとして機能する Apple TV や HomePod がない場合、macOS の仕様によりネットワーク経由でスリープを解除できません。\n\n対処法: Mac で Vamp Host → 設定 →「Mac をスリープさせず接続可能に保つ」をオンにするか、Ethernet で接続してください。「それでも解除を試す」をタップすると強制的に試みます（ネットワーク上にスリーププロキシがある場合に有効です）。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi에 연결된 Apple Silicon Mac은 잠자기 프록시 역할을 하는 Apple TV 또는 HomePod가 없으면 macOS에서 네트워크를 통해 잠자기를 해제할 수 없습니다.\n\n해결 방법: Mac에서 Vamp Host → 설정 → 'Mac을 깨워 두고 연결 가능하게 유지'를 켜거나 이더넷으로 연결하세요. '그래도 깨우기'를 탭하여 강제로 시도할 수도 있습니다(네트워크에 잠자기 프록시가 있을 때 작동)."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Het is een Apple Silicon-Mac op Wi-Fi, die macOS niet via het netwerk kan wekken uit de sluimerstand zonder een Apple TV of HomePod als Sleep Proxy.\n\nOplossing: open Vamp Host → Instellingen op de Mac → schakel “Keep Mac Awake & Reachable” in (zodat hij nooit slaapt), of sluit hem aan via Ethernet. Tik op “Wake anyway” om het toch te proberen (werkt als er een Sleep Proxy op het netwerk is)."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To komputer Mac z układem Apple Silicon w sieci Wi-Fi, którego system macOS nie może wybudzić przez sieć bez urządzenia Apple TV lub HomePod działającego jako Sleep Proxy.\n\nRozwiązanie: na komputerze Mac otwórz Vamp Host → Ustawienia → włącz „Keep Mac Awake & Reachable” (aby nigdy nie zasypiał) lub podłącz go przez Ethernet. Stuknij „Wake anyway”, aby spróbować mimo to (działa, jeśli w sieci jest Sleep Proxy)."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "É um Mac com Apple Silicon no Wi-Fi, e o macOS não consegue despertá-lo pela rede sem uma Apple TV ou HomePod atuando como Sleep Proxy.\n\nSolução: no Mac, abra Vamp Host → Ajustes → ative “Manter o Mac acordado e acessível” (para ele nunca dormir), ou conecte via Ethernet. Toque em “Despertar mesmo assim” para tentar de qualquer forma (funciona se houver um Sleep Proxy na rede)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это Mac с Apple Silicon по Wi-Fi: macOS не может разбудить его по сети из режима сна без Apple TV/HomePod в роли прокси сна.\n\nРешение: на Mac откройте Vamp Host → Настройки → включите «Не давать Mac засыпать и оставаться доступным» (чтобы он не засыпал) или подключите его по Ethernet. Нажмите «Разбудить всё равно», чтобы попробовать в любом случае (сработает, если в сети есть прокси сна)."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det är en Apple Silicon-Mac på Wi-Fi, som macOS inte kan väcka ur vila via nätverket utan en Apple TV/HomePod som fungerar som Sleep Proxy.\n\nLösning: öppna Vamp Host → Inställningar på din Mac → slå på ”Keep Mac Awake & Reachable” (så att den aldrig vilar), eller anslut via Ethernet. Tryck på ”Wake anyway” för att försöka ändå (fungerar om det finns en Sleep Proxy i nätverket)."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "นี่คือ Mac ชิป Apple Silicon บน Wi-Fi ซึ่ง macOS ไม่สามารถปลุกจากโหมดพักเครื่องผ่านเครือข่ายได้หากไม่มี Apple TV/HomePod ทำหน้าที่เป็น Sleep Proxy\n\nวิธีแก้ไข: บน Mac ให้เปิด Vamp Host → การตั้งค่า → เปิด “ทำให้ Mac ตื่นตัวและเข้าถึงได้ตลอด” (เพื่อไม่ให้เครื่องพักหน้าจอ) หรือเชื่อมต่อผ่าน Ethernet แตะ “ปลุกต่อไป” เพื่อลองอีกครั้ง (ใช้งานได้หากมี Sleep Proxy บนเครือข่าย)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu, Wi-Fi’a bağlı bir Apple Silicon Mac. macOS, ağda Uyku Proxy’si görevi gören bir Apple TV/HomePod olmadan bu aygıtı ağ üzerinden uyku modundan uyandıramaz.\n\nÇözüm: Mac’te Vamp Host → Ayarlar yolunu açıp “Mac’i Uyanık ve Erişilebilir Tut” seçeneğini etkinleştirin (böylece hiç uyumaz) veya Ethernet ile bağlayın. Yine de denemek için “Yine de uyandır”a dokunun (ağda Uyku Proxy’si varsa çalışır)."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đây là máy Mac dùng chip Apple Silicon kết nối qua Wi-Fi nên macOS không thể đánh thức máy qua mạng khi không có Apple TV/HomePod làm Sleep Proxy.\n\nCách khắc phục: trên Mac, mở Vamp Host → Cài đặt → bật “Giữ Mac luôn thức & có thể truy cập” (để máy không bao giờ ngủ), hoặc kết nối bằng Ethernet. Nhấn “Vẫn đánh thức” để thử (hoạt động nếu có Sleep Proxy trong mạng)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是一台连接 Wi-Fi 的 Apple 芯片 Mac。如果没有 Apple TV 或 HomePod 作为睡眠代理，macOS 无法通过网络将其从睡眠状态唤醒。\n\n解决方法：在 Mac 上打开 Vamp Host → 设置 → 开启“保持 Mac 唤醒且可访问”（使其永不睡眠），或改用以太网连接。轻点“仍然唤醒”可强制尝试（如果网络中有睡眠代理则有效）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這是一部連線至 Wi-Fi 的 Apple 晶片 Mac。若沒有 Apple TV 或 HomePod 作為睡眠代理，macOS 無法透過網路將其從睡眠狀態喚醒。\n\n解決方法：在 Mac 上打開 Vamp Host → 設定 → 開啟「保持 Mac 喚醒且可連線」（使其不會進入睡眠），或改用乙太網路連線。點一下「仍然喚醒」可強制嘗試（若網路中有睡眠代理即會生效）。"
+          }
+        }
+      }
+    },
     "Keepalive": {
       "localizations": {
         "ar": {
@@ -4321,10 +5192,40 @@
             "value": "Aucun hôte de confiance. Associez un hôte Vamp Control pour établir la confiance."
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कोई विश्वसनीय होस्ट नहीं है। विश्वास बनाने के लिए Vamp Control होस्ट पेयर करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun host fidato. Abbina un host Vamp Control per creare l’associazione fidata."
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "信頼済みホストがありません。信頼を確立するためにVamp Controlホストをペアリングしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "신뢰하는 호스트가 없습니다. Vamp Control 호스트를 페어링하여 신뢰를 설정하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geen vertrouwde hosts. Koppel een Vamp Control-host om vertrouwen in te stellen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brak zaufanych hostów. Sparuj hosta Vamp Control, aby utworzyć zaufanie."
           }
         },
         "pt-BR": {
@@ -4333,10 +5234,34 @@
             "value": "Sin hosts de confianza. Empareja un Vamp Control host para crear confianza."
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет доверенных хостов. Выполните сопряжение с хостом Vamp Control."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inga betrodda värdar. Parkoppla en Vamp Control-värd för att skapa förtroende."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ไม่มีโฮสต์ที่เชื่อถือได้ จับคู่กับโฮสต์ Vamp Control เพื่อสร้างความเชื่อถือ"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Güvenilir host yok. Güven için bir Vamp Control host eşleştir."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không có máy chủ đáng tin cậy. Hãy ghép nối với máy chủ Vamp Control để tạo độ tin cậy."
           }
         },
         "zh-Hans": {
@@ -4713,10 +5638,106 @@
     },
     "Only control Macs you own or are authorized to access. You can stop Vamp Host at any time.": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تحكم فقط في أجهزة Mac التي تملكها أو المصرّح لك بالوصول إليها. يمكنك إيقاف Vamp Host في أي وقت."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steuere nur Macs, die dir gehören oder für die du eine Berechtigung hast. Du kannst Vamp Host jederzeit stoppen."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "Only control Macs you own or are authorized to access. You can stop Vamp Host at any time."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controla solo los Mac que poseas o tengas permiso para usar. Puedes detener Vamp Host en cualquier momento."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contrôlez uniquement les Mac qui vous appartiennent ou auxquels vous êtes autorisé à accéder. Vous pouvez arrêter Vamp Host à tout moment."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "केवल उन्हीं Mac को नियंत्रित करें जिनके आप स्वामी हैं या जिन्हें एक्सेस करने के लिए आप अधिकृत हैं। आप किसी भी समय Vamp Host बंद कर सकते हैं।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlla solo Mac di tua proprietà o a cui sei autorizzato ad accedere. Puoi interrompere Vamp Host in qualsiasi momento."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ご自身が所有する Mac またはアクセスが許可された Mac のみ操作してください。Vamp Host はいつでも停止できます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소유하고 있거나 접근 권한이 있는 Mac만 제어하세요. Vamp Host는 언제든지 중지할 수 있습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bedien alleen Macs die je bezit of waarvoor je toestemming hebt. Je kunt Vamp Host op elk moment stoppen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steruj wyłącznie komputerami Mac, które należą do Ciebie lub do których masz uprawnienia. Możesz zatrzymać Vamp Host w dowolnej chwili."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controle apenas Macs seus ou aos quais você tem autorização para acessar. Você pode parar o Vamp Host a qualquer momento."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Управляйте только теми Mac, которыми владеете или к которым имеете доступ. Vamp Host можно остановить в любой момент."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Styr endast Mac-datorer som du äger eller har behörighet till. Du kan stoppa Vamp Host när som helst."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ควบคุมเฉพาะ Mac ที่คุณเป็นเจ้าของหรือได้รับอนุญาตให้เข้าถึงเท่านั้น คุณสามารถหยุด Vamp Host ได้ตลอดเวลา"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yalnızca size ait veya erişim yetkiniz olan Mac’leri denetleyin. Vamp Host’u istediğiniz zaman durdurabilirsiniz."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chỉ điều khiển các máy Mac bạn sở hữu hoặc được phép truy cập. Bạn có thể dừng Vamp Host bất kỳ lúc nào."
           }
         },
         "zh-Hans": {
@@ -5325,10 +6346,106 @@
     },
     "Scan from the hosts tab if nothing appears here.": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "امسح الرمز من علامة تبويب المضيفين إذا لم يظهر شيء هنا."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanne über den Hosts-Tab, wenn hier nichts erscheint."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "Scan from the hosts tab if nothing appears here."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanea desde la pestaña de hosts si no aparece nada aquí."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scannez depuis l’onglet Hôtes si rien n’apparaît ici."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यदि यहाँ कुछ दिखाई नहीं देता है, तो होस्ट टैब से स्कैन करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scansiona dalla scheda Host se non appare nulla qui."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ここに何も表示されない場合は、ホストタブからスキャンしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "여기에 아무것도 나타나지 않으면 호스트 탭에서 스캔하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan via het tabblad Hosts als hier niets verschijnt."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeskanuj z karty Hosty, jeśli nic tu nie widać."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escaneie pela aba de hosts se nada aparecer aqui."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполните сканирование на вкладке хостов, если здесь ничего нет."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skanna från fliken Värdar om inget visas här."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "สแกนจากแท็บโฮสต์หากไม่มีอะไรปรากฏที่นี่"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Burada hiçbir şey görünmüyorsa ana bilgisayarlar sekmesinden tarayın."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quét từ tab máy chủ nếu không thấy gì xuất hiện tại đây."
           }
         },
         "zh-Hans": {
@@ -5821,10 +6938,106 @@
     },
     "Select a Mac without leaving mirror.": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اختر جهاز Mac دون مغادرة عرض الانعكاس."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wähle einen Mac, ohne die Spiegelung zu verlassen."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "Select a Mac without leaving mirror."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecciona un Mac sin salir del espejo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sélectionnez un Mac sans quitter la recopie."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मिरर छोड़े बिना Mac चुनें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleziona un Mac senza uscire dal mirror."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ミラーリングを終了せずに Mac を選択できます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미러링을 나가지 않고 Mac을 선택하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecteer een Mac zonder de spiegelweergave te verlaten."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wybierz komputer Mac bez opuszczania podglądu."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecione um Mac sem sair do espelhamento."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите Mac, не выходя из режима зеркала."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Välj en Mac utan att lämna spegling."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เลือก Mac โดยไม่ต้องออกจากหน้าจอมิเรอร์"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yansıtma ekranından çıkmadan bir Mac seçin."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn máy Mac mà không cần rời khỏi chế độ phản chiếu."
           }
         },
         "zh-Hans": {
@@ -6699,10 +7912,40 @@
             "value": "Mettez à jour l'affichage de cet hôte dans la liste."
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह सहेजा गया होस्ट सूची में कैसा दिखता है, इसे अपडेट करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiorna come appare questo host salvato nell’elenco."
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "このホストのリスト表示を更新します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장된 호스트가 목록에 표시되는 방식을 업데이트합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas aan hoe deze opgeslagen host in de lijst verschijnt."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zmień sposób wyświetlania tego zapisanego hosta na liście."
           }
         },
         "pt-BR": {
@@ -6711,10 +7954,34 @@
             "value": "Actualiza cómo aparece este host guardado en la lista."
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Измените отображение этого сохранённого хоста в списке."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uppdatera hur den här sparade värden visas i listan."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "อัปเดตวิธีที่โฮสต์ที่บันทึกไว้นี้ปรากฏในรายการ"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Bu hostin listede nasıl göründüğünü güncelle."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cập nhật cách máy chủ đã lưu này hiển thị trong danh sách."
           }
         },
         "zh-Hans": {
@@ -6851,10 +8118,106 @@
     },
     "Vamp Control requires Vamp Host running on macOS to function.": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يتطلب Vamp Control تشغيل Vamp Host على macOS ليعمل."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control benötigt Vamp Host auf macOS, um zu funktionieren."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "Vamp Control requires Vamp Host running on macOS to function."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control requiere que Vamp Host esté ejecutándose en macOS."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control nécessite que Vamp Host soit lancé sur macOS."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "काम करने के लिए Vamp Control को macOS पर Vamp Host का चलना आवश्यक है।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control richiede Vamp Host in esecuzione su macOS per funzionare."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control を使用するには、macOS 上で Vamp Host が起動している必要があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control을 사용하려면 macOS에서 Vamp Host가 실행 중이어야 합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control vereist dat Vamp Host actief is op macOS."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control wymaga działającej aplikacji Vamp Host na macOS."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Vamp Control precisa do Vamp Host em execução no macOS para funcionar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для работы Vamp Control требуется запущенный Vamp Host на macOS."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control kräver att Vamp Host körs på macOS."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control ต้องมี Vamp Host ทำงานอยู่บน macOS จึงจะใช้งานได้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control’ün çalışması için macOS’te Vamp Host’un çalışıyor olması gerekir."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control yêu cầu Vamp Host chạy trên macOS để hoạt động."
           }
         },
         "zh-Hans": {
@@ -6871,13 +8234,220 @@
         }
       }
     },
-    "Vamp Host is the Mac app this controls. If it’s already installed, we’ll stop showing the download cards here. You can still find them in settings.": {},
+    "Vamp Host is the Mac app this controls. If it’s already installed, we’ll stop showing the download cards here. You can still find them in settings.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host هو تطبيق Mac الذي يتحكم فيه هذا التطبيق. إذا كان مثبتًا بالفعل، فسنتوقف عن عرض بطاقات التنزيل هنا. سيظل بإمكانك العثور عليها في الإعدادات."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host ist die Mac-App, die hiermit gesteuert wird. Wenn sie bereits installiert ist, blenden wir die Download-Karten hier aus. Du findest sie weiterhin in den Einstellungen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host es la app de Mac que controla esta aplicación. Si ya está instalada, dejaremos de mostrar las tarjetas de descarga aquí. Seguirás encontrándolas en ajustes."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host est l’app Mac pilotée par cette application. Si elle est déjà installée, nous masquerons les cartes de téléchargement ici. Vous pourrez toujours les retrouver dans les réglages."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host वह Mac ऐप है जिसे यह नियंत्रित करता है। यदि यह पहले से इंस्टॉल है, तो हम यहाँ डाउनलोड कार्ड दिखाना बंद कर देंगे। आप उन्हें अभी भी सेटिंग्स में पा सकते हैं।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host è l’app per Mac controllata da questa app. Se è già installata, non mostreremo più le schede di download qui. Le troverai comunque nelle impostazioni."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host はこのアプリが操作する Mac アプリです。すでにインストールされている場合、ここでのダウンロードカードは表示されなくなります。設定画面からはいつでも確認できます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host는 이 앱이 제어하는 Mac 앱입니다. 이미 설치되어 있다면 여기에 다운로드 카드를 더 이상 표시하지 않습니다. 설정에서 언제든 다시 찾을 수 있습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host is de Mac-app die hiermee wordt bediend. Als deze al is geïnstalleerd, tonen we de downloadkaarten hier niet meer. Je vindt ze nog steeds in instellingen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host to aplikacja dla Mac, którą steruje ta aplikacja. Jeśli jest już zainstalowana, przestaniemy pokazywać tu karty pobierania. Nadal znajdziesz je w ustawieniach."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Vamp Host é o app para Mac controlado por este app. Se já estiver instalado, deixaremos de exibir os cartões de download aqui. Você ainda pode encontrá-los nos ajustes."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host — это приложение для Mac, которым осуществляется управление. Если оно уже установлено, карточки загрузки здесь скроются. Их всегда можно найти в настройках."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host är Mac-appen som styrs. Om den redan är installerad slutar vi visa nedladdningskorten här. Du hittar dem fortfarande i inställningar."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host คือแอปบน Mac ที่ถูกควบคุม หากติดตั้งแล้ว เราจะหยุดแสดงการ์ดดาวน์โหลดที่นี่ แต่คุณยังค้นหาได้ในการตั้งค่า"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host, bu uygulamanın denetlediği Mac uygulamasıdır. Zaten yüklüyse indirme kartlarını burada göstermeyi bırakırız. İsterseniz ayarlarda bulmaya devam edebilirsiniz."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host là ứng dụng trên Mac được điều khiển. Nếu đã cài đặt, chúng tôi sẽ ngừng hiển thị thẻ tải xuống tại đây. Bạn vẫn có thể tìm thấy chúng trong cài đặt."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host 是本应用所控制的 Mac 应用。如果已经安装，此处将不再显示下载卡片；您仍可在设置中找到它们。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host 是本 App 所控制的 Mac App。若已安裝，此處將不再顯示下載卡片；您仍可在設定中找到它們。"
+          }
+        }
+      }
+    },
     "Vamp Host receives your approved commands and performs them on your Mac.": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يستقبل Vamp Host أوامرك المعتمدة وينفذها على جهاز Mac."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host empfängt deine freigegebenen Befehle und führt sie auf deinem Mac aus."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "Vamp Host receives your approved commands and performs them on your Mac."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host recibe tus comandos aprobados y los ejecuta en tu Mac."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host reçoit vos commandes approuvées et les exécute sur votre Mac."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host आपके स्वीकृत कमांड प्राप्त करता है और उन्हें आपके Mac पर निष्पादित करता है।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host riceve i comandi approvati e li esegue sul tuo Mac."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host が承認されたコマンドを受け取り、Mac 上で実行します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host는 승인된 명령을 받아 Mac에서 실행합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host ontvangt je goedgekeurde opdrachten en voert ze uit op je Mac."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host odbiera zatwierdzone polecenia i wykonuje je na Twoim komputerze Mac."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Vamp Host recebe seus comandos aprovados e os executa no seu Mac."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host получает ваши одобренные команды и выполняет их на вашем Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host tar emot dina godkända kommandon och utför dem på din Mac."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host จะรับคำสั่งที่คุณอนุมัติแล้วนำไปดำเนินการบน Mac ของคุณ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host onayladığınız komutları alır ve Mac’inizde uygular."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host nhận các lệnh đã được bạn phê duyệt và thực hiện chúng trên máy Mac của bạn."
           }
         },
         "zh-Hans": {
@@ -6896,10 +8466,106 @@
     },
     "Your Mac. In your pocket.": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جهاز Mac الخاص بك. في جيبك."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dein Mac. In deiner Tasche."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "Your Mac. In your pocket."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu Mac. En tu bolsillo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Votre Mac. Dans votre poche."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "आपका Mac। आपकी जेब में।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il tuo Mac. In tasca."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あなたの Mac を、ポケットに。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 Mac을, 주머니 속에."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Je Mac. In je broekzak."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Twój Mac. W Twojej kieszeni."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seu Mac. No seu bolso."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш Mac. В вашем кармане."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Din Mac. I fickan."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac ของคุณ อยู่ในกระเป๋าของคุณ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac’iniz. Cebinizde."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máy Mac của bạn. Ngay trong túi."
           }
         },
         "zh-Hans": {
@@ -6948,10 +8614,40 @@
             "value": "Tout appliqué"
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सभी लागू"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tutti attivi"
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "すべて有効"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모두 적용됨"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "allemaal actief"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "wszystkie aktywne"
           }
         },
         "pt-BR": {
@@ -6960,10 +8656,34 @@
             "value": "Todo activo"
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "всё обязательно"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "alla aktiverade"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "บังคับใช้ทั้งหมด"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Tümü etkin"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "đã áp dụng tất cả"
           }
         },
         "zh-Hans": {
@@ -7336,10 +9056,106 @@
     },
     "clipboard sync": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مزامنة الحافظة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zwischenablage synchronisieren"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "clipboard sync"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sincronizar portapapeles"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "synchro du presse-papiers"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "क्लिपबोर्ड सिंक"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sincronizzazione appunti"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリップボード同期"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클립보드 동기화"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "klembordsynchronisatie"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "synchronizacja schowka"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sincronização da área de transferência"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "синхронизация буфера обмена"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "urklippssynk"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ซิงก์คลิปบอร์ด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pano eşitleme"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "đồng bộ bảng nhớ tạm"
           }
         },
         "zh-Hans": {
@@ -7506,10 +9322,40 @@
             "value": "Connexion"
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्ट करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "connetti"
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "接続"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "verbinden"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "połącz"
           }
         },
         "pt-BR": {
@@ -7518,10 +9364,34 @@
             "value": "Conectar"
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "подключить"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "anslut"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เชื่อมต่อ"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Bağlan"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "kết nối"
           }
         },
         "zh-Hans": {
@@ -7538,7 +9408,118 @@
         }
       }
     },
-    "connect by address": {},
+    "connect by address": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الاتصال عبر العنوان"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "per Adresse verbinden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "conectar por dirección"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "se connecter par adresse"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पते से कनेक्ट करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "connetti per indirizzo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アドレスで接続"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "주소로 연결"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "verbinden via adres"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "połącz przez adres"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "conectar por endereço"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "подключить по адресу"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "anslut via adress"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เชื่อมต่อด้วยที่อยู่"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "adres ile bağlan"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "kết nối bằng địa chỉ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过地址连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透過位址連線"
+          }
+        }
+      }
+    },
     "connecting": {
       "localizations": {
         "ar": {
@@ -7895,10 +9876,106 @@
     },
     "default port is 9471 if you do not specify one": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المنفذ الافتراضي هو 9471 إذا لم تحدد منفذًا"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standardport ist 9471, wenn keiner angegeben wird"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "default port is 9471 if you do not specify one"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "el puerto predeterminado es 9471 si no especificas ninguno"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "le port par défaut est 9471 si vous n’en indiquez pas"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यदि आप कोई पोर्ट निर्दिष्ट नहीं करते हैं तो डिफ़ॉल्ट पोर्ट 9471 है"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "la porta predefinita è 9471 se non ne specifichi una"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定しない場合のデフォルトポートは 9471 です"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지정하지 않으면 기본 포트는 9471입니다"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "standaardpoort is 9471 als je er geen opgeeft"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "domyślny port to 9471, jeśli nie podasz innego"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a porta padrão é 9471 se você não especificar uma"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "порт по умолчанию — 9471, если не указан другой"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "standardport är 9471 om du inte anger en"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "พอร์ตเริ่มต้นคือ 9471 หากไม่ได้ระบุ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "belirtmezseniz varsayılan bağlantı noktası 9471’dir"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cổng mặc định là 9471 nếu bạn không chỉ định"
           }
         },
         "zh-Hans": {
@@ -7915,7 +9992,118 @@
         }
       }
     },
-    "default port is 9471 if you don’t specify one. for outside-lan access use the mac’s tailscale address.": {},
+    "default port is 9471 if you don’t specify one. for outside-lan access use the mac’s tailscale address.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المنفذ الافتراضي هو 9471 إذا لم تحدد منفذًا. للوصول من خارج الشبكة المحلية، استخدم عنوان Tailscale الخاص بجهاز Mac."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standardport ist 9471, wenn keiner angegeben wird. Für den Zugriff außerhalb des LAN die Tailscale-Adresse des Mac verwenden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "el puerto predeterminado es 9471 si no especificas ninguno. para acceder fuera de la red local, usa la dirección de Tailscale del Mac."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "le port par défaut est 9471 si vous n’en indiquez pas. hors du réseau local, utilisez l’adresse Tailscale du Mac."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यदि आप पोर्ट निर्दिष्ट नहीं करते हैं तो डिफ़ॉल्ट पोर्ट 9471 है। LAN के बाहर से एक्सेस के लिए Mac के Tailscale पते का उपयोग करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "la porta predefinita è 9471 se non ne specifichi una. per accedere fuori dalla lan usa l’indirizzo tailscale del Mac."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定しない場合のデフォルトポートは 9471 です。LAN 外からアクセスする場合は Mac の Tailscale アドレスを使用してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지정하지 않으면 기본 포트는 9471입니다. 외부 네트워크에서 접근하려면 Mac의 Tailscale 주소를 사용하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "standaardpoort is 9471 als je er geen opgeeft. gebruik voor toegang buiten het lan het tailscale-adres van de Mac."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "domyślny port to 9471, jeśli nie podasz innego. aby połączyć się spoza sieci lan, użyj adresu tailscale komputera Mac."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a porta padrão é 9471 se você não especificar uma. para acesso fora da rede local, use o endereço do Tailscale do Mac."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "порт по умолчанию — 9471, если не указан другой. для доступа вне локальной сети используйте адрес Tailscale этого Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "standardport är 9471 om du inte anger en. för åtkomst utanför lan använder du Mac-datorns tailscale-adress."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "พอร์ตเริ่มต้นคือ 9471 หากไม่ได้ระบุ สำหรับการเข้าถึงนอก LAN ให้ใช้ที่อยู่ Tailscale ของ Mac"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "belirtmezseniz varsayılan bağlantı noktası 9471’dir. yerel ağ dışından erişim için Mac’in Tailscale adresini kullanın."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "cổng mặc định là 9471 nếu bạn không chỉ định. để truy cập ngoài mạng LAN, hãy dùng địa chỉ Tailscale của máy Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未指定时默认端口为 9471。如需在局域网外访问，请使用 Mac 的 Tailscale 地址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "若未指定，預設連接埠為 9471。如需在區域網路外存取，請使用 Mac 的 Tailscale 位址。"
+          }
+        }
+      }
+    },
     "done": {
       "localizations": {
         "ar": {
@@ -8066,10 +10254,40 @@
             "value": "Modifier"
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "संपादित करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "modifica"
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "編集"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "편집"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "bewerken"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "edytuj"
           }
         },
         "pt-BR": {
@@ -8078,10 +10296,34 @@
             "value": "Editar"
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "изменить"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "redigera"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แก้ไข"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Düzenle"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sửa"
           }
         },
         "zh-Hans": {
@@ -8486,10 +10728,40 @@
             "value": "Plein écran"
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "फ़ुल स्क्रीन"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "schermo intero"
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "フルスクリーン"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전체 화면"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "volledig scherm"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pełny ekran"
           }
         },
         "pt-BR": {
@@ -8498,10 +10770,34 @@
             "value": "Pantalla completa"
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "во весь экран"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "helskärm"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เต็มหน้าจอ"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Tam ekran"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "toàn màn hình"
           }
         },
         "zh-Hans": {
@@ -8520,7 +10816,117 @@
     },
     "get started": {
       "comment": "A button to start using Tailscale.",
-      "isCommentAutoGenerated": true
+      "isCommentAutoGenerated": true,
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ابدأ الآن"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "loslegen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "empezar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "commencer"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "शुरू करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "inizia"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "はじめる"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시작하기"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "aan de slag"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "rozpocznij"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "começar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "начать"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "kom igång"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เริ่มต้นใช้งาน"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "başla"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "bắt đầu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始使用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開始使用"
+          }
+        }
+      }
     },
     "go": {
       "localizations": {
@@ -9112,7 +11518,118 @@
         }
       }
     },
-    "ip, hostname, or tailscale": {},
+    "ip, hostname, or tailscale": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP أو اسم المضيف أو Tailscale"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, Hostname oder Tailscale"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, nombre de host o Tailscale"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, nom d’hôte ou Tailscale"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, होस्टनेम या Tailscale"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ip, nome host o tailscale"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP、ホスト名、または Tailscale"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, 호스트 이름 또는 Tailscale"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ip, hostnaam of tailscale"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ip, nazwa hosta lub tailscale"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, nome do host ou Tailscale"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, имя хоста или Tailscale"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ip, värdnamn eller tailscale"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP ชื่อโฮสต์ หรือ Tailscale"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, ana bilgisayar adı veya Tailscale"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP, tên máy chủ hoặc Tailscale"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP、主机名或 Tailscale 地址"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "IP、主機名稱或 Tailscale 位址"
+          }
+        }
+      }
+    },
     "keyboard": {
       "localizations": {
         "ar": {
@@ -9853,10 +12370,40 @@
             "value": "Mode basse consommation"
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कम पावर मोड"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "modalità risparmio energetico"
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "低電力モード"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저전력 모드"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "energiebesparingsmodus"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tryb oszczędzania energii"
           }
         },
         "pt-BR": {
@@ -9865,10 +12412,34 @@
             "value": "Modo de bajo consumo"
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "режим энергосбережения"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "strömsparläge"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "โหมดประหยัดพลังงาน"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Düşük güç modu"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "chế độ tiết kiệm pin"
           }
         },
         "zh-Hans": {
@@ -10532,10 +13103,40 @@
             "value": "Souris + clavier"
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "माउस + कीबोर्ड"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mouse + tastiera"
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "マウス＋キーボード"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마우스 + 키보드"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "muis + toetsenbord"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mysz + klawiatura"
           }
         },
         "pt-BR": {
@@ -10544,10 +13145,34 @@
             "value": "Ratón + teclado"
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "мышь + клавиатура"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mus + tangentbord"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เมาส์ + แป้นพิมพ์"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Fare + klavye"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "chuột + bàn phím"
           }
         },
         "zh-Hans": {
@@ -10566,7 +13191,117 @@
     },
     "no events yet — connect to a Mac, then reopen this to see the log": {
       "comment": "A message that appears when there are no events in the connection log.",
-      "isCommentAutoGenerated": true
+      "isCommentAutoGenerated": true,
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا توجد أحداث بعد — اتصل بجهاز Mac، ثم أعد فتح هذه الشاشة لعرض السجل"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "noch keine Ereignisse — verbinde dich mit einem Mac und öffne dies erneut für das Protokoll"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "aún no hay eventos — conéctate a un Mac y vuelve a abrir esto para ver el registro"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "aucun événement pour l’instant — connectez-vous à un Mac, puis rouvrez ceci pour voir le journal"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अभी तक कोई इवेंट नहीं — किसी Mac से कनेक्ट करें, फिर लॉग देखने के लिए इसे फिर से खोलें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nessun evento — connettiti a un Mac, poi riapri qui per vedere il registro"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "イベントはまだありません — Mac に接続してからもう一度開くとログが表示されます"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 이벤트가 없습니다 — Mac에 연결한 다음 다시 열어 로그를 확인하세요"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nog geen gebeurtenissen — verbind met een Mac en open dit opnieuw om het logboek te zien"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "brak zdarzeń — połącz się z komputerem Mac i otwórz ponownie, aby zobaczyć dziennik"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nenhum evento ainda — conecte-se a um Mac e reabra esta tela para ver o registro"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "событий пока нет — подключитесь к Mac и снова откройте этот экран, чтобы увидеть журнал"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "inga händelser ännu — anslut till en Mac och öppna detta igen för att se loggen"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ยังไม่มีเหตุการณ์ — เชื่อมต่อกับ Mac แล้วเปิดหน้านี้อีกครั้งเพื่อดูบันทึก"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "henüz olay yok — bir Mac’e bağlanın, ardından günlüğü görmek için burayı yeniden açın"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "chưa có sự kiện nào — kết nối với máy Mac rồi mở lại để xem nhật ký"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无事件 — 连接到 Mac 后重新打开此处即可查看日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚無事件 — 連線至 Mac 後重新打開此處即可檢視記錄"
+          }
+        }
+      }
     },
     "offline": {
       "localizations": {
@@ -11042,7 +13777,117 @@
     },
     "open Vamp Host on your mac and make sure both devices share the same wi-fi, then scan. away from your network? tap “connect by address” below and enter the mac’s tailscale address.": {
       "comment": "A description of how to connect to a mac that isn't on the same network.",
-      "isCommentAutoGenerated": true
+      "isCommentAutoGenerated": true,
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "افتح Vamp Host على جهاز Mac وتأكد من اتصال الجهازين بشبكة Wi-Fi نفسها، ثم امسح الرمز. بعيدًا عن شبكتك؟ اضغط على «الاتصال عبر العنوان» أدناه وأدخل عنوان Tailscale الخاص بجهاز Mac."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "öffne Vamp Host auf deinem Mac und stelle sicher, dass beide Geräte im selben Wi-Fi sind, dann scanne. unterwegs? tippe unten auf „per Adresse verbinden“ und gib die Tailscale-Adresse des Mac ein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "abre Vamp Host en tu Mac, asegúrate de que ambos dispositivos compartan el mismo Wi-Fi y escanea. ¿fuera de tu red? toca «conectar por dirección» abajo e introduce la dirección de Tailscale del Mac."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ouvrez Vamp Host sur votre Mac et vérifiez que les deux appareils partagent le même Wi-Fi, puis scannez. hors de votre réseau ? touchez « se connecter par adresse » ci-dessous et saisissez l’adresse Tailscale du Mac."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अपने Mac पर Vamp Host खोलें और सुनिश्चित करें कि दोनों डिवाइस एक ही Wi-Fi पर हैं, फिर स्कैन करें। अपने नेटवर्क से बाहर हैं? नीचे “पते से कनेक्ट करें” पर टैप करें और Mac का Tailscale पता दर्ज करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "apri Vamp Host sul Mac e assicurati che entrambi i dispositivi siano sulla stessa rete wi-fi, poi scansiona. fuori dalla tua rete? tocca “connetti per indirizzo” qui sotto e inserisci l’indirizzo tailscale del Mac."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac で Vamp Host を開き、両方のデバイスが同じ Wi-Fi に接続されていることを確認してからスキャンしてください。外出先の場合は、下の「アドレスで接続」をタップして Mac の Tailscale アドレスを入力してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac에서 Vamp Host를 열고 두 기기가 같은 Wi-Fi에 연결되어 있는지 확인한 다음 스캔하세요. 다른 네트워크에 있나요? 아래 '주소로 연결'을 탭하고 Mac의 Tailscale 주소를 입력하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "open Vamp Host op je Mac en zorg dat beide apparaten dezelfde wi-fi gebruiken, daarna scannen. niet op je netwerk? tik hieronder op “verbinden via adres” en voer het tailscale-adres van de Mac in."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "otwórz Vamp Host na komputerze Mac i upewnij się, że oba urządzenia są w tej samej sieci wi-fi, a następnie zeskanuj. poza swoją siecią? stuknij poniżej „połącz przez adres” i wpisz adres tailscale komputera Mac."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "abra o Vamp Host no seu Mac, verifique se os dois dispositivos estão no mesmo Wi-Fi e escaneie. fora da sua rede? toque em “conectar por endereço” abaixo e digite o endereço do Tailscale do Mac."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "откройте Vamp Host на Mac и убедитесь, что оба устройства в одной сети Wi-Fi, затем отсканируйте код. вне сети? нажмите «подключить по адресу» ниже и введите адрес Tailscale этого Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "öppna Vamp Host på din Mac och se till att båda enheterna är på samma wi-fi, och skanna sedan. borta från ditt nätverk? tryck på ”anslut via adress” nedan och ange Mac-datorns tailscale-adress."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิด Vamp Host บน Mac และตรวจสอบว่าทั้งสองอุปกรณ์เชื่อมต่อ Wi-Fi เดียวกัน แล้วสแกน อยู่นอกเครือข่ายใช่ไหม? แตะ “เชื่อมต่อด้วยที่อยู่” ด้านล่างแล้วป้อนที่อยู่ Tailscale ของ Mac"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac’inizde Vamp Host’u açın, iki aygıtın da aynı Wi-Fi ağında olduğundan emin olun ve tarayın. Ağınızdan uzakta mısınız? Aşağıdaki “adres ile bağlan”a dokunup Mac’in Tailscale adresini girin."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mở Vamp Host trên máy Mac và đảm bảo cả hai thiết bị dùng chung Wi-Fi, sau đó quét. không ở trong mạng của bạn? nhấn “kết nối bằng địa chỉ” bên dưới và nhập địa chỉ Tailscale của máy Mac."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在您的 Mac 上打开 Vamp Host，确保两台设备连接到同一 Wi-Fi，然后扫描。不在同一网络？请轻点下方“通过地址连接”并输入 Mac 的 Tailscale 地址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在您的 Mac 上打開 Vamp Host，確認兩部裝置連線至同一個 Wi-Fi，然後掃描。不在同一網路？請點一下下方「透過位址連線」，並輸入 Mac 的 Tailscale 位址。"
+          }
+        }
+      }
     },
     "open mirror": {
       "localizations": {
@@ -11636,10 +14481,106 @@
     },
     "planned": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مخطط له"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "geplant"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "planned"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "previsto"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "prévu"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "योजनाबद्ध"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pianificato"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予定"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "예정"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "gepland"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "planowane"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "planejado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "запланировано"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "planerad"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "วางแผนไว้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "planlandı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "đã lên kế hoạch"
           }
         },
         "zh-Hans": {
@@ -12246,7 +15187,118 @@
         }
       }
     },
-    "remind me later": {},
+    "remind me later": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ذكّرني لاحقًا"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "später erinnern"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "recordar más tarde"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "me rappeler plus tard"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बाद में याद दिलाएँ"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ricordamelo più tardi"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "後で通知"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "나중에 알림"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "herinner me later"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "przypomnij później"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "lembrar depois"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "напомнить позже"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "påminn mig senare"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เตือนฉันภายหลัง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "daha sonra hatırlat"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nhắc tôi sau"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后提醒"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍後提醒"
+          }
+        }
+      }
+    },
     "replay guard": {
       "localizations": {
         "ar": {
@@ -12839,10 +15891,106 @@
     },
     "scan a code shown by Vamp Host": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "امسح الرمز المعروض في Vamp Host"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code in Vamp Host scannen"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "scan a code shown by Vamp Host"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "escanea el código que muestra Vamp Host"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "scanner un code affiché par Vamp Host"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host द्वारा दिखाया गया कोड स्कैन करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "scansiona un codice mostrato da Vamp Host"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host に表示されたコードをスキャン"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host에 표시된 코드 스캔"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "scan een code van Vamp Host"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "zeskanuj kod wyświetlany przez Vamp Host"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "escaneie um código exibido pelo Vamp Host"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "отсканировать код из Vamp Host"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "skanna en kod som visas av Vamp Host"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "สแกนรหัสที่แสดงโดย Vamp Host"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Host’un gösterdiği kodu tarayın"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "quét mã do Vamp Host hiển thị"
           }
         },
         "zh-Hans": {
@@ -12861,10 +16009,106 @@
     },
     "scan qr": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مسح QR"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR scannen"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "scan qr"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "escanear QR"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "scanner le QR"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR स्कैन करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "scansiona qr"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR をスキャン"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR 스캔"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "scan qr"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "skanuj qr"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "escanear QR"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "сканировать QR"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "skanna qr"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "สแกน QR"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR tara"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "quét QR"
           }
         },
         "zh-Hans": {
@@ -13149,10 +16393,40 @@
             "value": "Passer pour l'instant"
           }
         },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अभी छोड़ें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "salta per ora"
+          }
+        },
         "ja": {
           "stringUnit": {
             "state": "translated",
             "value": "今はスキップ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금 건너뛰기"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nu overslaan"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pomiń na razie"
           }
         },
         "pt-BR": {
@@ -13161,10 +16435,34 @@
             "value": "Omitir por ahora"
           }
         },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "пропустить пока"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hoppa över nu"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ข้ามไปก่อน"
+          }
+        },
         "tr": {
           "stringUnit": {
             "state": "translated",
             "value": "Şimdilik atla"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "bỏ qua lúc này"
           }
         },
         "zh-Hans": {
@@ -13301,10 +16599,106 @@
     },
     "stop": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إيقاف"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "stoppen"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "stop"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "detener"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "arrêter"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बंद करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "interrompi"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "중지"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "stop"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "stop"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "parar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "стоп"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "stoppa"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "หยุด"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "durdur"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dừng"
           }
         },
         "zh-Hans": {
@@ -14149,10 +17543,106 @@
     },
     "try again": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إعادة المحاولة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "erneut versuchen"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "new",
             "value": "try again"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "reintentar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "réessayer"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पुनः प्रयास करें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "riprova"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再試行"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 시도"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "opnieuw proberen"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spróbuj ponownie"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tentar novamente"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "повторить"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "försök igen"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ลองอีกครั้ง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "yeniden dene"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "thử lại"
           }
         },
         "zh-Hans": {
@@ -14425,9 +17915,121 @@
             "value": "vamp.host"
           }
         }
+      },
+      "shouldTranslate": false
+    },
+    "view connection log": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عرض سجل الاتصال"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindungsprotokoll anzeigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ver registro de conexión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "voir le journal de connexion"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्शन लॉग देखें"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vedi registro connessioni"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続ログを表示"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 로그 보기"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "verbindingslog bekijken"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "zobacz dziennik połączeń"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ver registro de conexão"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "посмотреть журнал подключений"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "visa anslutningslogg"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ดูบันทึกการเชื่อมต่อ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "bağlantı günlüğünü gör"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "xem nhật ký kết nối"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看连接日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視連線記錄"
+          }
+        }
       }
     },
-    "view connection log": {},
     "view-only mode": {
       "localizations": {
         "ar": {

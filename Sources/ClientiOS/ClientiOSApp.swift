@@ -274,11 +274,8 @@ struct ClientiOSApp: App {
                     launchIsVisible = false
                     appLock.handleSceneBackground()
                     if environment.sessionCoordinator.lastEndpoint != nil {
-                        // Checkpoint, don't fight suspension: flush the local
-                        // journal baseline inside iOS's short background
-                        // window. The remote session keeps running on the Mac
-                        // regardless — the socket is a view, not the session.
-                        environment.sessionCoordinator.checkpointForBackground()
+                        // ClientAppEnvironment checkpoints the local journal baseline on
+                        // didEnterBackgroundNotification; begin keepalive bookkeeping here.
                         keepaliveService.begin()
                     }
                 case .inactive:

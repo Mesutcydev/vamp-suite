@@ -63,7 +63,7 @@ archive() {
   verify_product="$product"
   if [[ "$product" == sync ]]; then
     spec=project.yml; project=RemoteDesktopToolApps.xcodeproj; scheme=VampSyncAppStore
-    configuration=Release; destination='generic/platform=macOS'; bundle='Vamp Sync.app'
+    configuration=AppStore; destination='generic/platform=macOS'; bundle='Vamp Sync.app'
   elif [[ "$product" == stream ]]; then
     spec=vampstream-project.yml; project=VampStream.xcodeproj; scheme=VampStreamAppStore
     configuration=AppStore; destination='generic/platform=iOS'; bundle='App Stream.app'

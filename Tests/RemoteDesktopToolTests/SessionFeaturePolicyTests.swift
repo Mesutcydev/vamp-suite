@@ -595,7 +595,7 @@ final class LockStateRouterTests: XCTestCase {
         let sessionManager = RouterTestSessionManager()
         let inputService = RecordingInputInjectionService()
         let eventLogStore = RecordingEventLogStore()
-        let modeController = HostSessionModeController(mode: .viewOnly)
+        let modeController = HostSessionModeController(mode: .fullControl)
         let router = HostInputCommandRouter(
             inputService: inputService,
             webRTCSessionManager: sessionManager,

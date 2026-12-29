@@ -1,5 +1,7 @@
 # Vamp Terminal install guide
 
+> **Discontinued / Historical:** **Vamp Terminal**, **Vamp Host**, and **Vamp Terminal Host** are discontinued. This guide is retained only for historical reference. Terminal Mode now lives inside **Vamp Control**; for active Mac hosting, use **Vamp Sync** (`VampMiniHost`).
+
 Vamp Terminal is distributed as an open-source, device-only unsigned IPA. The
 IPA is intentionally not signed by the project. AltStore re-signs it with the
 Apple ID/team used on the installing device.

@@ -29,10 +29,8 @@ struct MacHostsScreen: View {
     @AppStorage(MacExperiments.assistantKey) private var assistantEnabled = false
     @State private var manualAddress: String = ""
     @State private var manualAddError: String?
-    /// True once the first scan has produced a result, so repeated background
-    /// re-scans (which momentarily reset the shared state to `.loading`) don't
-    /// blow the content away and cause flicker.
-    @State private var hasCompletedFirstScan = false
+    /// Tracks an in-flight async Tailscale DNS resolution so Connect can't be double-clicked.
+    @State private var resolvingHostID: DiscoveredHostRow.ID?
 
     /// The host currently being woken (drives its button spinner), plus a
     /// transient toast describing what the wake attempt actually dispatched.
@@ -124,9 +122,6 @@ struct MacHostsScreen: View {
         #if SCREENSHOTS
         .onAppear { MacHostThumbnails.shared.seedSamples(for: displayHosts.map(\.id)) }
         #endif
-        .onChange(of: hostsVM.state) { state in
-            if state != .loading { hasCompletedFirstScan = true }
-        }
         .overlay {
             if isConnecting {
                 connectingOverlay
@@ -290,7 +285,7 @@ struct MacHostsScreen: View {
         let syncOnline = displayHosts.filter(\.isAvailable).count
         let vncSaved = Self.usesSampleHosts ? [] : screenSharingLibrary.savedHosts
         let vncNearby = Self.usesSampleHosts ? [] : screenSharingLibrary.unsavedNearbyHosts
-        let vncOnline = vncSaved.filter { screenSharingLibrary.isReachableLocally($0) || $0.isTailscale || $0.isLoopbackTunnel || $0.usesSSHTunnel }.count + vncNearby.count
+        let vncOnline = vncSaved.filter { isScreenSharingReachable($0) }.count + vncNearby.count
         let total = syncTotal + vncSaved.count + vncNearby.count
         let online = syncOnline + vncOnline
         guard total > 0 else { return isScanning ? "Scanning" : "No Macs" }
@@ -339,6 +334,25 @@ struct MacHostsScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func isScreenSharingReachable(_ saved: SavedScreenSharingHost) -> Bool {
+        screenSharingLibrary.isReachableLocally(saved)
+            || (saved.isTailscale && isTailscaleActive)
+            || saved.isLoopbackTunnel
+            || saved.usesSSHTunnel
+    }
+
+    /// At most one reachable card across Sync + Screen Sharing gets the crimson `.primary` button.
+    private var primaryConnectCardID: String? {
+        if let firstSync = displayHosts.first(where: \.isAvailable) {
+            return "sync:\(firstSync.id.uuidString)"
+        }
+        if !Self.usesSampleHosts,
+           let firstRFB = screenSharingLibrary.savedHosts.first(where: { isScreenSharingReachable($0) }) {
+            return "rfb:\(firstRFB.id.uuidString)"
+        }
+        return nil
+    }
+
     private var hostsGrid: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -352,6 +366,7 @@ struct MacHostsScreen: View {
                     noticeBanner(message)
                 }
 
+                let primaryID = primaryConnectCardID
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 232, maximum: 380), spacing: 18, alignment: .top)],
                           alignment: .leading, spacing: 18) {
                     ForEach(displayHosts) { row in
@@ -359,10 +374,10 @@ struct MacHostsScreen: View {
                             row: row,
                             displayName: nicknames.displayName(for: row.endpoint),
                             isRenamed: nicknames.nickname(for: row.endpoint) != nil,
-                            isBusy: isConnecting,
+                            isBusy: isConnecting || resolvingHostID == row.id,
                             canWake: canWake(row),
                             isWaking: wakingHostID == row.id,
-                            isPrimary: row.id == displayHosts.first(where: \.isAvailable)?.id,
+                            isPrimary: primaryID == "sync:\(row.id.uuidString)",
                             onConnect: { connect(to: row) },
                             onWake: { sendWake(row) },
                             onRename: { beginRename(row) },
@@ -384,7 +399,7 @@ struct MacHostsScreen: View {
 
                     if !Self.usesSampleHosts {
                         ForEach(screenSharingLibrary.savedHosts) { saved in
-                            macScreenSharingCard(saved: saved)
+                            macScreenSharingCard(saved: saved, isPrimary: primaryID == "rfb:\(saved.id.uuidString)")
                         }
                         ForEach(screenSharingLibrary.unsavedNearbyHosts) { nearby in
                             macNearbyScreenSharingCard(nearby: nearby)
@@ -739,8 +754,8 @@ struct MacHostsScreen: View {
         renamingHost = row
     }
 
-    private func macScreenSharingCard(saved: SavedScreenSharingHost) -> some View {
-        let reachable = screenSharingLibrary.isReachableLocally(saved) || saved.isTailscale || saved.isLoopbackTunnel || saved.usesSSHTunnel
+    private func macScreenSharingCard(saved: SavedScreenSharingHost, isPrimary: Bool) -> some View {
+        let reachable = isScreenSharingReachable(saved)
         let subtitle = saved.usesSSHTunnel ? "Screen Sharing · SSH tunnel" : (saved.isTailscale ? "Screen Sharing · Tailscale" : "Screen Sharing · \(saved.hostname)")
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -774,7 +789,7 @@ struct MacHostsScreen: View {
                         showsScreenSharingSheet = true
                     }
                 }
-                .buttonStyle(MacCapsuleButtonStyle(kind: .primary))
+                .buttonStyle(MacCapsuleButtonStyle(kind: isPrimary ? .primary : .glass))
 
                 Spacer()
 
@@ -854,8 +869,7 @@ struct MacHostsScreen: View {
     private func addManualHost() {
         let address = manualAddress.trimmingCharacters(in: .whitespaces)
         guard !address.isEmpty else { return }
-        let lower = address.lowercased()
-        if lower.hasPrefix("vnc://") || lower.hasPrefix("rfb://") || lower.hasPrefix("screensharing://") || lower.hasSuffix(":5900") {
+        if Self.isScreenSharingAddress(address) {
             manualAddError = nil
             prefilledScreenSharingAddress = address
             editingScreenSharingHost = nil
@@ -872,7 +886,26 @@ struct MacHostsScreen: View {
         }
     }
 
+    private static func isScreenSharingAddress(_ address: String) -> Bool {
+        let lower = address.lowercased()
+        if lower.hasPrefix("vnc://") || lower.hasPrefix("rfb://") || lower.hasPrefix("screensharing://") {
+            return true
+        }
+        // Only inspect explicit ports (leaving Sync :9471/:9473 and bare hosts on Sync).
+        let hasExplicitPort: Bool
+        if lower.hasPrefix("[") {
+            hasExplicitPort = lower.contains("]:")
+        } else {
+            hasExplicitPort = lower.filter({ $0 == ":" }).count == 1
+        }
+        guard hasExplicitPort, let parsed = SavedScreenSharingHost.parseAddress(address) else {
+            return false
+        }
+        return (5900...5999).contains(parsed.port)
+    }
+
     private func connect(to row: DiscoveredHostRow) {
+        guard resolvingHostID == nil, !isConnecting else { return }
         guard allowsNewSession() else {
             onSessionBlocked()
             return
@@ -885,7 +918,11 @@ struct MacHostsScreen: View {
                 pendingTailscaleHost = row
                 return
             }
+            resolvingHostID = row.id
             Task { @MainActor in
+                defer {
+                    if resolvingHostID == row.id { resolvingHostID = nil }
+                }
                 if await MacDistributionPolicy.resolveIsTailnetDestination(row.endpoint.hostname),
                    coordinator.tailscaleVPNStatus == .inactive {
                     pendingTailscaleHost = row
@@ -1175,7 +1212,7 @@ private struct MacHostCard: View {
                     MacScreenTile(seed: row.endpoint.metadata.displayName, state: tileState,
                                   thumbnail: thumbnails.images[row.id])
                         .overlay(alignment: .topTrailing) {
-                            MacStatusPill(title: statusTitle, tone: statusTone)
+                            MacStatusPill(title: statusTitle, tone: statusTone, onImage: true)
                                 .padding(8)
                         }
                     details

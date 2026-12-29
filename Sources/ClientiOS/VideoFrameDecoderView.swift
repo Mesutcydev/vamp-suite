@@ -32,12 +32,21 @@ final class VideoFrameDecoder: @unchecked Sendable {
     /// FourCC `'av01'` (`kCMVideoCodecType_AV1`), safe on all deployment targets.
     private static let av1CodecType: CMVideoCodecType = 0x61763031
 
+    /// Weak box passed as VideoToolbox's refcon so dropping `VideoFrameDecoder`
+    /// without calling `stopDecoding()` never creates a permanent self-retain cycle.
+    private final class CallbackBox {
+        weak var decoder: VideoFrameDecoder?
+        init(_ decoder: VideoFrameDecoder) {
+            self.decoder = decoder
+        }
+    }
+
     private let lock = NSLock()
     private let decodeQueue = DispatchQueue(label: "com.mesutcy.remotedesktop.terminal.video-decode", qos: .userInitiated)
     private var decompressionSession: VTDecompressionSession?
     private var formatDescription: CMVideoFormatDescription?
     private var currentDynamicRange: StreamDynamicRange = .sdr
-    private var callbackSelfRef: UnsafeMutableRawPointer?
+    private var callbackBoxRef: UnsafeMutableRawPointer?
     private var decodeGeneration: UInt64 = 0
     private var _decodedFrames: UInt64 = 0
     private var _decodeErrors: UInt64 = 0
@@ -148,14 +157,14 @@ final class VideoFrameDecoder: @unchecked Sendable {
 
     private func teardownSession() {
         let session: VTDecompressionSession?
-        let selfRef: UnsafeMutableRawPointer?
+        let boxRef: UnsafeMutableRawPointer?
         lock.lock()
         session = decompressionSession
         decompressionSession = nil
         formatDescription = nil
         currentDynamicRange = .sdr
-        selfRef = callbackSelfRef
-        callbackSelfRef = nil
+        boxRef = callbackBoxRef
+        callbackBoxRef = nil
         // Clear so the watchdog treats the next session as freshly started.
         _lastSuccessfulDecodeAt = nil
         _lastFrameSubmittedAt = nil
@@ -166,8 +175,8 @@ final class VideoFrameDecoder: @unchecked Sendable {
             VTDecompressionSessionWaitForAsynchronousFrames(session)
             VTDecompressionSessionInvalidate(session)
         }
-        if let selfRef {
-            Unmanaged<VideoFrameDecoder>.fromOpaque(selfRef).release()
+        if let boxRef {
+            Unmanaged<CallbackBox>.fromOpaque(boxRef).release()
         }
     }
 
@@ -531,11 +540,12 @@ final class VideoFrameDecoder: @unchecked Sendable {
         ]
 
         var session: VTDecompressionSession?
-        let retainedSelfRef = Unmanaged.passRetained(self).toOpaque()
+        let callbackBoxRef = Unmanaged.passRetained(CallbackBox(self)).toOpaque()
         let callback = VTDecompressionOutputCallbackRecord(
             decompressionOutputCallback: { refcon, _, status, _, pixelBuffer, pts, _ in
                 guard let refcon else { return }
-                let decoder = Unmanaged<VideoFrameDecoder>.fromOpaque(refcon).takeUnretainedValue()
+                let box = Unmanaged<CallbackBox>.fromOpaque(refcon).takeUnretainedValue()
+                guard let decoder = box.decoder else { return }
                 guard status == noErr, let pixelBuffer else {
                     decoder.logger.error("Decode callback failed: \(status)")
                     decoder.lock.withLock {
@@ -607,7 +617,7 @@ final class VideoFrameDecoder: @unchecked Sendable {
                 }
                 decoder.onDecodedFrame?(pixelBuffer, pts)
             },
-            decompressionOutputRefCon: retainedSelfRef
+            decompressionOutputRefCon: callbackBoxRef
         )
 
         var callbackRecord = callback
@@ -623,11 +633,11 @@ final class VideoFrameDecoder: @unchecked Sendable {
         if status == noErr, let session {
             lock.lock()
             decompressionSession = session
-            callbackSelfRef = retainedSelfRef
+            self.callbackBoxRef = callbackBoxRef
             lock.unlock()
             logger.info("Decoder session created")
         } else {
-            Unmanaged<VideoFrameDecoder>.fromOpaque(retainedSelfRef).release()
+            Unmanaged<CallbackBox>.fromOpaque(callbackBoxRef).release()
             // Forget the format so the next keyframe tries again. With it kept, every later
             // keyframe looked unchanged and a failed session was never rebuilt.
             lock.withLock { formatDescription = nil }

@@ -92,10 +92,14 @@ struct MacAssistantRemoteView: View {
             }
         }
         .onAppear {
+            input.prefersViewOnly = !fullControl || !MacDistributionPolicy.allowsRemoteChanges
             if model.connected?.status.ready == true {
                 beginSessionActivity()
             }
             registerActiveTransport()
+        }
+        .onChange(of: fullControl) { newValue in
+            input.prefersViewOnly = !newValue || !MacDistributionPolicy.allowsRemoteChanges
         }
         .onDisappear {
             ActiveTransportRegistry.shared.unregister(id: transportRegistrationID)
@@ -110,19 +114,21 @@ struct MacAssistantRemoteView: View {
         let id = transportRegistrationID
         let modelRef = model
         let rendererRef = renderer
+        let inputRef = input
         ActiveTransportRegistry.shared.register(
             id: id,
             kind: .assistant,
-            snapshotProvider: { [weak modelRef, weak rendererRef] in
+            snapshotProvider: { [weak modelRef, weak rendererRef, weak inputRef] in
                 guard let modelRef, let connected = modelRef.connected else { return nil }
                 let streaming = rendererRef?.isReceiving ?? false
+                let viewOnly = !MacDistributionPolicy.allowsRemoteChanges || (inputRef?.prefersViewOnly ?? false)
                 return ActiveRemoteSessionSummary(
                     id: id,
                     transport: .assistant,
                     hostName: connected.displayName,
                     isStreamingVideo: streaming,
                     isConnectingOrReconnecting: !streaming,
-                    isViewOnly: false,
+                    isViewOnly: viewOnly,
                     startedAt: nil
                 )
             },
@@ -599,6 +605,7 @@ private struct MacAssistantVideoStreamView: NSViewRepresentable {
 @MainActor
 final class MacAssistantInputController: ObservableObject, MacRemoteInputHandling {
     @Published private(set) var lastError: String?
+    var prefersViewOnly = false
     var isEnabled = false {
         didSet {
             guard !isEnabled else { return }
@@ -699,7 +706,10 @@ final class MacAssistantInputController: ObservableObject, MacRemoteInputHandlin
         }
     }
 
-    func keyPress(_ key: String, modifiers: [String]) { enqueue(.key(key, modifiers: modifiers)) }
+    func keyPress(_ key: String, modifiers: [String]) {
+        guard isEnabled, MacDistributionPolicy.allowsRemoteChanges else { return }
+        enqueue(.key(key, modifiers: modifiers))
+    }
 
     func stop() {
         moveFlushTask?.cancel()

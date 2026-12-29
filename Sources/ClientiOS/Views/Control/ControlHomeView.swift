@@ -624,6 +624,9 @@ struct ControlHomeView: View {
                 usage.startSession()
                 let opensApps = startsWithApps && coordinator.negotiatedCapabilities?.supportsAppStreaming == true
                 startsWithApps = false
+                if !opensApps && !coordinator.appStreamingOnlySession {
+                    appStream.launchWhenListed = nil
+                }
                 if coordinator.appStreamingOnlySession {
                     destination = .apps
                 } else if opensApps {
@@ -641,6 +644,8 @@ struct ControlHomeView: View {
             case .error:
                 connectingHost = nil
                 pendingPostConnectShortcut = nil
+                startsWithApps = false
+                appStream.launchWhenListed = nil
                 let message = coordinator.blockedState?.message ?? coordinator.errorMessage
                     ?? String(localized: "Couldn’t reach your Mac. Check that Vamp Sync is open and try again.")
                 notice = message.replacingOccurrences(of: "Vamp Host", with: "Vamp Sync")
@@ -659,6 +664,8 @@ struct ControlHomeView: View {
             case .idle:
                 connectingHost = nil
                 pendingPostConnectShortcut = nil
+                startsWithApps = false
+                appStream.launchWhenListed = nil
                 postConnectTask?.cancel()
                 postConnectTask = nil
                 pipQualityTask?.cancel()
@@ -1009,11 +1016,11 @@ struct ControlHomeView: View {
     }
 
     private var desk: some View {
-        ControlDesk(macs: deskMacs, selectedID: deskSelection?.id, renderer: renderer, showsLivePicture: !hasPages) { mac in
+        ControlDesk(macs: deskMacs, selectedID: deskSelection?.id, renderer: renderer, onSelect: { mac in
             deskMacID = mac.id
             guard hasPages else { return }
             if let stageID = mac.stageID { stagedHostID = stageID } else { mac.open() }
-        }
+        }, showsLivePicture: !hasPages)
         // The desk line runs from edge to edge.
         .padding(.horizontal, hasPages ? 0 : -ControlDesign.gutter)
         .disabled(isBusy)
@@ -1626,6 +1633,7 @@ struct ControlHomeView: View {
         guard !host.isTerminalOnlyHost else { return }
         guard allowsNewSession else {
             pendingPostConnectShortcut = nil
+            appStream.launchWhenListed = nil
             showsPaywall = true
             return
         }
@@ -1637,9 +1645,13 @@ struct ControlHomeView: View {
         AppHaptics.impact(.light)
         connectionTask = Task {
             if coordinator.phase != .idle { await coordinator.endSession() }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                startsWithApps = false
+                appStream.launchWhenListed = nil
+                return
+            }
             startsWithApps = toApps
-            appStream.launchWhenListed = app
+            appStream.launchWhenListed = toApps ? app : nil
             connectingHost = host
             hosts.connect(to: host)
             await coordinator.connect(to: host.endpoint, qualityPreset: environment.effectivePreferredQualityPreset)
@@ -1651,6 +1663,8 @@ struct ControlHomeView: View {
         postConnectTask?.cancel()
         postConnectTask = nil
         pendingPostConnectShortcut = nil
+        startsWithApps = false
+        appStream.launchWhenListed = nil
         companion.cancelConnectionAttempt()
         notice = nil
         if connectingHost != nil || coordinator.pendingHostConfirmation != nil {
@@ -2440,21 +2454,27 @@ struct ControlConnectionProgress: View {
 final class ControlHostThumbnails: ObservableObject {
     static let shared = ControlHostThumbnails()
     @Published private(set) var images: [UUID: UIImage] = [:]
-    private static let context = CIContext(options: [.useSoftwareRenderer: false])
+    nonisolated private static let context = CIContext(options: [.useSoftwareRenderer: false])
     private static let renderQueue = DispatchQueue(label: "com.mesutcy.remotedesktop.control.thumbnails", qos: .utility)
     private var inFlightHostIDs: Set<UUID> = []
+
+    private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+        let value: Value
+    }
 
     func record(_ frame: CVPixelBuffer, for hostID: UUID) {
         guard !inFlightHostIDs.contains(hostID) else { return }
         inFlightHostIDs.insert(hostID)
-        Self.renderQueue.async {
-            let image = CIImage(cvPixelBuffer: frame)
+        let frameBox = UncheckedSendableBox(value: frame)
+        Self.renderQueue.async { [weak self] in
+            let image = CIImage(cvPixelBuffer: frameBox.value)
             let scale = min(1, 640 / max(image.extent.width, 1))
             let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            let cg = Self.context.createCGImage(small, from: small.extent)
-            Task { @MainActor in
+            let cgBox = UncheckedSendableBox(value: Self.context.createCGImage(small, from: small.extent))
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 self.inFlightHostIDs.remove(hostID)
-                if let cg {
+                if let cg = cgBox.value {
                     self.images[hostID] = UIImage(cgImage: cg)
                 }
             }
@@ -2468,14 +2488,16 @@ final class ControlHostThumbnails: ObservableObject {
     func record(_ cgImage: CGImage, for hostID: UUID) {
         guard !inFlightHostIDs.contains(hostID) else { return }
         inFlightHostIDs.insert(hostID)
-        Self.renderQueue.async {
-            let ci = CIImage(cgImage: cgImage)
+        let cgInputBox = UncheckedSendableBox(value: cgImage)
+        Self.renderQueue.async { [weak self] in
+            let ci = CIImage(cgImage: cgInputBox.value)
             let scale = min(1, 640 / max(ci.extent.width, 1))
             let small = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            let scaled = Self.context.createCGImage(small, from: small.extent) ?? cgImage
-            Task { @MainActor in
+            let scaledBox = UncheckedSendableBox(value: Self.context.createCGImage(small, from: small.extent) ?? cgInputBox.value)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 self.inFlightHostIDs.remove(hostID)
-                self.images[hostID] = UIImage(cgImage: scaled)
+                self.images[hostID] = UIImage(cgImage: scaledBox.value)
             }
         }
     }

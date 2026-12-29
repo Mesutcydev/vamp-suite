@@ -199,9 +199,29 @@ public final class ScreenSharingLibraryViewModel: ObservableObject {
         if bundleID == "com.mesutcy.remotedesktop.stream" || bundleID.isEmpty {
             return nil
         }
+        #if os(macOS)
+        guard hasUbiquitousKVStoreEntitlement else {
+            return nil
+        }
+        #endif
         return NSUbiquitousKeyValueStore.default
         #endif
     }
+
+    #if os(macOS)
+    private static var hasUbiquitousKVStoreEntitlement: Bool {
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        let value = SecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.ubiquity-kvstore-identifier" as CFString,
+            nil
+        )
+        if let id = value as? String {
+            return !id.isEmpty
+        }
+        return false
+    }
+    #endif
 
     public init(
         defaults: UserDefaults = .standard,

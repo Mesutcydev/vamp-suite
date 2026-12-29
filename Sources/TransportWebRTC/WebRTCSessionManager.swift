@@ -20,6 +20,7 @@ public final class WebRTCSessionManager: @unchecked Sendable {
     private var _onControlChannelAuthRejection: (@Sendable (DataChannelMessageKind, ControlChannelAuthRejectionReason) -> Void)?
     private var _usesControlChannelAuthV2 = false
     private var _usesBinaryHotPathFraming = false
+    private var _allowsUnauthenticatedTransportForTesting = false
     private var _videoDeliveryModeOverride: VideoTransportDeliveryMode?
     fileprivate let lock = NSLock()
     private let controlSendLock = NSLock()
@@ -241,17 +242,14 @@ public final class WebRTCSessionManager: @unchecked Sendable {
         inboundControlAuthCounter = 0
         _inboundControlAuthRejections = 0
         _lastInboundControlAuthRejectionReason = nil
+        _usesControlChannelAuthV2 = false
+        _usesBinaryHotPathFraming = false
         _videoDeliveryModeOverride = nil
         _latestVideoFrame = nil
         _latestBootstrapVideoFrame = nil
         _hasLoggedFirstVideoBytes = false
         _videoFragmentationEnabled = false
         _videoFECEnabled = false
-        _videoDeliveryModeOverride = nil
-        outboundControlAuthCounter = 0
-        inboundControlAuthCounter = 0
-        _inboundControlAuthRejections = 0
-        _lastInboundControlAuthRejectionReason = nil
         _lastSentVideoSequence = [:]
         _displaysAwaitingKeyframe = []
         _needsKeyframeRepair = false
@@ -632,9 +630,9 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
         set { withLock { _onControlChannelAuthRejection = newValue } }
     }
 
-    /// Opt-in toggle for emitting v2 direction-tagged, length-prefixed control-channel MACs.
-    /// Defaults to `false` until negotiated with a v2-capable peer; inbound verification always
-    /// accepts both v2 (with strict direction binding) and v1 envelopes.
+    /// Opt-in toggle for emitting and requiring v2 direction-tagged, length-prefixed
+    /// control-channel MACs. Defaults to `false` until negotiated with a v2-capable peer;
+    /// when `true`, inbound verification enforces v2 (blocking downgrade to v1).
     public var usesControlChannelAuthV2: Bool {
         get { withLock { _usesControlChannelAuthV2 } }
         set { withLock { _usesControlChannelAuthV2 = newValue } }
@@ -645,6 +643,14 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
     public var usesBinaryHotPathFraming: Bool {
         get { withLock { _usesBinaryHotPathFraming } }
         set { withLock { _usesBinaryHotPathFraming = newValue } }
+    }
+
+    /// Allows unauthenticated inbound control envelopes when no session token is configured.
+    /// Defaults to `false` so production fails closed; unit tests using mock transports without
+    /// a session token may opt in explicitly.
+    public var allowsUnauthenticatedTransportForTesting: Bool {
+        get { withLock { _allowsUnauthenticatedTransportForTesting } }
+        set { withLock { _allowsUnauthenticatedTransportForTesting = newValue } }
     }
 
     /// Forwards QUIC preference to the underlying provider when it supports native QUIC.
@@ -677,10 +683,20 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
         guard envelope.kind.requiresControlChannelAuthentication else {
             return true
         }
-        let (token, role) = withLock { (controlChannelAuthTokenHex, _role) }
+        let (token, role, authV2Enabled, allowUnauth) = withLock {
+            (
+                controlChannelAuthTokenHex,
+                _role,
+                _usesControlChannelAuthV2,
+                _allowsUnauthenticatedTransportForTesting
+            )
+        }
         guard let token else {
-            // Unauthenticated mock transport in unit tests — no session auth key configured.
-            return true
+            if allowUnauth {
+                return true
+            }
+            recordControlAuthRejection(kind: envelope.kind, reason: .invalidMAC)
+            return false
         }
         guard envelope.hasAcceptableTimestamp else {
             recordControlAuthRejection(kind: envelope.kind, reason: .staleOrFutureTimestamp)
@@ -691,7 +707,8 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
         }
         guard envelope.hasValidAuthentication(
             sessionTokenHex: token,
-            expectedDirection: expectedDirection
+            expectedDirection: expectedDirection,
+            requireV2: authV2Enabled
         ) else {
             recordControlAuthRejection(kind: envelope.kind, reason: .invalidMAC)
             return false
@@ -739,15 +756,22 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
 
             case .fileChunk:
                 let frame = try BinaryHotPathCodec.decodeFileChunk(data)
-                let (token, role) = withLock { (controlChannelAuthTokenHex, _role) }
+                let (token, role, authV2Enabled, allowUnauth) = withLock {
+                    (
+                        controlChannelAuthTokenHex,
+                        _role,
+                        _usesControlChannelAuthV2,
+                        _allowsUnauthenticatedTransportForTesting
+                    )
+                }
+                let expectedDirection: ControlChannelAuthDirection? = role.map {
+                    $0 == .host ? .clientToHost : .hostToClient
+                }
                 if let token {
                     let probe = DataChannelEnvelope(kind: .fileTransfer, timestamp: frame.timestamp, payload: Data())
                     guard probe.hasAcceptableTimestamp else {
                         recordControlAuthRejection(kind: .fileTransfer, reason: .staleOrFutureTimestamp)
                         return
-                    }
-                    let expectedDirection: ControlChannelAuthDirection? = role.map {
-                        $0 == .host ? .clientToHost : .hostToClient
                     }
                     guard BinaryHotPathCodec.verifyFileChunkAuthentication(
                         frame,
@@ -775,6 +799,9 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
                         recordControlAuthRejection(kind: .fileTransfer, reason: counterFailure)
                         return
                     }
+                } else if !allowUnauth {
+                    recordControlAuthRejection(kind: .fileTransfer, reason: .invalidMAC)
+                    return
                 }
                 let sid = frame.sessionID ?? frame.chunk.sessionID
                 var envelope = try DataChannelEnvelope.fileTransfer(.chunk(frame.chunk), sessionID: sid)
@@ -782,8 +809,21 @@ extension WebRTCSessionManager: WebRTCSessionManaging {
                 // Preserve valid envelope-level auth metadata after binary verification so any
                 // defense-in-depth downstream verifier (e.g. HostInputCommandRouter) succeeds
                 // with the exact same verified counter and timestamp.
-                if let token, let counter = frame.authCounter,
-                   let reauthenticated = envelope.authenticated(using: token, counter: counter) {
+                if let token, let counter = frame.authCounter {
+                    let reauthenticated: DataChannelEnvelope?
+                    if authV2Enabled {
+                        reauthenticated = envelope.authenticatedV2(
+                            using: token,
+                            counter: counter,
+                            direction: expectedDirection ?? .clientToHost
+                        )
+                    } else {
+                        reauthenticated = envelope.authenticated(using: token, counter: counter)
+                    }
+                    guard let reauthenticated else {
+                        recordControlAuthRejection(kind: .fileTransfer, reason: .invalidMAC)
+                        return
+                    }
                     envelope = reauthenticated
                 }
                 yieldControlEnvelope(envelope)

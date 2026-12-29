@@ -230,7 +230,7 @@ final class PersistentTerminalReattachTests: XCTestCase {
         }
 
         // The ninth tab for session A must be rejected.
-        sink.drain()
+        _ = sink.drain()
         service.handleOpen(TerminalOpenMessage(
             sessionID: sessionA, terminalID: UUID(), cols: 80, rows: 24,
             term: nil, startupCommand: nil, workspaceID: nil, workingDirectory: nil,

@@ -69,24 +69,32 @@ final class MacAssistantSession: ObservableObject {
     /// The reconnect currently running, if it was started with `startReconnect()`. Only that
     /// one can be cancelled; a pairing request runs to its URLSession timeout.
     private var reconnectTask: Task<Void, Never>?
+    private var reconnectGeneration: UInt64 = 0
+    private var sessionGeneration: UInt64 = 0
 
     var canCancelWork: Bool { reconnectTask != nil && isWorking }
 
     func startReconnect() {
         let previous = reconnectTask
         previous?.cancel()
+        reconnectGeneration &+= 1
+        let generation = reconnectGeneration
         reconnectTask = Task { [weak self] in
             _ = await previous?.value
             guard !Task.isCancelled else { return }
             await self?.reconnect()
-            self?.reconnectTask = nil
+            if let self, self.reconnectGeneration == generation {
+                self.reconnectTask = nil
+            }
         }
     }
 
     /// Stops a reconnect that is waiting on the Assistant. Without this the spinner had no way out
     /// short of the request timeout.
     func cancelWork() {
+        reconnectGeneration &+= 1
         reconnectTask?.cancel()
+        reconnectTask = nil
     }
 
     func reconnect() async {
@@ -96,6 +104,7 @@ final class MacAssistantSession: ObservableObject {
             return
         }
 
+        let currentSessionGeneration = sessionGeneration
         isWorking = true
         errorMessage = nil
         defer { isWorking = false }
@@ -107,6 +116,9 @@ final class MacAssistantSession: ObservableObject {
             cachedToken = token
             let client = BeetCodeRemoteClient(baseURL: endpoint.url, token: token)
             let status = try await client.controlStatus()
+            guard !Task.isCancelled,
+                  sessionGeneration == currentSessionGeneration,
+                  self.savedAddress == savedAddress else { return }
             connected = ConnectedSession(
                 id: UUID(),
                 client: client,
@@ -117,6 +129,7 @@ final class MacAssistantSession: ObservableObject {
         } catch is CancellationError {
             // The user cancelled; leave the saved connection as it was.
         } catch {
+            guard !Task.isCancelled, sessionGeneration == currentSessionGeneration else { return }
             connected = nil
             errorMessage = Self.connectionMessage(for: error)
         }
@@ -144,6 +157,10 @@ final class MacAssistantSession: ObservableObject {
     }
 
     func disconnect(forget: Bool = false) {
+        sessionGeneration &+= 1
+        reconnectGeneration &+= 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
         connected = nil
         errorMessage = nil
         guard forget, let savedAddress,

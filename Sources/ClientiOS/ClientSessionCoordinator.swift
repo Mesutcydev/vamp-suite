@@ -212,15 +212,41 @@ final class ClientSessionCoordinator: ObservableObject {
 
     /// Derived from `connectedHostAddress`; `.lan` when no session is active.
     var connectionMode: ConnectionMode {
-        guard let addr = connectedHostAddress else { return .lan }
-        if addr.contains("ts.net") || addr.hasPrefix("100.") { return .tailscale }
+        guard let addr = connectedHostAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !addr.isEmpty else {
+            return .lan
+        }
+        let lowered = addr.lowercased()
+        let unwrapped = lowered.hasPrefix("[") && lowered.hasSuffix("]")
+            ? String(lowered.dropFirst().dropLast())
+            : lowered
+        let host = unwrapped.hasSuffix(".") ? String(unwrapped.dropLast()) : unwrapped
+        if host.hasSuffix(".ts.net") || VampDistributionPolicy.isTailscaleHost(host) {
+            return .tailscale
+        }
         // Manual endpoints are tagged with appVersion == "unknown" at connect time;
         // we detect them by recognising non-mDNS hostnames (no .local suffix) that
-        // are also not Tailscale addresses.
-        let isLocal = addr.hasSuffix(".local") || addr.hasPrefix("169.254.")
-            || addr.hasPrefix("192.168.") || addr.hasPrefix("10.")
-            || addr.hasPrefix("172.")
-        return isLocal ? .lan : .manual
+        // are also not Tailscale or RFC1918/link-local addresses.
+        if host.hasSuffix(".local") || Self.isPrivateOrLinkLocalAddress(host) {
+            return .lan
+        }
+        return .manual
+    }
+
+    private static func isPrivateOrLinkLocalAddress(_ host: String) -> Bool {
+        guard let raw = VampDistributionPolicy.parseLiteralIPAddress(host) else { return false }
+        let bytes = VampDistributionPolicy.normalizedAddress(raw)
+        if bytes.count == 4 {
+            if bytes[0] == 10 { return true }
+            if bytes[0] == 172 && (16...31).contains(bytes[1]) { return true }
+            if bytes[0] == 192 && bytes[1] == 168 { return true }
+            if bytes[0] == 169 && bytes[1] == 254 { return true }
+            return false
+        }
+        if bytes.count == 16 {
+            return bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80
+        }
+        return false
     }
     @Published private(set) var activeQualityPreset: StreamQualityPreset = .balanced
     @Published private(set) var errorMessage: String?
@@ -1484,6 +1510,8 @@ final class ClientSessionCoordinator: ObservableObject {
         self.receivedHostKeyBundle = nil
         self.offerSentForSessionID = nil
         self.webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: nil)
+        self.webRTCSessionManager.usesControlChannelAuthV2 = false
+        self.webRTCSessionManager.usesBinaryHotPathFraming = false
         self.chatMessages = []
         self.negotiatedCapabilities = nil
         self.terminalOnlySession = false
@@ -2233,6 +2261,10 @@ final class ClientSessionCoordinator: ObservableObject {
                     if let message = try? envelope.decodeSessionSnapshot(),
                        envelope.sessionID == message.sessionID,
                        message.sessionID == self.activeSessionID {
+                        if let floor = message.replayFloorSequence, floor > self.lastAppliedJournalSequence {
+                            self.lastAppliedJournalSequence = floor
+                            self.persistJournalBaseline(floor, sessionID: sessionID)
+                        }
                         self.controlRoomModel.applySessionSnapshot(
                             message,
                             hostID: self.connectedHostFingerprint ?? self.connectedHostAddress ?? sessionID.uuidString,
@@ -2266,7 +2298,11 @@ final class ClientSessionCoordinator: ObservableObject {
         guard envelope.hasAcceptableTimestamp,
               envelope.sessionID == sessionID,
               let expectedToken = expectedSessionTokenHex,
-              envelope.hasValidAuthentication(sessionTokenHex: expectedToken, expectedDirection: .hostToClient),
+              envelope.hasValidAuthentication(
+                  sessionTokenHex: expectedToken,
+                  expectedDirection: .hostToClient,
+                  requireV2: self.webRTCSessionManager.usesControlChannelAuthV2
+              ),
               let counter = envelope.authCounter,
               counter > lastAcceptedInboundAuthCounter,
               counter - lastAcceptedInboundAuthCounter <= DataChannelEnvelope.maxCounterGap else {

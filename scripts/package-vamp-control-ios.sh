@@ -65,6 +65,7 @@ IPA="$OUTPUT_DIR/$NAME"
 rm -rf "$STAGING"
 mkdir -p "$STAGING/Payload"
 ditto --norsrc --noextattr "$APP" "$STAGING/Payload/Vamp Control iOS.app"
+rm -f "$IPA"
 (cd "$STAGING" && COPYFILE_DISABLE=1 zip -qryX "$IPA" Payload)
 unzip -tq "$IPA" >/dev/null
 (cd "$OUTPUT_DIR" && shasum -a 256 "$NAME" > "$NAME.sha256")

@@ -54,6 +54,20 @@ done
 
 echo "==> Uploading Vamp Control (Mac App Store) ${VERSION} (build ${BUILD})  [was ${CUR_VER}/${CUR_BUILD}]"
 
+CORE_SPEC_BACKUP="$(mktemp "${TMPDIR:-/tmp}/macclient-core-project.XXXXXX.yml")"
+cp "$CORE_SPEC" "$CORE_SPEC_BACKUP"
+RELEASE_SUCCEEDED=0
+cleanup_core_spec() {
+  if [[ "$RELEASE_SUCCEEDED" -ne 1 && -f "$CORE_SPEC_BACKUP" ]]; then
+    cp "$CORE_SPEC_BACKUP" "$CORE_SPEC"
+    if command -v xcodegen >/dev/null 2>&1 && [[ -f "$SPEC" ]]; then
+      xcodegen generate --spec "$SPEC" >/dev/null || true
+    fi
+  fi
+  rm -f "$CORE_SPEC_BACKUP"
+}
+trap cleanup_core_spec EXIT
+
 sed -i '' \
   "s/MARKETING_VERSION: ${CUR_VER}/MARKETING_VERSION: ${VERSION}/; s/CURRENT_PROJECT_VERSION: ${CUR_BUILD}/CURRENT_PROJECT_VERSION: ${BUILD}/" \
   "$CORE_SPEC"
@@ -119,6 +133,8 @@ fi
 
 echo "==> Patching App Store Connect metadata"
 python3 "$ROOT/scripts/update-asc-metadata.py" macclient
+
+RELEASE_SUCCEEDED=1
 
 if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   push() { git push origin main 2>/dev/null || { git pull --rebase origin main && git push origin main; }; }

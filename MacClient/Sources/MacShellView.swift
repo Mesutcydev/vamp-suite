@@ -26,6 +26,9 @@ struct MacShellView: View {
     /// Cleared when the session ends (`.idle`).
     @State private var hasStreamedThisSession = false
     @State private var didApplyInitialTarget = false
+    @State private var initialTargetTask: Task<Void, Never>?
+    @State private var owningWindowBox = MacShellOwningWindowBox()
+    @State private var registeredHostKey: String?
 
     @AppStorage("client.onboarding.completed") private var onboardingCompleted = false
     @AppStorage(MacAppearanceTheme.storageKey) private var appearanceThemeRaw = MacAppearanceTheme.system.rawValue
@@ -154,7 +157,11 @@ struct MacShellView: View {
         .onChange(of: hasAnyActiveStream) { active in
             syncUsageTimer(active: active)
         }
+        .background(MacShellWindowAccessor(box: owningWindowBox) {
+            updateRegisteredSessionWindow()
+        })
         .onChange(of: screenSharing.activeHost?.id) { id in
+            updateRegisteredSessionWindow()
             guard id != nil else { return }
             guard allowsNewSession else {
                 screenSharing.disconnect()
@@ -183,6 +190,7 @@ struct MacShellView: View {
             default:
                 break
             }
+            updateRegisteredSessionWindow()
             syncUsageTimer(active: hasAnyActiveStream)
         }
         .onChange(of: reconnectCoordinator.isReconnecting) { isReconnecting in
@@ -212,7 +220,35 @@ struct MacShellView: View {
         .onAppear {
             if !onboardingCompleted { showOnboarding = true }
             syncUsageTimer(active: hasAnyActiveStream)
+            updateRegisteredSessionWindow()
             applyInitialTargetIfNeeded()
+        }
+        .onDisappear {
+            initialTargetTask?.cancel()
+            initialTargetTask = nil
+            if let key = registeredHostKey {
+                MacActiveSessionWindowTracker.shared.unregister(key: key, window: owningWindowBox.window)
+                registeredHostKey = nil
+            }
+        }
+    }
+
+    private func updateRegisteredSessionWindow() {
+        let newKey: String?
+        if let vncID = screenSharing.activeHost?.id {
+            newKey = "rfb:\(vncID.uuidString)"
+        } else if coordinator.phase != .idle, let hostID = coordinator.lastEndpoint?.metadata.hostID {
+            newKey = "sync:\(hostID.uuidString)"
+        } else {
+            newKey = nil
+        }
+        guard newKey != registeredHostKey else { return }
+        if let oldKey = registeredHostKey {
+            MacActiveSessionWindowTracker.shared.unregister(key: oldKey, window: owningWindowBox.window)
+        }
+        registeredHostKey = newKey
+        if let newKey, let window = owningWindowBox.window {
+            MacActiveSessionWindowTracker.shared.register(key: newKey, window: window)
         }
     }
 
@@ -255,6 +291,11 @@ struct MacShellView: View {
         didApplyInitialTarget = true
         if target.kind == .screenSharing, let hostID = target.hostID,
            let saved = screenSharing.library.savedHosts.first(where: { $0.id == hostID }) {
+            let trackerKey = "rfb:\(hostID.uuidString)"
+            if let existing = MacActiveSessionWindowTracker.shared.existingWindow(for: trackerKey, excluding: owningWindowBox.window) {
+                focusExistingWindow(existing)
+                return
+            }
             let password = screenSharing.library.savedPassword(for: saved.id) ?? ""
             if !password.isEmpty || saved.authMode == .none {
                 screenSharing.connect(host: saved, password: password)
@@ -262,17 +303,45 @@ struct MacShellView: View {
             return
         }
         guard target.kind == .syncSession, let hostID = target.hostID else { return }
-        Task {
-            await environment.sharedHostsViewModel.start()
-            if let row = environment.sharedHostsViewModel.displayHosts.first(where: { $0.endpoint.metadata.hostID == hostID }) {
-                let prefs = MacConnectionPreferenceStore().load(for: MacHostNicknameStore.key(for: row.endpoint))
-                let preset = prefs.resolvedQualityPreset(
-                    fallback: environment.effectivePreferredQualityPreset,
-                    supportsUltra: environment.isUltraQualityEntitled
-                )
-                await coordinator.connect(to: row.endpoint, qualityPreset: preset)
-            }
+        let trackerKey = "sync:\(hostID.uuidString)"
+        if let existing = MacActiveSessionWindowTracker.shared.existingWindow(for: trackerKey, excluding: owningWindowBox.window) {
+            focusExistingWindow(existing)
+            return
         }
+        initialTargetTask?.cancel()
+        initialTargetTask = Task { @MainActor in
+            await environment.sharedHostsViewModel.start()
+            // Bonjour discovery may take a moment after opening a detached window; wait briefly for target hostID.
+            var resolvedRow = environment.sharedHostsViewModel.displayHosts.first(where: { $0.endpoint.metadata.hostID == hostID })
+            var remainingAttempts = 25
+            while resolvedRow == nil && remainingAttempts > 0 && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                resolvedRow = environment.sharedHostsViewModel.displayHosts.first(where: { $0.endpoint.metadata.hostID == hostID })
+                remainingAttempts -= 1
+            }
+            guard !Task.isCancelled, let row = resolvedRow else { return }
+            if let existing = MacActiveSessionWindowTracker.shared.existingWindow(for: trackerKey, excluding: owningWindowBox.window) {
+                focusExistingWindow(existing)
+                return
+            }
+            let prefs = MacConnectionPreferenceStore().load(for: MacHostNicknameStore.key(for: row.endpoint))
+            let preset = prefs.resolvedQualityPreset(
+                fallback: environment.effectivePreferredQualityPreset,
+                supportsUltra: environment.isUltraQualityEntitled
+            )
+            await coordinator.connect(to: row.endpoint, qualityPreset: preset)
+            updateRegisteredSessionWindow()
+        }
+    }
+
+    private func focusExistingWindow(_ window: NSWindow) {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        window.makeKeyAndOrderFront(nil)
+        owningWindowBox.window?.close()
     }
 
     /// A Mac the user renamed must stay renamed once connected, not revert to
@@ -301,6 +370,73 @@ struct MacShellView: View {
             return "Connecting… — Vamp Control"
         case .idle, .error:
             return "Vamp Control"
+        }
+    }
+}
+
+/// Tracks active session windows per host so "Open in New Window" focuses an existing
+/// window instead of creating duplicate simultaneous connections to the same Mac.
+@MainActor
+private final class MacActiveSessionWindowTracker {
+    static let shared = MacActiveSessionWindowTracker()
+
+    private final class Entry {
+        weak var window: NSWindow?
+        init(window: NSWindow) { self.window = window }
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    func register(key: String, window: NSWindow) {
+        pruneDead()
+        entries[key] = Entry(window: window)
+    }
+
+    func unregister(key: String, window: NSWindow?) {
+        guard let existing = entries[key] else { return }
+        if existing.window == nil || (window != nil && existing.window === window) {
+            entries.removeValue(forKey: key)
+        }
+    }
+
+    func existingWindow(for key: String, excluding window: NSWindow?) -> NSWindow? {
+        pruneDead()
+        guard let candidate = entries[key]?.window, candidate !== window, candidate.isVisible else {
+            return nil
+        }
+        return candidate
+    }
+
+    private func pruneDead() {
+        entries = entries.filter { $0.value.window != nil }
+    }
+}
+
+@MainActor
+private final class MacShellOwningWindowBox {
+    weak var window: NSWindow?
+}
+
+private struct MacShellWindowAccessor: NSViewRepresentable {
+    let box: MacShellOwningWindowBox
+    var onWindowAttached: () -> Void = {}
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            box.window = window
+            onWindowAttached()
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let window = nsView.window, box.window !== window {
+            DispatchQueue.main.async {
+                box.window = window
+                onWindowAttached()
+            }
         }
     }
 }

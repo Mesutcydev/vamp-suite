@@ -55,6 +55,10 @@ enum MacBrand {
 
     static let accent = Color.accentColor
 
+    /// Labels drawn on a Mac's picture, light or dark. The theme's own ink vanishes there.
+    static let imageLabelInk = Color.white.opacity(0.92)
+    static let imageLabelFill = Color.black.opacity(0.6)
+
     /// Neutral adaptive page backdrop — the native window background, no wash.
     static var pageBackdrop: some View {
         MacWindowBackdrop()
@@ -362,6 +366,8 @@ struct MacStatusPill: View {
     let title: String
     var tone: MacStatusTone = .live
     var isWorking = false
+    /// Over a picture the theme's own ink can vanish, so the pill brings a dark backing.
+    var onImage = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -374,14 +380,14 @@ struct MacStatusPill: View {
                 .font(MacBrand.mono(10.5))
                 .tracking(0.8)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(onImage ? AnyShapeStyle(MacBrand.imageLabelInk) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
         }
         .padding(.leading, 6)
         .padding(.trailing, 10)
         .frame(height: 24)
-        .background(Color.primary.opacity(0.06), in: Capsule())
-        .overlay(Capsule().strokeBorder(MacBrand.hairline, lineWidth: 0.5))
+        .background(onImage ? MacBrand.imageLabelFill : Color.primary.opacity(0.06), in: Capsule())
+        .overlay(Capsule().strokeBorder(onImage ? Color.white.opacity(0.18) : MacBrand.hairline, lineWidth: 0.5))
         .fixedSize()
         .accessibilityElement(children: .combine)
     }
@@ -543,14 +549,25 @@ struct MacMarkTile: View {
 final class MacHostThumbnails: ObservableObject {
     static let shared = MacHostThumbnails()
     @Published private(set) var images: [UUID: NSImage] = [:]
-    private static let context = CIContext(options: [.useSoftwareRenderer: false])
+    nonisolated private static let context = CIContext(options: [.useSoftwareRenderer: false])
+    private var inFlightHosts: Set<UUID> = []
 
     func record(_ frame: CVPixelBuffer, for hostID: UUID) {
-        let image = CIImage(cvPixelBuffer: frame)
-        let scale = min(1, 640 / max(image.extent.width, 1))
-        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cg = Self.context.createCGImage(small, from: small.extent) else { return }
-        images[hostID] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        guard inFlightHosts.insert(hostID).inserted else { return }
+        let context = Self.context
+        Task.detached(priority: .utility) { [weak self] in
+            let image = CIImage(cvPixelBuffer: frame)
+            let scale = min(1, 640 / max(image.extent.width, 1))
+            let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let cg = context.createCGImage(small, from: small.extent)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.inFlightHosts.remove(hostID)
+                if let cg {
+                    self.images[hostID] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                }
+            }
+        }
     }
 
     #if SCREENSHOTS
@@ -609,10 +626,10 @@ struct MacScreenTile: View {
                     Text("LAST SESSION")
                         .font(MacBrand.mono(8.5, weight: .semibold))
                         .tracking(1)
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(MacBrand.imageLabelInk)
                         .padding(.horizontal, 7)
                         .frame(height: 17)
-                        .background(Color.black.opacity(0.5), in: Capsule())
+                        .background(MacBrand.imageLabelFill, in: Capsule())
                         .padding(8)
                         .frame(width: w, height: h, alignment: .bottomLeading)
                 } else if state == .ready {
@@ -756,9 +773,7 @@ struct MacSyncPromoCard: View {
                 Text("Put Vamp Sync on the Mac you want to reach")
                     .font(.system(size: 14, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                Text(MacDistributionPolicy.isAppStoreEdition
-                     ? "Install Vamp Sync from the Mac App Store to view your Mac securely."
-                     : "The free website edition adds keyboard and pointer control. The Mac App Store edition is View Only.")
+                Text("The free website edition adds keyboard and pointer control. The Mac App Store edition is View Only.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

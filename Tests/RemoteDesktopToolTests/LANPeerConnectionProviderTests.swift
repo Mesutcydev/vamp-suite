@@ -44,17 +44,27 @@ final class LANPeerConnectionProviderTests: XCTestCase {
         let connection = NWConnection(host: "127.0.0.1", port: port, using: client)
         defer { connection.cancel() }
         return try await withCheckedThrowingContinuation { continuation in
-            var finished = false
+            final class FinishBox: @unchecked Sendable {
+                let lock = NSLock()
+                var finished = false
+                func claim() -> Bool {
+                    lock.withLock {
+                        guard !finished else { return false }
+                        finished = true
+                        return true
+                    }
+                }
+            }
+            let box = FinishBox()
             connection.stateUpdateHandler = { state in
-                guard !finished else { return }
                 switch state {
                 case .ready:
-                    finished = true
+                    guard box.claim() else { return }
                     let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
                     let suite = metadata.map { sec_protocol_metadata_get_negotiated_tls_ciphersuite($0.securityProtocolMetadata).rawValue }
                     continuation.resume(returning: suite ?? 0)
                 case .failed(let error), .waiting(let error):
-                    finished = true
+                    guard box.claim() else { return }
                     continuation.resume(throwing: error)
                 default:
                     break

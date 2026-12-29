@@ -76,6 +76,14 @@ final class MacMenuBarController: NSObject, ObservableObject {
             .sink { [weak self] _ in self?.recomputeUnifiedState() }
             .store(in: &subscriptions)
 
+        MacHostNicknameStore.shared.objectWillChange
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.recomputeUnifiedState()
+                }
+            }
+            .store(in: &subscriptions)
+
         recomputeUnifiedState()
     }
 
@@ -152,7 +160,11 @@ final class MacMenuBarController: NSObject, ObservableObject {
             resolvedHostName = assistantSession.displayName
         } else {
             resolvedState = syncState
-            resolvedHostName = coordinator?.connectedHostName
+            if let endpoint = coordinator?.lastEndpoint {
+                resolvedHostName = MacHostNicknameStore.shared.displayName(for: endpoint)
+            } else {
+                resolvedHostName = coordinator?.connectedHostName
+            }
         }
 
         let hostChanged = currentHostName != resolvedHostName

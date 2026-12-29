@@ -8,6 +8,7 @@
 
 import SwiftUI
 import AppKit
+import SharedModels
 
 // MARK: - Tokens
 
@@ -91,7 +92,7 @@ struct VampSyncBrandMark: Shape {
 enum VampSyncMenuStatusTone { case live, attention, idle }
 
 struct VampSyncMenuStatus: View {
-    let label: String
+    let label: LocalizedStringResource
     let tone: VampSyncMenuStatusTone
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -108,7 +109,10 @@ struct VampSyncMenuStatus: View {
                         .frame(width: 8, height: 8)
                         .scaleEffect(pulsing ? 2.1 : 1)
                         .opacity(pulsing ? 0 : 0.6)
-                        .animation(.easeOut(duration: 1.8).repeatForever(autoreverses: false), value: pulsing)
+                        .animation(
+                            pulsing ? .easeOut(duration: 1.8).repeatForever(autoreverses: false) : .default,
+                            value: pulsing
+                        )
                 }
                 Circle().fill(dot(palette)).frame(width: 8, height: 8)
             }
@@ -118,10 +122,16 @@ struct VampSyncMenuStatus: View {
                 .font(VampSyncMenuFont.mono(12, .medium))
                 .foregroundStyle(ink(palette))
         }
-        .onAppear { pulsing = true }
+        .onAppear { pulsing = tone == .live && !reduceMotion }
+        .vampSyncOnChange(of: tone) { newTone in
+            pulsing = newTone == .live && !reduceMotion
+        }
+        .vampSyncOnChange(of: reduceMotion) { reduced in
+            pulsing = tone == .live && !reduced
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Status")
-        .accessibilityValue(label)
+        .accessibilityValue(Text(label))
     }
 
     private func dot(_ p: VampSyncMenuPalette) -> Color {
@@ -151,12 +161,12 @@ struct VampSyncMenuStatus: View {
 /// Brand mark (optional, e.g. `VampSyncBrandMark` in `primary`), name, then status.
 struct VampSyncMenuHeader<Logo: View>: View {
     let title: String
-    let statusLabel: String
+    let statusLabel: LocalizedStringResource
     let tone: VampSyncMenuStatusTone
     let logo: Logo
     @Environment(\.colorScheme) private var colorScheme
 
-    init(title: String, statusLabel: String, tone: VampSyncMenuStatusTone, @ViewBuilder logo: () -> Logo) {
+    init(title: String, statusLabel: LocalizedStringResource, tone: VampSyncMenuStatusTone, @ViewBuilder logo: () -> Logo) {
         self.title = title
         self.statusLabel = statusLabel
         self.tone = tone
@@ -179,7 +189,7 @@ struct VampSyncMenuHeader<Logo: View>: View {
 }
 
 extension VampSyncMenuHeader where Logo == EmptyView {
-    init(title: String, statusLabel: String, tone: VampSyncMenuStatusTone) {
+    init(title: String, statusLabel: LocalizedStringResource, tone: VampSyncMenuStatusTone) {
         self.init(title: title, statusLabel: statusLabel, tone: tone) { EmptyView() }
     }
 }
@@ -201,7 +211,7 @@ enum VampSyncMenuAccessory { case none, menu, push }
 /// The content of one menu row. Hovered rows invert like the site: solid ink fill, panel-colored text.
 /// Used directly as a Menu label (the app tracks hover there) and inside `VampSyncMenuRow`.
 struct VampSyncMenuRowLabel: View {
-    let label: String
+    let label: LocalizedStringResource
     var value: String? = nil
     var key: String? = nil
     var accessory: VampSyncMenuAccessory = .none
@@ -225,7 +235,7 @@ struct VampSyncMenuRowLabel: View {
                     .foregroundStyle(sub)
             }
             if let key {
-                Text(key)
+                Text(vampSyncMenuLeftToRight(key))
                     .font(VampSyncMenuFont.mono(11, .medium))
                     .foregroundStyle(faint)
             }
@@ -238,7 +248,7 @@ struct VampSyncMenuRowLabel: View {
                     .foregroundStyle(faint)
                     .accessibilityHidden(true)
             case .push:
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(faint)
                     .accessibilityHidden(true)
@@ -258,7 +268,7 @@ struct VampSyncMenuRowLabel: View {
 
 /// Label on the left, value on the right. Pass an action to make it a clickable row.
 struct VampSyncMenuRow: View {
-    let label: String
+    let label: LocalizedStringResource
     var value: String? = nil
     var accessory: VampSyncMenuAccessory = .none
     var action: (() -> Void)? = nil
@@ -309,6 +319,24 @@ struct VampSyncMenuSettingsRow<MenuContent: View>: View {
 
 // MARK: - Fingerprint
 
+// Fingerprints always read left to right. In an Arabic layout the blocks would otherwise appear
+// in reverse order and no longer match the other device's screen.
+
+/// Isolates digits and separators, which have no direction of their own and would flip in Arabic.
+func vampSyncMenuLeftToRight(_ value: String) -> String { "\u{2066}\(value)\u{2069}" }
+
+extension View {
+    /// Uses the two-argument `onChange` on macOS 14+ without breaking macOS 13 builds.
+    @ViewBuilder
+    func vampSyncOnChange<V: Equatable>(of value: V, perform action: @escaping (V) -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            self.onChange(of: value) { _, newValue in action(newValue) }
+        } else {
+            self.onChange(of: value, perform: action)
+        }
+    }
+}
+
 func vampSyncMenuChunks(_ fingerprint: String) -> [String] {
     let characters = Array(fingerprint)
     return stride(from: 0, to: characters.count, by: 4).map {
@@ -347,15 +375,16 @@ struct VampSyncMenuFingerprintText: View {
                                 .foregroundStyle(palette.primary)
                         }
                     }
+                    .environment(\.layoutDirection, .leftToRight)
                     .padding(.top, 2)
                     .transition(.move(edge: .top).combined(with: .opacity))
                 } else {
                     HStack(spacing: 7) {
-                        Text(chunks.prefix(3).joined(separator: " "))
+                        Text(vampSyncMenuLeftToRight(chunks.prefix(3).joined(separator: " ")))
                             .font(VampSyncMenuFont.mono(13, .semibold))
                             .foregroundStyle(palette.primary)
                         if chunks.count > 3 {
-                            Text("+\(chunks.count - 3)")
+                            Text(vampSyncMenuLeftToRight("+\(chunks.count - 3)"))
                                 .font(VampSyncMenuFont.mono(11, .medium))
                                 .foregroundStyle(palette.secondary)
                                 .padding(.horizontal, 6)
@@ -371,7 +400,7 @@ struct VampSyncMenuFingerprintText: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("This Mac's fingerprint")
-        .accessibilityValue(fingerprint)
+        .accessibilityValue(vampSyncMenuChunks(fingerprint).joined(separator: " "))
         .accessibilityHint(expanded ? "Hides the full fingerprint" : "Shows the full fingerprint")
         .accessibilityAddTraits(expanded ? .isSelected : [])
     }
@@ -393,10 +422,11 @@ struct VampSyncMenuFingerprintGrid: View {
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.rowHover))
             }
         }
+        .environment(\.layoutDirection, .leftToRight)
         .textSelection(.enabled)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Device fingerprint")
-        .accessibilityValue(fingerprint)
+        .accessibilityValue(vampSyncMenuChunks(fingerprint).joined(separator: " "))
     }
 }
 
@@ -422,7 +452,7 @@ struct VampSyncMenuPairSection<QR: View>: View {
                 Text("Pair a device")
                     .font(VampSyncMenuFont.text(14, .semibold))
                     .foregroundStyle(palette.primary)
-                Text(notice ?? "Scan with Vamp Control, then check this fingerprint.")
+                Text(notice ?? String(localized: "Scan with Vamp Control or \(VampProductIdentity.streamName), then check this fingerprint."))
                     .font(VampSyncMenuFont.text(13))
                     .lineSpacing(3)
                     .foregroundStyle(palette.secondary)
@@ -502,6 +532,12 @@ struct VampSyncMenuButtonStyle: ButtonStyle {
 
 // MARK: - Panel
 
+/// Follows the language the app is showing. macOS mirrors an app only when the whole system is
+/// right to left, so Arabic picked for this app alone would keep a left-to-right panel.
+private let vampSyncMenuDirection: LayoutDirection =
+    Locale.Language(identifier: Bundle.main.preferredLocalizations.first ?? "en").characterDirection == .rightToLeft
+        ? .rightToLeft : .leftToRight
+
 struct VampSyncMenuPanel<Content: View>: View {
     @ViewBuilder let content: Content
     @Environment(\.colorScheme) private var colorScheme
@@ -511,6 +547,7 @@ struct VampSyncMenuPanel<Content: View>: View {
             .padding(VampSyncMenuMetrics.panelPadding)
             .frame(width: VampSyncMenuMetrics.width)
             .background(VampSyncMenuPalette(colorScheme: colorScheme).panel)
+            .environment(\.layoutDirection, vampSyncMenuDirection)
     }
 }
 

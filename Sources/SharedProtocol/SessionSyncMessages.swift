@@ -61,17 +61,21 @@ public struct SessionSnapshotMessage: Codable, Hashable, Sendable {
     /// Highest journal sequence the host has for this session.
     public let lastJournalSequence: UInt64
     public let terminals: [TerminalSnapshot]
+    /// Lowest journal sequence still retained for replay, if reported by the host.
+    public let replayFloorSequence: UInt64?
 
     public init(
         sessionID: UUID,
         sessionState: String,
         lastJournalSequence: UInt64,
-        terminals: [TerminalSnapshot]
+        terminals: [TerminalSnapshot],
+        replayFloorSequence: UInt64? = nil
     ) {
         self.sessionID = sessionID
         self.sessionState = sessionState
         self.lastJournalSequence = lastJournalSequence
         self.terminals = terminals
+        self.replayFloorSequence = replayFloorSequence
     }
 }
 

@@ -18,6 +18,14 @@ final class PeerTrustGateTests: XCTestCase {
         var wasCalled: Bool { lock.lock(); defer { lock.unlock() }; return value }
     }
 
+    private final class OptionalBoolBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Bool?
+
+        func set(_ newValue: Bool?) { lock.withLock { value = newValue } }
+        func get() -> Bool? { lock.withLock { value } }
+    }
+
     private final class ContinuationBox: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Bool, Never>?
@@ -221,15 +229,15 @@ final class PeerTrustGateTests: XCTestCase {
         // A revoked device that scans the pairing QR again must reach the host
         // operator as an explicit approval (marked as revoked), never a silent
         // deny — the silent dead-end left re-pairing impossible.
-        var promptWasRevoked: Bool?
+        let promptWasRevoked = OptionalBoolBox()
         await gate.setApprovalHandler { _, _, _, wasRevoked in
-            promptWasRevoked = wasRevoked
+            promptWasRevoked.set(wasRevoked)
             return true
         }
 
         let approved = await gate.evaluateAndPrompt(peerID: peer.id, displayName: "Revoked", fingerprint: fp(50))
         XCTAssertTrue(approved)
-        XCTAssertEqual(promptWasRevoked, true)
+        XCTAssertEqual(promptWasRevoked.get(), true)
 
         let peers = try await store.allPeers()
         let reTrusted = peers.first { $0.fingerprint == fp(50) }

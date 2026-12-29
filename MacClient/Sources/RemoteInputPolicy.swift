@@ -88,8 +88,8 @@ enum RemotePrimaryClickTranslation {
 /// keys away from the remote Mac.
 enum RemoteKeyEquivalentPolicy {
     private static let commandOnly: Set<String> = [
-        "q", "m", "h", ",",  // application menu
-        "0", "1", "2"        // View ▸ Fit Display / Fill Window / Actual Size
+        "q", "m", "h", ",", "n", // application & File menus (⌘N New Window)
+        "0", "1", "2"             // View ▸ Fit Display / Fill Window / Actual Size
     ]
     private static let commandShift: Set<String> = [
         "d"                  // Session ▸ End Session
