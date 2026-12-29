@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.2.2",
+          "buildVersion": "107",
+          "marketingVersion": "4.2.2 (107)",
+          "date": "2026-12-29T16:10:00Z",
+          "localizedDescription": "Adds Connection Diagnostics: check every paired Mac, see the recent steps of a connection and export a report without passwords or keys. When a Mac can't be reached because Tailscale is off, the app now says so. The buttons on the live Mac card no longer wrap.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.2.2-build-107/VampControl-iOS-4.2.2-build-107-altstore-unsigned.ipa",
+          "size": 17767626,
+          "minOSVersion": "17.0",
+          "sha256": "89f1334ddef12157049fc855d21e5bfa48bf96a05c9d97109f6bf07d93b5212a"
+        },
+        {
           "version": "4.2.1",
           "buildVersion": "106",
           "marketingVersion": "4.2.1 (106)",
@@ -628,6 +639,16 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.2.2",
+      "identifier": "vamp-control-ios-4.2.2",
+      "caption": "Adds Connection Diagnostics: check every paired Mac, see the recent steps of a connection and export a report without passwords or keys. When a Mac can't be reached because Tailscale is off, the app now says so. The buttons on the live Mac card no longer wrap.",
+      "date": "2026-12-29",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.2.2-build-107",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
     {
       "title": "Vamp Control 4.2.1",
       "identifier": "vamp-control-ios-4.2.1",

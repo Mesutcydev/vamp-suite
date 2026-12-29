@@ -4,6 +4,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Vamp Control macOS</title>
         <item>
+            <title>2.1.11</title>
+            <pubDate>Tue, 29 Dec 2026 19:11:01 +0300</pubDate>
+            <link>https://thevamp.app/control/</link>
+            <sparkle:version>91</sparkle:version>
+            <sparkle:shortVersionString>2.1.11</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-macos-2.1.11-build-91/VampControl-macOS-2.1.11-build-91-notarized.dmg" length="15656845" type="application/octet-stream" sparkle:edSignature="2DsgvnyH4iuFC2HXY8VrHUcMctEwaiHuTT+eNJIJGnt+Ph+hw1Fx0E9YeD6gybNkCXbp1fSSALqT8gUvhb59Dg=="></enclosure>
+        </item>
+        <item>
             <title>2.1.10</title>
             <pubDate>Tue, 29 Dec 2026 18:22:46 +0300</pubDate>
             <link>https://thevamp.app/control/</link>
@@ -231,6 +240,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: ZuZDrC/C5uiGl71zc2Bb74ElB/B9vSInITSpyWIVBxh+eA3K6y4CT+jE9k5cy6aPtab9VGGvq4Mrpq7pVhkoCQ==
-length: 18596
+edSignature: 5TUrsY55VhpH0p0c9/M7aAJrTb6pL9ZPT+hOkn51BvigbqpnQFpHpmerWmipNztpigO0qsrimXj4q4zLA6J6CQ==
+length: 19327
 -->
