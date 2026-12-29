@@ -7,6 +7,13 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Control iOS 4.2.0 (build 101, TestFlight)
+
+- New Night theme: the user's Macs stand together on a moonlit desk, with a clear-glass drawer
+  holding the Mac's apps, a preview, picture quality and the other Macs.
+- Connect and the other shared buttons are clear, colorless glass in Light and Dark.
+- The Paper theme is hidden. A saved Paper choice shows as Light.
+
 ### Vamp Sync 4.0.7 (build 104), Vamp Control iOS 4.1.6 (build 97), Vamp Control macOS 2.1.5 (build 85), Vamp Stream 1.0 (build 19)
 
 - Hotfix: restores the proven TCP/TLS transport for all sessions. The 4.0.6

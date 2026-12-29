@@ -57,7 +57,7 @@ struct ControlLockView: View {
         }
         .background { ControlBackground() }
         // The lock screen has a window of its own, which inherits nothing from the app's root.
-        .modifier(ControlPaperTheme())
+        .modifier(ControlTheme())
         .task { await lockService.authenticate() }
     }
 }

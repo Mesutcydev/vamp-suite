@@ -76,7 +76,11 @@ enum ControlExperiments {
 }
 
 enum ControlAppearance: String, CaseIterable, Identifiable {
-    case system, light, dark, paper
+    case system, light, dark, night, paper
+    /// The themes on offer. Paper is hidden for now: add it here, and to the row in Settings, to bring it back.
+    static let offered: [Self] = [.system, .light, .dark, .night]
+    /// The theme to draw. A saved theme that is hidden looks Light until it returns, and stays saved.
+    var active: Self { Self.offered.contains(self) ? self : .light }
     static let storageKey = "control.appearance"
     var id: String { rawValue }
     var title: LocalizedStringKey {
@@ -84,14 +88,15 @@ enum ControlAppearance: String, CaseIterable, Identifiable {
         case .system: "Automatic"
         case .light: "Light"
         case .dark: "Dark"
+        case .night: "Night"
         case .paper: "Paper"
         }
     }
     var colorScheme: ColorScheme? {
-        switch self {
+        switch active {
         case .system: nil
         case .light, .paper: .light
-        case .dark: .dark
+        case .dark, .night: .dark
         }
     }
 }
@@ -159,8 +164,9 @@ struct ControlMono: View {
 /// Proportions scale to the container so 320 pt Slide Over, phones, and 13" iPads all look balanced.
 struct ControlBackground: View {
     @Environment(\.isPaper) private var isPaper
+    @Environment(\.isNight) private var isNight
     var body: some View {
-        if isPaper { ControlPaper() } else { ControlBloomBackground() }
+        if isPaper { ControlPaper() } else if isNight { ControlNightBackground() } else { ControlBloomBackground() }
     }
 }
 
@@ -422,13 +428,41 @@ extension View {
     }
 }
 
+/// Every button's look: clear, colorless glass. A pale page gives glass little to bend,
+/// so a bright rim and a soft shadow show its edge.
+private struct ControlButtonGlass: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isPaper) private var isPaper
+    func body(content: Content) -> some View {
+        let isLight = scheme == .light
+        content
+            .controlGlass(radius: 100, interactive: true, emphasis: .control)
+            .background {
+                if !isPaper {
+                    Capsule().fill(.white.opacity(isLight ? 0.5 : 0.07))
+                        .shadow(color: .black.opacity(isLight ? 0.16 : 0.3), radius: 7, y: 3)
+                }
+            }
+            .overlay {
+                if !isPaper {
+                    Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(isLight ? 1 : 0.42), .white.opacity(isLight ? 0.3 : 0.06)],
+                                                          startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+extension View {
+    func controlButtonGlass() -> some View { modifier(ControlButtonGlass()) }
+}
+
 struct ControlPrimaryButton: View {
     let title: LocalizedStringKey
     var symbol = "arrow.right"
     var isDisabled = false
     var fillsWidth = false
     let action: () -> Void
-    @Environment(\.isPaper) private var isPaper
 
     var body: some View {
         // ponytail: a plain capsule; .borderedProminent + .large draws a giant pill on iOS 26.
@@ -438,16 +472,11 @@ struct ControlPrimaryButton: View {
                 Image(systemName: symbol).font(.footnote.weight(.bold))
             }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(isDisabled ? ControlDesign.secondary : ControlDesign.primaryInk)
+            .foregroundStyle(isDisabled ? ControlDesign.secondary : ControlDesign.ink)
             .padding(.horizontal, ControlDesign.inset)
             .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: max(ControlDesign.buttonHeight, ControlDesign.minTouchTarget))
-            .background(isDisabled ? ControlDesign.plate : ControlDesign.primary, in: Capsule())
-            .overlay {
-                if isDisabled {
-                    Capsule().strokeBorder(ControlDesign.line, lineWidth: 0.8)
-                }
-            }
-            .shadow(color: ControlDesign.primary.opacity(isDisabled || isPaper ? 0 : 0.35), radius: 10, y: 5)
+            .controlButtonGlass()
+            .opacity(isDisabled ? 0.6 : 1)
             .contentShape(Capsule())
         }
         .buttonStyle(ControlPressStyle())
@@ -455,16 +484,14 @@ struct ControlPrimaryButton: View {
     }
 }
 
-/// A compact capsule label: glass for secondary actions, soft crimson for ending one.
+/// A compact glass capsule label, with crimson lettering for ending or removing something.
 /// Rows and cards draw it inside their own buttons, so it carries no action itself.
 struct ControlCapsule: View {
-    enum Style { case glass, subtle, end }
+    enum Style { case glass, end }
     let title: LocalizedStringKey
     var symbol: String?
     var style: Style = .glass
     var height: CGFloat = ControlDesign.smallButtonHeight
-    @Environment(\.isPaper) private var isPaper
-    @Environment(\.colorScheme) private var scheme
     var body: some View {
         HStack(spacing: 5) {
             Text(title)
@@ -476,28 +503,9 @@ struct ControlCapsule: View {
         .foregroundStyle(style == .end ? ControlDesign.endInk : ControlDesign.ink)
         .padding(.horizontal, ControlDesign.stack + 2)
         .frame(minHeight: height)
-        .background {
-            if style == .end {
-                Capsule().fill(ControlDesign.endFill)
-                    .overlay { Capsule().strokeBorder(ControlDesign.primary.opacity(isPaper ? 1 : 0.45), lineWidth: isPaper ? 1 : 0.6) }
-            } else if style == .subtle {
-                // Non-nested capsule for rows that already live inside a `.controlGlass()` card.
-                // Avoids glass-on-glass compositor/refraction glitches on iOS 26/27.
-                Capsule().fill(isPaper ? Color.white : ControlDesign.ink.opacity(scheme == .dark ? 0.09 : 0.06))
-                    .overlay { Capsule().strokeBorder(isPaper ? ControlPaper.ink : ControlDesign.line, lineWidth: isPaper ? 1 : 0.7) }
-            }
-        }
-        .modifier(GlassIfNeeded(isGlass: style == .glass, height: height))
+        .controlButtonGlass()
         .fixedSize(horizontal: true, vertical: false)
         .contentShape(Rectangle().inset(by: height < ControlDesign.minTouchTarget ? -((ControlDesign.minTouchTarget - height) / 2) : 0))
-    }
-
-    private struct GlassIfNeeded: ViewModifier {
-        let isGlass: Bool
-        let height: CGFloat
-        func body(content: Content) -> some View {
-            if isGlass { content.controlGlass(radius: height / 2, interactive: true, emphasis: .control) } else { content }
-        }
     }
 }
 

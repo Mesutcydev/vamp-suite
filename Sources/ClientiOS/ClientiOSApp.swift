@@ -28,7 +28,7 @@ private struct AppLockPrivacyCover: View {
                 .font(.system(size: 40, weight: .ultraLight))
                 .foregroundStyle(ControlDesign.accent)
         }
-        .modifier(ControlPaperTheme())
+        .modifier(ControlTheme())
     }
 }
 
@@ -105,7 +105,7 @@ private struct AgeGateShieldRootView: View {
             isChecking: ageGate.isChecking,
             onRetry: { ageGate.requestRetry() }
         )
-        .modifier(ControlPaperTheme())
+        .modifier(ControlTheme())
     }
 }
 
@@ -219,7 +219,7 @@ struct ClientiOSApp: App {
                     AppLockPrivacyCover()
                 }
             }
-            .modifier(ControlPaperTheme())
+            .modifier(ControlTheme())
             .animation(.easeInOut(duration: 0.2), value: appLock.isLocked)
             .vampDeclaredAgeRangeGate(
                 model: ageGate,

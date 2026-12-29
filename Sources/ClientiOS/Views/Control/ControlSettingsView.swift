@@ -51,20 +51,21 @@ struct ControlSettingsView: View {
             ControlPage {
                 header
 
-                ControlConfigSection(command: "config look", label: "Appearance") {
-                    ControlChoiceRow(key: "Theme", selection: $appearance,
-                                     options: [(.system, "Auto"), (.light, "Light"), (.dark, "Dark"), (.paper, "Paper")])
+                ControlConfigSection(command: "config look", label: "Appearance",
+                                     note: appearance == .night ? "Night puts your Macs on a moonlit desk." : nil) {
+                    ControlChoiceRow(key: "Theme", selection: Binding { appearance.active } set: { appearance = $0 },
+                                     options: [(.system, "Auto"), (.light, "Light"), (.dark, "Dark"), (.night, "Night")])
                         .accessibilityIdentifier("control.appearance")
                 }
 
                 ControlConfigSection(
                     command: "config input",
                     label: "Keyboard & Trackpad",
-                    note: appearance == .paper
+                    note: appearance.active == .paper
                         ? "Paper draws the keyboard and trackpad too. You can also change trackpad speed live from the deck’s gear menu."
                         : "Vamp Studio is the default Mac keyboard. You can also change theme or trackpad speed live from the deck’s gear menu."
                 ) {
-                    if appearance != .paper {
+                    if appearance.active != .paper {
                         ControlChoiceRow(
                             key: "Keyboard",
                             selection: $keyboardTheme,

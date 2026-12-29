@@ -2,6 +2,7 @@ import SwiftUI
 import CoreImage
 import ScreenSharingRFB
 import SharedModels
+import SharedProtocol
 import SharedUtilities
 
 /// Home reads like a short terminal session on clear glass: `vamp status`, the live
@@ -26,6 +27,8 @@ struct ControlHomeView: View {
     @ObservedObject var usage: DailyStreamingUsage
     @ObservedObject var unlock: StreamingUnlockStore
     @ObservedObject private var thumbnails = ControlHostThumbnails.shared
+    @ObservedObject private var appShelf = ControlAppShelf.shared
+    @AppStorage(AppStreamAppShortlists.recentsKey) private var recentApps = "[]"
     @ObservedObject private var deepLinkRouter = ControlDeepLinkRouter.shared
     @State private var showsPaywall = false
     @Environment(\.scenePhase) private var scenePhase
@@ -58,6 +61,8 @@ struct ControlHomeView: View {
     @State private var pendingForgetScreenSharing: SavedScreenSharingHost?
     @State private var activeScreenSharing: ActiveScreenSharingSession?
     @State private var pendingPostConnectShortcut: ShortcutAction?
+    /// Set when the next session was started from one of a Mac's apps.
+    @State private var startsWithApps = false
     @State private var postConnectTask: Task<Void, Never>?
     @State private var pendingDeepLinkConfirmation: ControlDeepLinkRouter.Request?
     @State private var showsDeepLinkConfirmation = false
@@ -70,7 +75,8 @@ struct ControlHomeView: View {
     /// The Mac shown on the stage page of a two-page layout. Rows pick it; nil means the first Mac.
     @State private var stagedHostID: UUID?
     @Environment(\.isPaper) private var isPaper
-    /// The Mac picked on the Paper theme's desk; nil means the live one, or the first.
+    @Environment(\.isNight) private var isNight
+    /// The Mac picked on the Paper or Night theme's desk; nil means the live one, or the first.
     @State private var deskMacID: String?
     /// Unfolded iPhone Duo (951 pt) and iPad regular-height layouts get two pages.
     /// Requiring regular vertical size class prevents Plus/Max iPhones in landscape (compact height) from cramping two columns.
@@ -152,19 +158,28 @@ struct ControlHomeView: View {
         !checklistDismissed && !isLive && !hasPairedMac
     }
 
+    /// The Vamp Sync logo stands in for the wordmark in the Night theme.
+    @ViewBuilder private var homeTitle: some View {
+        if isNight {
+            ControlSyncLogo(isAwake: isEmpty || deskSelection.map { $0.isLive || $0.status != .offline } ?? true)
+        } else {
+            ControlSerifWordmark()
+        }
+    }
+
     /// The wordmark in the nav bar. fixedSize stops it squeezing to "Va…"; hidden shared background drops its glass capsule.
     @ToolbarContentBuilder
     private var wordmarkToolbarItem: some ToolbarContent {
         if #available(iOS 26.0, *) {
             ToolbarItem(placement: .topBarLeading) {
-                ControlSerifWordmark()
+                homeTitle
                     .fixedSize()
             }
             .sharedBackgroundVisibility(.hidden)
             .controlHorizontalOnly()
         } else {
             ToolbarItem(placement: .topBarLeading) {
-                ControlSerifWordmark()
+                homeTitle
                     .fixedSize()
             }
             .controlHorizontalOnly()
@@ -173,13 +188,19 @@ struct ControlHomeView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                content
-                    .opacity(isShowingConnectionProgress && !hasPages ? 0.45 : 1)
-                    .padding(.horizontal, ControlDesign.gutter)
-                    .padding(.top, ControlDesign.gap)
-                    .padding(.bottom, ControlDesign.section)
-                    .frame(maxWidth: .infinity)
+            Group {
+                if showsNightDesk {
+                    nightDesk
+                } else {
+                    ScrollView {
+                        content
+                            .opacity(isShowingConnectionProgress && !hasPages ? 0.45 : 1)
+                            .padding(.horizontal, ControlDesign.gutter)
+                            .padding(.top, ControlDesign.gap)
+                            .padding(.bottom, ControlDesign.section)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
             }
             .background {
                 ControlHingeReader(fold: $fold)
@@ -207,6 +228,17 @@ struct ControlHomeView: View {
                     }
                     try? await Task.sleep(for: .seconds(3))
                 }
+            }
+            .task(id: isLive) {
+                // The Mac's own app names and icons, for Home to offer next time.
+                guard isLive, coordinator.negotiatedCapabilities?.supportsAppStreaming == true,
+                      let hostID = coordinator.lastEndpoint?.id else { return }
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, destination != .apps else { return }
+                rememberApps(await appStream.runningApplications(atLeast: 6), for: hostID)
+            }
+            .onReceive(appStream.$applications) { list in
+                if let hostID = coordinator.lastEndpoint?.id { rememberApps(list, for: hostID) }
             }
             #if SCREENSHOTS
             .onReceive(hosts.$hosts) { thumbnails.seedSamples(for: $0.map(\.id)) }
@@ -237,13 +269,20 @@ struct ControlHomeView: View {
                 wordmarkToolbarItem
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        AppHaptics.selection()
-                        guideTopic = !hasPairedMac ? .setup : .controls
-                    } label: {
-                        Label("Guide & help", systemImage: "questionmark")
+                    if showsNightDesk {
+                        // The desk keeps its corner clear; Settings has the guides.
+                        if isLive {
+                            Button("End", action: closeSession).accessibilityLabel("End session")
+                        }
+                    } else {
+                        Button {
+                            AppHaptics.selection()
+                            guideTopic = !hasPairedMac ? .setup : .controls
+                        } label: {
+                            Label("Guide & help", systemImage: "questionmark")
+                        }
+                        .accessibilityIdentifier("control.guideTop")
                     }
-                    .accessibilityIdentifier("control.guideTop")
 
                     Button {
                         addMac()
@@ -583,8 +622,12 @@ struct ControlHomeView: View {
                     }
                 }
                 usage.startSession()
+                let opensApps = startsWithApps && coordinator.negotiatedCapabilities?.supportsAppStreaming == true
+                startsWithApps = false
                 if coordinator.appStreamingOnlySession {
                     destination = .apps
+                } else if opensApps {
+                    openApps()
                 } else {
                     restoresDesktop = false
                     destination = .sync
@@ -679,6 +722,7 @@ struct ControlHomeView: View {
             syncPictureInPictureEligibility()
         }
         .onChange(of: hosts.hosts) { _, _ in
+            appShelf.prune(keeping: Set(hosts.hosts.map(\.id)))
             thumbnails.prune(keeping: Set(hosts.hosts.map(\.id) + screenSharing.savedHosts.map(\.id)))
             ControlDeepLinkRouter.updateQuickActions(syncHosts: syncHosts, screenSharingHosts: savedScreenSharingHosts)
         }
@@ -924,7 +968,9 @@ struct ControlHomeView: View {
             ControlDesk.Mac(id: host.id.uuidString, name: host.title, source: "sync",
                             route: isTailscale(host) ? "tailscale" : "local", status: syncStatus(host),
                             thumbnail: thumbnails.images[host.id], isLive: host.id == liveHost?.id, stageID: host.id,
-                            open: { host.id == liveHost?.id ? openSession() : connect(host) }, menu: AnyView(Group {
+                            open: { host.id == liveHost?.id ? openSession() : connect(host) },
+                            apps: appShelf.apps[host.id] ?? ControlAppShelf.builtIn,
+                            openApp: { openApp($0, on: host) }, menu: AnyView(Group {
                                 if let nearby = nearbyScreenSharingHosts.first(where: { $0.displayName == host.title }), isDrawn(nearby) {
                                     Button("Connect with Screen Sharing", systemImage: "display") { connectNearbyScreenSharing(nearby) }
                                 }
@@ -973,6 +1019,42 @@ struct ControlHomeView: View {
         .disabled(isBusy)
         .onChange(of: isLive) { _, live in if live { deskMacID = nil } }
         .controlAppear(appeared, delay: 0.08)
+    }
+
+    // MARK: The desk (Night theme)
+
+    /// One Mac at a time needs a tall phone screen. Wide, folded, first-run and accessibility-size
+    /// layouts keep the lists, on the same moonlit wall.
+    private var showsNightDesk: Bool {
+        isNight && !dynamicTypeSize.isAccessibilitySize && !hasPages && !isLaptop && verticalSizeClass != .compact
+            && !(isEmpty && !isLive) && !showsChecklist
+    }
+
+    private var nightDesk: some View {
+        Group {
+            if let mac = deskSelection {
+                ControlNightDesk(macs: deskMacs, selected: mac, line: nightLine(mac), isConnecting: isShowingConnectionProgress,
+                                 environment: environment, renderer: renderer) { deskMacID = $0.id }
+            }
+        }
+            .disabled(isBusy)
+            .overlay(alignment: .top) {
+                VStack(spacing: ControlDesign.gap) { notices }
+                    .padding(.horizontal, ControlDesign.gutter)
+                    .padding(.top, 36)
+            }
+            .onChange(of: isLive) { _, live in if live { deskMacID = nil } }
+    }
+
+    private func nightLine(_ mac: ControlDesk.Mac) -> LocalizedStringKey {
+        if mac.isLive { return "Live, \(stats.fpsText), \(stats.latencyText)" }
+        switch mac.status {
+        case .offline: return "Offline"
+        case .checking: return "Checking…"
+        case .unverified: return "Not verified yet"
+        case .online where mac.usesSync: return mac.route == "tailscale" ? "Ready over Tailscale" : "Ready on this network"
+        case .online: return mac.source == "companion" ? "Ready, Vamp Companion" : "Ready, Screen Sharing"
+        }
     }
 
     // MARK: The featured Mac
@@ -1523,7 +1605,24 @@ struct ControlHomeView: View {
 
     // MARK: Actions
 
-    private func connect(_ host: DiscoveredHostRow) {
+    /// One of the Mac's apps, or all of them when `app` is nil.
+    private func openApp(_ app: ControlAppShelf.App?, on host: DiscoveredHostRow) {
+        if let app { recentApps = AppStreamAppShortlists.promoting(app.id, in: recentApps) }
+        if host.id == liveHost?.id {
+            guard coordinator.negotiatedCapabilities?.supportsAppStreaming == true else { return openSession() }
+            AppHaptics.selection()
+            appStream.launchWhenListed = app?.id
+            openApps()
+        } else {
+            connect(host, toApps: true, app: app?.id)
+        }
+    }
+
+    private func rememberApps(_ list: [RemoteApplication], for hostID: UUID) {
+        appShelf.record(list, recentIDs: AppStreamAppShortlists.decode(recentApps), for: hostID)
+    }
+
+    private func connect(_ host: DiscoveredHostRow, toApps: Bool = false, app: String? = nil) {
         guard !host.isTerminalOnlyHost else { return }
         guard allowsNewSession else {
             pendingPostConnectShortcut = nil
@@ -1539,6 +1638,8 @@ struct ControlHomeView: View {
         connectionTask = Task {
             if coordinator.phase != .idle { await coordinator.endSession() }
             guard !Task.isCancelled else { return }
+            startsWithApps = toApps
+            appStream.launchWhenListed = app
             connectingHost = host
             hosts.connect(to: host)
             await coordinator.connect(to: host.endpoint, qualityPreset: environment.effectivePreferredQualityPreset)
@@ -1923,7 +2024,7 @@ private struct ControlMacRow: View {
                     .foregroundStyle(isStaged ? ControlDesign.ink : ControlDesign.secondary.opacity(0.6))
                     .frame(width: 20)
             } else {
-                ControlCapsule(title: verb, style: .subtle)
+                ControlCapsule(title: verb)
             }
         }
     }

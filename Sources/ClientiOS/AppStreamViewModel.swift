@@ -91,6 +91,8 @@ final class AppStreamViewModel: ObservableObject {
     @Published private(set) var status: Status = .idle
     @Published private(set) var streamedWindow: StreamedWindow?
     @Published private(set) var streamedApplication: RemoteApplication?
+    /// The app picked before connecting; opens as soon as the Mac's list arrives.
+    var launchWhenListed: String?
 
     @Published private(set) var isGeometryChanging = false
     @Published private(set) var isResizing = false
@@ -217,6 +219,7 @@ final class AppStreamViewModel: ObservableObject {
         videoRecoveryTask?.cancel()
         videoRecoveryTask = nil
         applications = []
+        launchWhenListed = nil
         streamedWindow = nil
         streamedApplication = nil
         pendingTargetName = nil
@@ -335,6 +338,31 @@ final class AppStreamViewModel: ObservableObject {
         pauseForHostLock()
     }
 
+
+    /// The start of the Mac's app list, where its running apps are, without opening the browser.
+    /// Ends with the session when the Mac does not answer.
+    func runningApplications(atLeast count: Int) async -> [RemoteApplication] {
+        let coordinator = environment.sessionCoordinator
+        guard coordinator.hostLockState == .unlockedActiveSession, let sessionID = coordinator.activeSessionID else { return [] }
+        let messages = environment.webRTCSessionManager.receiveDataMessages()
+        func request(_ offset: Int) {
+            try? Self.sendApplicationListRequest(
+                ApplicationListRequestMessage(sessionID: sessionID, senderDeviceID: environment.clientIdentity.id, offset: offset),
+                sessionTokenHex: coordinator.currentSessionTokenHex, over: environment.webRTCSessionManager)
+        }
+        var found: [RemoteApplication] = []
+        var offset = 0
+        request(offset)
+        for await envelope in messages where envelope.kind == .applicationList && isEnvelopeAuthenticated(envelope) {
+            guard let page = try? envelope.decodeApplicationListSnapshot(), page.sessionID == sessionID,
+                  page.senderDeviceID == environment.clientIdentity.id, (page.offset ?? 0) == offset else { continue }
+            found += page.applications
+            guard found.count < count, let next = page.nextOffset, next > offset else { break }
+            offset = next
+            request(offset)
+        }
+        return found
+    }
 
     func requestApplicationList() {
         guard environment.sessionCoordinator.hostLockState == .unlockedActiveSession else {
@@ -712,7 +740,11 @@ final class AppStreamViewModel: ObservableObject {
                 applications = Self.preservingIcons(in: unique, from: applications)
                 loadingApplications = []
                 status = .browsing
-                if let (app, windowID, fingerprint) = resumeSelection {
+                if let id = launchWhenListed {
+                    launchWhenListed = nil
+                    resumeSelection = nil
+                    if let application = applications.first(where: { $0.id == id }) { select(application) }
+                } else if let (app, windowID, fingerprint) = resumeSelection {
                     resumeSelection = nil
                     if let resolved = Self.resolveResumeTarget(
                         applicationID: app.id,

@@ -5,10 +5,12 @@ extension EnvironmentValues {
     @Entry var isPaper = false
 }
 
-/// Tells a window's views whether the Paper theme is on.
-struct ControlPaperTheme: ViewModifier {
+/// Tells a window's views which drawn theme is on: Night, Paper, or neither.
+struct ControlTheme: ViewModifier {
     @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
-    func body(content: Content) -> some View { content.environment(\.isPaper, appearance == .paper) }
+    func body(content: Content) -> some View {
+        content.environment(\.isPaper, appearance.active == .paper).environment(\.isNight, appearance.active == .night)
+    }
 }
 
 /// The Paper theme's page: white squared paper. One square is 5 cm on the desk.
@@ -233,7 +235,11 @@ struct ControlDesk: View {
         /// Set for the Macs a two-page Home can show on its right page.
         var stageID: UUID?
         let open: () -> Void
+        /// Vamp Sync Macs only: their apps, and connecting straight to one (nil: to the whole list).
+        var apps: [ControlAppShelf.App] = []
+        var openApp: ((ControlAppShelf.App?) -> Void)?
         var menu = AnyView(EmptyView())
+        var usesSync: Bool { openApp != nil }
     }
 
     let macs: [Mac]

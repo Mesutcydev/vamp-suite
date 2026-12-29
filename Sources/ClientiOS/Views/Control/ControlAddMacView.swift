@@ -683,7 +683,7 @@ struct ControlAddMacView: View {
                                 .font(.title3)
                                 .foregroundStyle(ControlDesign.available)
                         } else {
-                            ControlCapsule(title: "Fill", style: .subtle)
+                            ControlCapsule(title: "Fill")
                         }
                     }
                     .padding(ControlDesign.inset)

@@ -2482,9 +2482,9 @@ struct MirrorFullscreenStreamView: View {
                     } label: {
                         Text("Accept")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ControlDesign.ink)
                             .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                            .background(ControlDesign.primary, in: Capsule())
+                            .controlButtonGlass()
                     }
                     .buttonStyle(.plain)
                 }
@@ -2594,10 +2594,10 @@ struct MirrorFullscreenStreamView: View {
                             } label: {
                                 Text("Save")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(ControlDesign.ink)
                                     .padding(.horizontal, 12)
                                     .frame(minHeight: 28)
-                                    .background(ControlDesign.primary, in: Capsule())
+                                    .controlButtonGlass()
                                     .controlHitTarget()
                             }
                             .buttonStyle(.plain)
@@ -2672,10 +2672,10 @@ struct MirrorFullscreenStreamView: View {
             } label: {
                 Text("Send")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ControlDesign.ink)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 34)
-                    .background(ControlDesign.primary, in: Capsule())
+                    .controlButtonGlass()
                     .controlHitTarget()
             }
             .buttonStyle(ControlPressStyle())
