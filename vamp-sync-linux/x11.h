@@ -11,7 +11,12 @@ int vamp_windows(Display *d, Window *windows, int capacity);
 int vamp_window_name(Display *d, Window w, char *name, int capacity);
 Pixmap vamp_capture_window(Display *d, Window w);
 void vamp_release_window(Display *d, Window w, Pixmap p);
-int vamp_frame(Display *d, Drawable drawable, int width, int height, void *pixels);
+/* Pictures come through shared memory; without it (a remote display) through the
+ * much slower connection. */
+typedef struct vamp_shm vamp_shm;
+vamp_shm *vamp_shm_open(Display *d, size_t size);
+void vamp_shm_close(vamp_shm *s);
+int vamp_frame(Display *d, vamp_shm *shm, Drawable drawable, int width, int height, void *pixels);
 int vamp_draw_cursor(Display *d, int gx, int gy, int width, int height, void *pixels);
 int vamp_xtest(Display *d);
 int vamp_move(Display *d, Window w, int x, int y, int relative);

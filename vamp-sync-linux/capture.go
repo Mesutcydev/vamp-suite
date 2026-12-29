@@ -329,7 +329,7 @@ func currentBounds(d desktopBackend, window uint32, g geometry) (geometry, error
 }
 
 // framePump copies captured pictures to the encoder. On a static screen it
-// keeps the encoder idle instead of re-encoding an identical picture at 24 fps.
+// keeps the encoder idle instead of re-encoding an identical picture.
 // The H.264 parser only knows a frame is complete when the next one starts, so
 // the last picture is repeated once or it would never reach the client.
 type framePump struct{ pending bool }
@@ -425,7 +425,8 @@ func runDesktopGeneration(
 	go func() {
 		defer close(captureDone)
 		defer input.Close()
-		tick := time.NewTicker(time.Second / 24)
+		rate := enc.rate()
+		tick := time.NewTicker(time.Second / time.Duration(rate))
 		defer tick.Stop()
 		buffer := make([]byte, source.width*source.height*4)
 		var pump framePump
@@ -433,8 +434,12 @@ func runDesktopGeneration(
 			if ctx.Err() != nil || !active() || !d.unlocked() {
 				return
 			}
-			// Displays change size rarely, so look once a second.
-			if window != 0 || count%24 == 0 {
+			// Displays change size rarely, so look once a second; windows more often.
+			every := rate
+			if window != 0 {
+				every = max(1, rate/24)
+			}
+			if count%every == 0 {
 				current, err := currentBounds(d, window, g)
 				if err != nil {
 					return

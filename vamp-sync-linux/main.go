@@ -409,15 +409,16 @@ func (h *host) signaling(conn *net.TCPConn, isTLS bool, psk []byte) {
 		}
 		h.debug.add(attempt, "session.replaced")
 	}
-	if !h.pair(ctx, second.Sender, attempt) {
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if !h.desktop.active.Load() {
+	unavailable := func() bool {
+		if h.desktop.active.Load() {
+			return false
+		}
 		send(offer.SessionID, "permissionBlocked", fields{"sessionID": offer.SessionID, "blockedPermissions": []any{}})
 		h.debug.add(attempt, "desktop.unavailable")
+		return true
+	}
+	// Nobody can approve a device on a locked screen, so say so instead of leaving it waiting.
+	if unavailable() || !h.pair(ctx, second.Sender, attempt) || ctx.Err() != nil || unavailable() {
 		return
 	}
 	session := newSession(ctx, h, offer, second.Sender, token, attempt)
@@ -596,6 +597,7 @@ func run() error {
 	input := flag.Bool("control", false, "allow remote input from explicitly paired devices")
 	discovery := flag.Bool("discover", false, "publish LAN service using Avahi")
 	clipboard := flag.Bool("clipboard", false, "enable plaintext clipboard sharing for paired control clients")
+	fps := flag.Int("fps", defaultFPS, "frame rate, 60 or 120; 120 needs a graphics card encoder and is ignored without one")
 	showVersion := flag.Bool("version", false, "print the host version")
 	allowLegacy := flag.Bool("allow-legacy-clients", false, "accept older clients that send a plaintext session token (not recommended)")
 	var apps launchApps
@@ -605,6 +607,9 @@ func run() error {
 	if *showVersion {
 		fmt.Println(version)
 		return nil
+	}
+	if *fps != defaultFPS && *fps != fastFPS {
+		return errors.New("--fps must be 60 or 120")
 	}
 	if runtime.GOOS != "linux" {
 		return errors.New("Vamp Sync for Linux requires a Linux desktop session")
@@ -694,7 +699,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	encoder := probeVideoEncoder(ctx, ffmpeg)
+	encoder := probeVideoEncoder(ctx, ffmpeg).withFPS(*fps)
 	sessionEnv := os.Getenv
 	if x11GuardFallback {
 		sessionEnv = func(key string) string {
@@ -794,8 +799,8 @@ func run() error {
 		h.debug.add(0, "desktop.dbus_unavailable")
 	})
 	h.snapshotForPanel()
-	fmt.Fprintf(h.logWriter(), "%s listening on %s:%d (signed signaling), :%d (TLS signaling)\nCapture backend: %s, video encoder: %s\nHost fingerprint: %s\nType diagnose to export a tester report. Type quit to stop.\n",
-		*name, *bind, plainPort, securePort, captureName, encoder.name, id.peer.Fingerprint)
+	fmt.Fprintf(h.logWriter(), "%s listening on %s:%d (signed signaling), :%d (TLS signaling)\nCapture backend: %s, video encoder: %s, up to %d fps\nHost fingerprint: %s\nType diagnose to export a tester report. Type quit to stop.\n",
+		*name, *bind, plainPort, securePort, captureName, encoder.name, h.maxFPS(), id.peer.Fingerprint)
 	go h.console(os.Stdin)
 	return h.listen(plain, encrypted)
 }

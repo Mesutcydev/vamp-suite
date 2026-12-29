@@ -1,4 +1,4 @@
-Vamp Sync 0.3.2 for Linux
+Vamp Sync 0.3.3 for Linux
 
 Install on Debian 12, Ubuntu 24.04, or a newer compatible release using an
 active local X11 or Hyprland Wayland desktop. This archive contains amd64 (x86-64) and arm64 packages.

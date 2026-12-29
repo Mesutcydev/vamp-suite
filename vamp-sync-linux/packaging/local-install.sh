@@ -47,7 +47,7 @@ fi
 if command -v ldd >/dev/null 2>&1; then
   absent=$(ldd "$here/vamp-sync-linux" 2>/dev/null | awk '/not found/ {print $1}' | tr '\n' ' ')
   if [ -n "$absent" ]; then
-    die "Missing shared libraries:$absent. On Arch/Omarchy run: sudo pacman -S --needed wayland libxkbcommon libxfixes libx11 libxcb openssl"
+    die "Missing shared libraries:$absent. On Arch/Omarchy run: sudo pacman -S --needed wayland libxkbcommon libxfixes libx11 libxcb libssl.so=3-64"
   fi
 fi
 

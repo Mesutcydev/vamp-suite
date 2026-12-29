@@ -107,7 +107,7 @@ func probeWaylandDependencies(env waylandProbeEnv) waylandDependencies {
 }
 
 func pipewireSourceArgs(nodeID uint32, width, height int) []string {
-	caps := "video/x-raw,format=BGRx,framerate=24/1"
+	caps := fmt.Sprintf("video/x-raw,format=BGRx,framerate=%d/1", portalFPS)
 	if width > 0 && height > 0 {
 		caps += fmt.Sprintf(",width=%d,height=%d", width, height)
 	}
@@ -202,6 +202,7 @@ func (b *waylandCaptureBackend) Start(ctx context.Context, target uint32, g geom
 	if enc.name == "" {
 		enc = softwareEncoder()
 	}
+	enc = enc.withFPS(portalFPS)
 
 	capCtx, cancel := context.WithCancel(ctx)
 	frames := make(chan encodedFrame, 2)
@@ -228,7 +229,7 @@ func (b *waylandCaptureBackend) Start(ctx context.Context, target uint32, g geom
 			}
 			if !emitted && activeEnc.kind != encoderX264 && !triedFallback && capCtx.Err() == nil {
 				triedFallback = true
-				activeEnc = softwareEncoder()
+				activeEnc = softwareEncoder().withFPS(portalFPS)
 				continue
 			}
 			_ = err

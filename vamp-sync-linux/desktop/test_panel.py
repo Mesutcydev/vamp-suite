@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import traceback
 
+import vamp_sync
 from vamp_sync import Gdk, GLib, Gtk, SyncPanel
 
 
@@ -89,6 +90,15 @@ def main():
         assert panel.status_label.get_text() == "Live"
         assert panel.device_count.get_text() == "1"
         assert not panel.approval.get_visible()
+        vamp_sync.screen_rate = lambda: 60
+        panel.fast = True
+        panel.render()
+        assert not panel.fast_switch.get_sensitive() and not panel.fast_switch.get_active()
+        vamp_sync.screen_rate = lambda: 120
+        panel.receive({**status, "fps": 60})
+        assert panel.fast_switch.get_active() and "Staying at 60 fps" in panel.fast_detail.get_text()
+        panel.receive({**status, "fps": 120})
+        assert "Smoother" in panel.fast_detail.get_text()
         GLib.timeout_add(250, exercise(finish))
 
     def finish():

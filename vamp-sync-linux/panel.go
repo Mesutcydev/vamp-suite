@@ -30,6 +30,13 @@ type panelDevice struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+func (h *host) maxFPS() int {
+	if h.backend != nil && h.backend.Name() == string(backendWayland) {
+		return portalFPS
+	}
+	return h.encoder.rate()
+}
+
 func (h *host) snapshotForPanel() {
 	if h.panel == nil {
 		return
@@ -43,6 +50,7 @@ func (h *host) snapshotForPanel() {
 		"hostName": h.id.peer.Name, "fingerprint": h.id.peer.Fingerprint,
 		"desktopReady": h.desktop.active.Load(), "control": h.input,
 		"devices": h.store.panelDevices(), "discovery": h.discovery.Load(),
+		"fps": h.maxFPS(),
 	}
 	if pending != nil && pending.ctx.Err() == nil && time.Now().Before(pending.deadline) {
 		event["pending"] = panelDevice{Name: pending.peer.Name, Fingerprint: pending.peer.Fingerprint}

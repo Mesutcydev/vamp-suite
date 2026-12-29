@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -94,6 +95,20 @@ func TestEncoderFFmpegArgs(t *testing.T) {
 	for _, want := range []string{"-vaapi_device", "/dev/dri/renderD128", "scale=1280:720,format=nv12,hwupload", "h264_vaapi", "-aud"} {
 		if !slices.Contains(vaapi, want) {
 			t.Errorf("VA-API args missing %q: %v", want, vaapi)
+		}
+	}
+
+	for encoder, want := range map[videoEncoder]int{
+		softwareEncoder():                             60,
+		softwareEncoder().withFPS(120):                60,
+		softwareEncoder().withFPS(portalFPS):          24,
+		videoEncoder{kind: encoderNVENC}:              60,
+		videoEncoder{kind: encoderVAAPI}.withFPS(120): 120,
+	} {
+		args := encoder.ffmpegArgs(1280, 720, 1280, 720)
+		rate := strconv.Itoa(want)
+		if args[slices.Index(args, "-framerate")+1] != rate || args[slices.Index(args, "-g")+1] != rate {
+			t.Errorf("%+v: want %d fps, got %v", encoder, want, args)
 		}
 	}
 

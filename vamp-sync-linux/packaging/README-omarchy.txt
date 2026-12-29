@@ -1,16 +1,16 @@
-Vamp Sync 0.3.2 for Linux (Omarchy / Arch local installer)
+Vamp Sync 0.3.3 for Linux (Omarchy / Arch local installer)
 =========================================================
 
 This archive is a per-user install of Vamp Sync for Linux with X11 and
 Hyprland Wayland support. It installs under ~/.local and does not require root.
 
 Requirements on Arch / Omarchy:
-  python-gobject gtk3 ffmpeg openssl qrencode iproute2 librsvg wayland
+  python-gobject gtk3 ffmpeg openssl libssl.so=3-64 qrencode iproute2 librsvg wayland
   libxkbcommon libx11 libxcb libxfixes avahi (for LAN discovery) wl-clipboard
   (optional clipboard on Wayland) gtk3 provides gtk-launch (optional app
   launching) and libayatana-appindicator is optional for the Wayland tray icon.
 Install missing packages with:
-  sudo pacman -S --needed python-gobject gtk3 ffmpeg openssl qrencode iproute2 librsvg wayland libxkbcommon libx11 libxcb libxfixes avahi wl-clipboard
+  sudo pacman -S --needed python-gobject gtk3 ffmpeg openssl libssl.so=3-64 qrencode iproute2 librsvg wayland libxkbcommon libx11 libxcb libxfixes avahi wl-clipboard
 
 Install:
   1. Extract this whole archive.

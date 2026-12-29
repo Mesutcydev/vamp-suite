@@ -29,7 +29,7 @@ On Debian or Ubuntu:
 
 ```sh
 sudo apt-get install build-essential pkg-config libssl-dev libx11-dev libx11-xcb-dev \
-  libxcb-composite0-dev libxcb-xtest0-dev libxcb-screensaver0-dev \
+  libxcb-composite0-dev libxcb-xtest0-dev libxcb-screensaver0-dev libxcb-shm0-dev \
   libwayland-dev libxkbcommon-dev libxfixes-dev \
   ffmpeg avahi-daemon avahi-utils \
   python3-gi gir1.2-gtk-3.0 qrencode iproute2 librsvg2-common
@@ -98,7 +98,7 @@ Local commands are `status`, `approve <fingerprint>`, `deny`, `disconnect`, `rev
 
 | Capability | Linux behavior |
 | --- | --- |
-| Desktop and app streaming | H.264 SDR at up to 24 fps. On X11, desktop uses one combined root surface and an app window uses its backing pixmap. On Hyprland Wayland, desktop uses the selected output, app windows use an image-copy capture session for that toplevel, multiple monitors are listed and selectable, and up to four displays can stream simultaneously. Wayland static-screen damage is skipped to keep the encoder idle; rotated outputs capture in upright logical orientation. |
+| Desktop and app streaming | H.264 SDR at up to 60 fps, or 120 fps with **120 fps** turned on (`--fps 120`), which needs a VAAPI or NVENC encoder. View-only portal desktops stay at 24 fps. On X11, desktop uses one combined root surface and an app window uses its backing pixmap. On Hyprland Wayland, desktop uses the selected output, app windows use an image-copy capture session for that toplevel, multiple monitors are listed and selectable, and up to four displays can stream simultaneously. Wayland static-screen damage is skipped to keep the encoder idle; rotated outputs capture in upright logical orientation. |
 | Discovery and pairing | Avahi on LAN, manual LAN or Tailscale address, mutual identity verification, persistent pairing, revoke and reconnect. Sealed session tokens are required by default; `--allow-legacy-clients` is an explicit opt-in for older clients sending plaintext tokens. |
 | Remote input | Pointer movement, buttons, dragging, scrolling, physical keys and text representable by the active keyboard layout. Wayland uses a virtual pointer/keyboard with a full macOS-to-evdev key map; X11 uses XTEST with an expanded key map and draws a software cursor for clients that do not negotiate cursorless capture. Shared bounds/control-character validation runs before both backends. Window-target input requires the window to be focused and maps against live window bounds; relative motion is confined. |
 | Window management | Lists open windows, launches configured apps, activates windows, requests adaptive or original sizing, and requests normal close. The window manager can constrain requests. |

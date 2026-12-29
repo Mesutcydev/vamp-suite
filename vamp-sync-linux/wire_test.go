@@ -213,3 +213,16 @@ func TestDuplicateKeysAreRejected(t *testing.T) {
 		t.Fatal("rejected a message without repeated keys")
 	}
 }
+
+func TestApprovalSurvivesRestart(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	client := peer{ID: uuid(), Fingerprint: strings.Repeat("ab", 32), Name: "Phone"}
+	before, err := loadState(dir)
+	if err != nil || before.isTrusted(client) || before.trust(client) != nil {
+		t.Fatal("could not approve a new device")
+	}
+	after, err := loadState(dir)
+	if err != nil || !after.isTrusted(client) || after.ID != before.ID {
+		t.Fatal("the approval or the host identity was lost on restart")
+	}
+}

@@ -1,7 +1,7 @@
 package main
 
 /*
-#cgo pkg-config: x11 x11-xcb xcb xcb-composite xcb-xtest xcb-screensaver xfixes
+#cgo pkg-config: x11 x11-xcb xcb xcb-composite xcb-xtest xcb-screensaver xcb-shm xfixes
 #include "x11.h"
 #include <stdlib.h>
 */
@@ -369,8 +369,14 @@ func (d *xDesktop) pixels(window uint32, g geometry) (func([]byte) error, func()
 		}
 		release = func() { C.vamp_release_window(d.display, C.Window(window), pixmap) }
 	}
+	shm := C.vamp_shm_open(d.display, C.size_t(g.Width*g.Height*4))
+	releaseWindow := release
+	release = func() {
+		C.vamp_shm_close(shm)
+		releaseWindow()
+	}
 	return func(buffer []byte) error {
-		if C.vamp_frame(d.display, C.Drawable(pixmap), C.int(g.Width), C.int(g.Height), unsafe.Pointer(&buffer[0])) == 0 {
+		if C.vamp_frame(d.display, shm, C.Drawable(pixmap), C.int(g.Width), C.int(g.Height), unsafe.Pointer(&buffer[0])) == 0 {
 			return errX11
 		}
 		return nil
@@ -420,5 +426,18 @@ func (d *xDesktop) openCapture(window uint32, g geometry, showCursor bool) (capt
 			return nil
 		}
 	}
-	return captureSource{width: w, height: h, read: read, release: release}, nil
+	// X11 does not say whether anything changed, so compare with the last
+	// picture; otherwise a still screen is encoded at the full rate.
+	var last []byte // empty, so that an all-black first picture still counts as new
+	changed := func(buffer []byte) error {
+		if err := read(buffer); err != nil {
+			return err
+		}
+		if bytes.Equal(buffer, last) {
+			return errFrameUnchanged
+		}
+		last = append(last[:0], buffer...)
+		return nil
+	}
+	return captureSource{width: w, height: h, read: changed, release: release}, nil
 }

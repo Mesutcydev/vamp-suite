@@ -16,6 +16,17 @@ their original product names. The format follows
 - Finds hosts behind a default-deny firewall such as Omarchy's.
 - Fixed a crash when adding a host by address, and a wrong "ffmpeg is missing" at launch.
 
+### Vamp Sync for Linux 0.3.3
+
+- Streams up to 60 frames a second instead of 24. A 120 fps switch appears for screens that run at
+  100 Hz or more; it needs a graphics card video encoder, so software encoding stays at 60.
+- GNOME, KDE and other view-only desktops stay at 24.
+- A locked computer now tells your phone so right away, instead of asking for an approval nobody can see.
+  Devices you approved stay approved after a restart.
+- X11 screens are read through shared memory, several times faster, and a still screen is no longer
+  encoded over and over.
+- NVIDIA encoding keeps a constant quality instead of a fixed 2 Mbit/s.
+
 ### Vamp Sync for Linux 0.3.2
 
 - Brings the 0.3.1 Hyprland host together with the hardened host in this repository: current

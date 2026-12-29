@@ -32,7 +32,8 @@ fi
 [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || die "This package is for 64-bit Intel and AMD PCs. Found $(uname -s) $(uname -m)."
 command -v pacman >/dev/null 2>&1 || die "This package is for Omarchy and Arch Linux."
 
-packages="python-gobject gtk3 ffmpeg openssl qrencode iproute2 librsvg wayland libxkbcommon libx11 libxcb libxfixes avahi wl-clipboard"
+# Newer Arch has OpenSSL 4 and keeps version 3, which Vamp Sync uses, in a package of its own.
+packages="python-gobject gtk3 ffmpeg openssl libssl.so=3-64 qrencode iproute2 librsvg wayland libxkbcommon libx11 libxcb libxfixes avahi wl-clipboard"
 browser=
 for b in chromium google-chrome-stable google-chrome brave-browser brave microsoft-edge-stable vivaldi-stable; do
   if command -v "$b" >/dev/null 2>&1; then browser=$b; break; fi

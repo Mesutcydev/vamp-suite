@@ -23,6 +23,32 @@ type videoEncoder struct {
 	kind   encoderKind
 	name   string // FFmpeg encoder name: h264_vaapi, h264_nvenc, libx264
 	device string // DRM render node path when kind == encoderVAAPI
+	fps    int    // 0 means defaultFPS
+}
+
+const (
+	defaultFPS = 60
+	fastFPS    = 120
+	// The portal path asks the compositor for exactly this rate, and not every
+	// desktop offers another one.
+	portalFPS = 24
+)
+
+func (e videoEncoder) rate() int {
+	if e.fps > 0 {
+		return e.fps
+	}
+	return defaultFPS
+}
+
+// withFPS applies the requested rate. Only a graphics card encoder keeps up
+// with 120 fps, so libx264 stays at the default.
+func (e videoEncoder) withFPS(fps int) videoEncoder {
+	if e.kind == encoderX264 {
+		fps = min(fps, defaultFPS)
+	}
+	e.fps = fps
+	return e
 }
 
 func softwareEncoder() videoEncoder {
@@ -43,29 +69,33 @@ func (e videoEncoder) eventCode() eventCode {
 func (e videoEncoder) ffmpegArgs(srcW, srcH, dstW, dstH int) []string {
 	size := strconv.Itoa(srcW) + "x" + strconv.Itoa(srcH)
 	scale := "scale=" + strconv.Itoa(dstW) + ":" + strconv.Itoa(dstH)
+	rate := strconv.Itoa(e.rate()) // also the keyframe interval: one a second
 	base := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-f", "rawvideo", "-pixel_format", "bgr0", "-video_size", size,
-		"-framerate", "24", "-i", "pipe:0", "-an",
+		"-framerate", rate, "-i", "pipe:0", "-an",
 	}
 	switch e.kind {
 	case encoderVAAPI:
 		return append(base,
 			"-vaapi_device", e.device,
 			"-vf", scale+",format=nv12,hwupload",
-			"-c:v", "h264_vaapi", "-g", "24", "-bf", "0", "-aud", "1",
+			"-c:v", "h264_vaapi", "-g", rate, "-bf", "0", "-aud", "1",
 			"-f", "h264", "pipe:1")
 	case encoderNVENC:
 		return append(base,
 			"-vf", scale, "-pix_fmt", "yuv420p",
 			"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1",
-			"-g", "24", "-bf", "0", "-aud", "1", "-forced-idr", "1",
+			// Constant quality like the other encoders; the default is a fixed
+			// 2 Mbit/s, which turns to blocks at 60 fps.
+			"-rc", "vbr", "-cq", "23", "-b:v", "0",
+			"-g", rate, "-bf", "0", "-aud", "1", "-forced-idr", "1",
 			"-f", "h264", "pipe:1")
 	default:
 		return append(base,
 			"-vf", scale, "-pix_fmt", "yuv420p",
 			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-			"-threads", "2", "-g", "24", "-x264-params", "aud=1:repeat-headers=1",
+			"-threads", "2", "-g", rate, "-x264-params", "aud=1:repeat-headers=1",
 			"-f", "h264", "pipe:1")
 	}
 }

@@ -152,7 +152,9 @@ func TestInputPayloadValidation(t *testing.T) {
 }
 
 func TestLegacyOfferFirstSignaling(t *testing.T) {
-	for _, allow := range []bool{false, true} {
+	// The desktop is locked throughout: a new device must hear that at once, not wait for an approval.
+	for _, test := range []struct{ allow, trusted bool }{{false, true}, {true, true}, {true, false}} {
+		allow := test.allow
 		store, err := loadState(filepath.Join(t.TempDir(), "host"))
 		if err != nil {
 			t.Fatal(err)
@@ -170,8 +172,10 @@ func TestLegacyOfferFirstSignaling(t *testing.T) {
 			t.Fatal(err)
 		}
 		client.peer.Role = "client"
-		if err := store.trust(client.peer); err != nil {
-			t.Fatal(err)
+		if test.trusted {
+			if err := store.trust(client.peer); err != nil {
+				t.Fatal(err)
+			}
 		}
 		token := make([]byte, 32)
 		rand.Read(token)

@@ -4,11 +4,14 @@
 #include <X11/Xlib-xcb.h>
 #include <xcb/composite.h>
 #include <xcb/screensaver.h>
+#include <xcb/shm.h>
 #include <xcb/xtest.h>
 #include <X11/extensions/Xfixes.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 
 static int ignore_stale_window(Display *d, XErrorEvent *error) {
 	(void)d;
@@ -113,8 +116,65 @@ void vamp_release_window(Display *d, Window w, Pixmap p) {
 	xcb_flush(c);
 }
 
-int vamp_frame(Display *d, Drawable drawable, int width, int height, void *pixels) {
+struct vamp_shm {
+	xcb_connection_t *c;
+	xcb_shm_seg_t seg;
+	void *data;
+	size_t size;
+};
+
+vamp_shm *vamp_shm_open(Display *d, size_t size) {
+	xcb_connection_t *c = XGetXCBConnection(d);
+	const xcb_query_extension_reply_t *extension = xcb_get_extension_data(c, &xcb_shm_id);
+	if (!extension || !extension->present) return NULL;
+	int id = shmget(IPC_PRIVATE, size, IPC_CREAT | 0600);
+	if (id < 0) return NULL;
+	void *data = shmat(id, NULL, 0);
+	vamp_shm *s = data == (void *)-1 ? NULL : calloc(1, sizeof(*s));
+	if (s) {
+		*s = (vamp_shm){ .c = c, .seg = xcb_generate_id(c), .data = data, .size = size };
+		if (!checked(c, xcb_shm_attach_checked(c, s->seg, id, 0))) {
+			free(s);
+			s = NULL;
+		}
+	}
+	/* Marked for removal now, so it is freed even if the host crashes. */
+	shmctl(id, IPC_RMID, NULL);
+	if (!s && data != (void *)-1) shmdt(data);
+	return s;
+}
+
+void vamp_shm_close(vamp_shm *s) {
+	if (!s) return;
+	xcb_shm_detach(s->c, s->seg);
+	xcb_flush(s->c);
+	shmdt(s->data);
+	free(s);
+}
+
+static int standard_layout(Display *d) {
+	Visual *v = DefaultVisual(d, DefaultScreen(d));
+	const xcb_setup_t *setup = xcb_get_setup(XGetXCBConnection(d));
+	if (setup->image_byte_order != XCB_IMAGE_ORDER_LSB_FIRST || v->class != TrueColor ||
+		v->red_mask != 0xff0000 || v->green_mask != 0xff00 || v->blue_mask != 0xff) return 0;
+	return 1;
+}
+
+static int shm_frame(Display *d, vamp_shm *s, Drawable drawable, int width, int height, void *pixels) {
+	size_t size = (size_t)width * height * 4;
+	if (!s || size > s->size || !standard_layout(d)) return 0;
+	xcb_shm_get_image_reply_t *reply = xcb_shm_get_image_reply(s->c, xcb_shm_get_image(
+		s->c, drawable, 0, 0, width, height, ~0u, XCB_IMAGE_FORMAT_Z_PIXMAP, s->seg, 0), NULL);
+	/* The size also proves four bytes a pixel without padding. */
+	int ok = reply && reply->size == size;
+	free(reply);
+	if (ok) memcpy(pixels, s->data, size);
+	return ok;
+}
+
+int vamp_frame(Display *d, vamp_shm *shm, Drawable drawable, int width, int height, void *pixels) {
 	if (!drawable) drawable = root(d);
+	if (shm_frame(d, shm, drawable, width, height, pixels)) return 1;
 	XImage *img = XGetImage(d, drawable, 0, 0, width, height, AllPlanes, ZPixmap);
 	if (!img) return 0;
 	// Pixmaps may report zero channel masks. The root visual must therefore also

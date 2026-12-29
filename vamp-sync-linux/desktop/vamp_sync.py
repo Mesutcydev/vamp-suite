@@ -191,6 +191,12 @@ class HostProcess:
         GLib.timeout_add_seconds(4, ensure_exit)
 
 
+def screen_rate():
+    """The highest refresh rate of the connected screens, in Hz."""
+    display = Gdk.Display.get_default()
+    return max((display.get_monitor(i).get_refresh_rate() / 1000 for i in range(display.get_n_monitors())), default=0)
+
+
 class SyncPanel(Gtk.Application):
     def __init__(self, options):
         super().__init__(application_id="app.thevamp.SyncLinux", flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -207,6 +213,7 @@ class SyncPanel(Gtk.Application):
         self.addresses = {}
         self.control = options.control if options.control is not None else preferences.get("control") is True
         self.clipboard = bool(getattr(options, "clipboard", False)) or preferences.get("clipboard") is True
+        self.fast = preferences.get("fast") is True
         self.appearance = options.appearance or preferences.get("appearance", "system")
         self.restart_pending = False
         self.closing = False
@@ -230,7 +237,7 @@ class SyncPanel(Gtk.Application):
         try:
             self.preferences_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.preferences_path.parent, delete=False) as file:
-                json.dump({"network": self.network, "control": self.control, "clipboard": self.clipboard, "appearance": self.appearance}, file)
+                json.dump({"network": self.network, "control": self.control, "clipboard": self.clipboard, "fast": self.fast, "appearance": self.appearance}, file)
             os.replace(file.name, self.preferences_path)
         except OSError as error:
             self.message("Could not save settings", str(error))
@@ -420,6 +427,15 @@ class SyncPanel(Gtk.Application):
         self.clipboard_switch.connect("state-set", self.switch_clipboard)
         add(clip_line, self.clipboard_switch)
         self.clipboard_detail = add(section, label("", "small", "secondary", wrap=True))
+        fast_line = add(section, row())
+        add(fast_line, icon("video-display-symbolic"))
+        add(fast_line, label("120 fps", "heading"), True)
+        self.fast_switch = Gtk.Switch()
+        self.fast_switch.set_valign(Gtk.Align.CENTER)
+        self.fast_switch.get_accessible().set_name("Stream at 120 frames a second")
+        self.fast_switch.connect("state-set", self.switch_fast)
+        add(fast_line, self.fast_switch)
+        self.fast_detail = add(section, label("", "small", "secondary", wrap=True))
 
     def build_access(self):
         section = add(self.content, card())
@@ -522,6 +538,14 @@ class SyncPanel(Gtk.Application):
         self.clipboard_switch.set_sensitive(self.control)
         self.clipboard_detail.set_text("Share plaintext copy and paste with paired devices (requires Remote control and xclip on X11 or wl-clipboard on Wayland)."
                                        if self.control else "Turn on Remote control to enable clipboard sharing.")
+        fast_screen = screen_rate() >= 100
+        self.fast_switch.set_active(self.fast and fast_screen)
+        self.fast_switch.set_sensitive(fast_screen)
+        self.fast_detail.set_text(
+            "Needs a screen that runs at 120 Hz." if not fast_screen
+            else f"Staying at {self.snapshot['fps']} fps: no graphics card video encoder was found."
+            if self.fast and ready and self.snapshot.get("fps", 120) < 120
+            else "Smoother motion. Uses more power and network than 60 fps.")
         pending = self.snapshot.get("pending")
         self.window.set_urgency_hint(bool(pending))
         tray_text = "Vamp Sync · " + ("Verify device" if pending else phase)
@@ -702,6 +726,8 @@ class SyncPanel(Gtk.Application):
                 args.append("--clipboard")
             for app in getattr(self.options, "app", []):
                 args.extend(["--app", app])
+        if self.fast and screen_rate() >= 100:
+            args.extend(["--fps", "120"])
         if self.options.state_dir:
             args.extend(["--state-dir", self.options.state_dir])
         self.snapshot = {"devices": self.snapshot.get("devices", [])}
@@ -777,6 +803,21 @@ class SyncPanel(Gtk.Application):
         if self.backend.process and not self.confirm_disconnect("Change remote access?"):
             return True
         self.control = value
+        self.save_preferences()
+        widget.set_state(value)
+        if self.backend.process:
+            self.restart_pending = True
+            self.stop_host()
+        else:
+            self.render()
+        return False
+
+    def switch_fast(self, widget, value):
+        if value == self.fast or not widget.get_sensitive():
+            return False
+        if self.backend.process and not self.confirm_disconnect("Change the frame rate?"):
+            return True
+        self.fast = value
         self.save_preferences()
         widget.set_state(value)
         if self.backend.process:
