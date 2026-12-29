@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.2.0",
+          "buildVersion": "102",
+          "marketingVersion": "4.2.0 (102)",
+          "date": "2026-12-29T12:04:00Z",
+          "localizedDescription": "New Night theme with clear glass controls and dark contrast scrims over live Mac windows, plus full release hardening: reliable Terminal Mode close/reopen reattachment, fixed live ping/RTT and adaptive quality feedback, hardened QUIC/TLS 1.3 and AuthV2 transport, window-relative iPad multitasking keyboard height, and complete 18-locale localization.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.2.0-build-102/VampControl-iOS-4.2.0-build-102-altstore-unsigned.ipa",
+          "size": 17570065,
+          "minOSVersion": "18.0",
+          "sha256": "33ff5f3221013dfcde874ba95bfa7d434352108798eaf665f2e5a3bdff807016"
+        },
+        {
           "version": "4.1.9",
           "buildVersion": "100",
           "marketingVersion": "4.1.9 (100)",
@@ -595,6 +606,16 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.2.0",
+      "identifier": "vamp-control-ios-4.2.0",
+      "caption": "New Night theme with clear glass controls and dark contrast scrims over live Mac windows, plus full release hardening: reliable Terminal Mode close/reopen reattachment, fixed live ping/RTT and adaptive quality feedback, hardened QUIC/TLS 1.3 and AuthV2 transport, window-relative iPad multitasking keyboard height, and complete 18-locale localization.",
+      "date": "2026-12-29",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.2.0-build-102",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
     {
       "title": "Vamp Control 4.1.9",
       "identifier": "vamp-control-ios-4.1.9",
