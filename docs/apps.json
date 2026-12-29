@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.2.3",
+          "buildVersion": "108",
+          "marketingVersion": "4.2.3 (108)",
+          "date": "2026-12-29T19:28:26Z",
+          "localizedDescription": "The home screen now shows up to three computers on one desk: displays side by side, and a laptop or Mac mini in front. A computer you approved no longer looks like it needs approval on every connection, and one that is locked, asleep or off now says so. A paired Mac no longer shows twice or as \"Not verified\" after you reopen the app. Up to 60 frames a second by default, or 120 with Vamp Sync 4.0.14 and a 120 Hz screen.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.2.3-build-108/VampControl-iOS-4.2.3-build-108-altstore-unsigned.ipa",
+          "size": 21922726,
+          "minOSVersion": "17.0",
+          "sha256": "251f55da76823f28b580477c432835760dfa2000662338324322e44b7edc4a5b"
+        },
+        {
           "version": "4.2.2",
           "buildVersion": "107",
           "marketingVersion": "4.2.2 (107)",
@@ -639,6 +650,16 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.2.3",
+      "identifier": "vamp-control-ios-4.2.3",
+      "caption": "The home screen now shows up to three computers on one desk: displays side by side, and a laptop or Mac mini in front. A computer you approved no longer looks like it needs approval on every connection, and one that is locked, asleep or off now says so. A paired Mac no longer shows twice or as \"Not verified\" after you reopen the app. Up to 60 frames a second by default, or 120 with Vamp Sync 4.0.14 and a 120 Hz screen.",
+      "date": "2026-12-29",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.2.3-build-108",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
     {
       "title": "Vamp Control 4.2.2",
       "identifier": "vamp-control-ios-4.2.2",
