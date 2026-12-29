@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Vamp Control</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="backdrop" aria-hidden="true">
+  <div class="grid"></div>
+  <div class="glow a"></div>
+  <div class="glow b"></div>
+</div>
+
+<div id="app">
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span class="wordmark">Vamp Control</span>
+      <span class="platform-pill">Linux</span>
+    </div>
+    <div class="topbar-right">
+      <button class="device-chip" id="device-chip" type="button" title="This device's fingerprint">
+        <span class="dot ok"></span>
+        <span id="device-name">Linux</span>
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="home" class="home">
+    <section class="hero">
+      <div class="meta-label">Remote desktop</div>
+      <h1>Your Mac, right here.</h1>
+      <p class="lede">Connect to a Mac running Vamp Sync on your network or tailnet. A new Mac is saved only after its fingerprint matches.</p>
+    </section>
+
+    <div id="banner" class="banner hidden" role="alert">
+      <span class="banner-dot"></span>
+      <div class="banner-text" id="banner-text"></div>
+      <button class="banner-close" id="banner-close" type="button" aria-label="Dismiss">
+        <svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <section class="hosts-section">
+      <div class="section-head">
+        <h2>Macs</h2>
+        <span class="section-meta" id="scan-state">Scanning local network…</span>
+      </div>
+      <div id="hosts" class="hosts-grid"></div>
+      <div id="empty" class="empty hidden">
+        <div class="radar" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div class="empty-title">Looking for Macs on your network</div>
+        <div class="empty-copy">Open Vamp Sync on the Mac and make sure both machines are on the same Wi‑Fi or Tailscale. You can also add a Mac by address below.</div>
+      </div>
+    </section>
+
+    <form id="add-form" class="addbar" autocomplete="off">
+      <span class="plus" aria-hidden="true">+</span>
+      <input id="address-input" type="text" inputmode="url" spellcheck="false" autocomplete="off"
+             placeholder="Add a Mac by IP, hostname, or MagicDNS — 192.168.1.20:9471"
+             aria-label="Add a Mac by IP address or hostname">
+      <button type="submit" class="btn glass" id="add-btn">Add</button>
+    </form>
+
+    <footer class="foot">
+      <span class="foot-note">Private transport · Fingerprints verified before pairing</span>
+      <span class="foot-sep">·</span>
+      <button class="linklike" id="foot-fingerprint" type="button">This device’s fingerprint</button>
+      <span class="foot-sep">·</span>
+      <span class="foot-note" id="foot-version"></span>
+    </footer>
+  </main>
+
+  <section id="session" class="session hidden" aria-label="Remote session">
+    <div class="stage" id="stage" tabindex="0" aria-label="Remote Mac screen">
+      <img id="screen" class="screen" alt="Remote Mac screen" draggable="false">
+      <canvas id="native-screen" class="screen" role="img" aria-label="Remote Mac screen"></canvas>
+      <div class="waiting-screen" id="waiting-video">
+        <div class="spinner big"></div>
+        <p id="waiting-text">Waiting for the Mac’s screen…</p>
+      </div>
+    </div>
+
+<footer class="toolbar" id="toolbar">
+<div class="bar-left">
+<button class="bar-btn bar-disconnect" id="disconnect-btn" type="button" title="Disconnect" aria-label="Disconnect">
+<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<span class="bar-label">Disconnect</span>
+</button>
+<span class="bar-divider" aria-hidden="true"></span>
+<div class="session-title">
+<span class="dot ok" id="session-dot"></span>
+<span class="session-host" id="session-host">Mac</span>
+<span class="session-stats" id="session-stats"></span>
+</div>
+</div>
+<div class="bar-right">
+<label class="bar-select hidden" id="display-wrap" title="Display">
+<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 20h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+<select id="display-select" aria-label="Display"></select>
+</label>
+<label class="bar-select bar-quality" title="Quality">
+<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 18V9M10 18V5M16 18v-7M22 18H2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+<select id="quality-select" aria-label="Quality">
+<option value="performance">Fast</option>
+<option value="balanced">Balanced</option>
+<option value="quality">Quality</option>
+<option value="ultra">Ultra</option>
+</select>
+</label>
+<span class="bar-divider" aria-hidden="true"></span>
+<button class="bar-btn bar-toggle" id="viewonly-btn" type="button" aria-pressed="false" aria-label="View only" title="View only — stop sending mouse and keyboard input">
+<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+<span class="bar-label">View only</span>
+</button>
+<button class="bar-btn bar-toggle" id="keys-btn" type="button" aria-expanded="false" aria-label="Special keys and Mac shortcuts" title="Special keys and Mac shortcuts">
+<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+<span class="bar-label">Keys</span>
+</button>
+<button class="bar-btn bar-toggle" id="clipboard-btn" type="button" aria-expanded="false" aria-label="Clipboard" title="Clipboard">
+<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 4.5h6v3H9z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 12h7M8.5 15.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+<span class="bar-label">Clipboard</span>
+</button>
+<button class="bar-btn bar-icon" id="fullscreen-btn" type="button" title="Fullscreen" aria-label="Fullscreen">
+<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</button>
+</div>
+</footer>
+
+    <div class="keys-panel panel hidden" id="keys-panel" role="dialog" aria-label="Keys and shortcuts"></div>
+    <div class="clipboard-panel panel hidden" id="clipboard-panel" role="dialog" aria-label="Clipboard"></div>
+    <div class="session-notice hidden" id="notice"></div>
+    <div class="locked-overlay hidden" id="locked-overlay">
+      <div class="locked-card">
+        <div class="lock-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22"><rect x="5" y="10.5" width="14" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10.5V8a4 4 0 018 0v2.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        </div>
+        <div class="locked-title">The Mac is locked</div>
+        <div class="locked-copy">Unlock it on the Mac to continue controlling its desktop. The picture returns by itself when it wakes.</div>
+      </div>
+    </div>
+    <div class="session-hint" id="session-hint">Move the mouse over the screen to control the Mac</div>
+  </section>
+
+  <div id="overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="overlay-title"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

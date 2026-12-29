@@ -12,6 +12,7 @@ int vamp_window_name(Display *d, Window w, char *name, int capacity);
 Pixmap vamp_capture_window(Display *d, Window w);
 void vamp_release_window(Display *d, Window w, Pixmap p);
 int vamp_frame(Display *d, Drawable drawable, int width, int height, void *pixels);
+int vamp_draw_cursor(Display *d, int gx, int gy, int width, int height, void *pixels);
 int vamp_xtest(Display *d);
 int vamp_move(Display *d, Window w, int x, int y, int relative);
 int vamp_button(Display *d, Window w, int button, int down);

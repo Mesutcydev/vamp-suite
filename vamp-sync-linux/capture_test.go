@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -220,5 +221,31 @@ func TestCaptureHardwareFallbackToX264(t *testing.T) {
 	defer mu.Unlock()
 	if len(used) != 2 || used[0] != encoderVAAPI || used[1] != encoderX264 {
 		t.Fatalf("expected [vaapi x264], got %v", used)
+	}
+}
+
+func TestStaticScreenRepeatsLastPictureOnce(t *testing.T) {
+	var pump framePump
+	var encoder bytes.Buffer
+	buffer := make([]byte, 1)
+	for _, step := range []struct {
+		picture byte
+		err     error
+	}{{1, nil}, {2, nil}, {0, errFrameUnchanged}, {0, errFrameUnchanged}, {3, nil}, {0, errFrameUnchanged}} {
+		read := func(b []byte) error {
+			if step.err == nil {
+				b[0] = step.picture
+			}
+			return step.err
+		}
+		if err := pump.next(read, &encoder, buffer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []byte{1, 2, 2, 3, 3}; !bytes.Equal(encoder.Bytes(), want) {
+		t.Fatalf("encoder received %v, want %v", encoder.Bytes(), want)
+	}
+	if pump.next(func([]byte) error { return errX11 }, &encoder, buffer) == nil {
+		t.Fatal("a capture failure was ignored")
 	}
 }

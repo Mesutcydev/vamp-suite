@@ -59,12 +59,12 @@ Section: net
 Priority: optional
 Architecture: $arch
 Maintainer: Vamp Contributors <security@mesut.uk>
-Depends: libc6 (>= $glibc), libssl3 | libssl3t64, libx11-6, libx11-xcb1, libxcb1, libxcb-composite0, libxcb-xtest0, libxcb-screensaver0, ffmpeg, python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, librsvg2-common, shared-mime-info, qrencode, iproute2, avahi-utils
-Recommends: adwaita-icon-theme, avahi-daemon, xclip, libgtk-3-bin
+Depends: libc6 (>= $glibc), libssl3 | libssl3t64, libx11-6, libx11-xcb1, libxcb1, libxcb-composite0, libxcb-xtest0, libxcb-screensaver0, libwayland-client0, libxkbcommon0, libxfixes3, ffmpeg, python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, librsvg2-common, shared-mime-info, qrencode, iproute2, avahi-utils
+Recommends: adwaita-icon-theme, avahi-daemon, xclip, wl-clipboard, libgtk-3-bin, gir1.2-ayatanaappindicator3-0.1
 Homepage: https://thevamp.app/sync/
 Description: Native Linux host for Vamp Control and Vamp Stream
  Private peer pairing and encrypted desktop or application-window streaming
- with an X11 and GTK desktop panel. Supports remote pointer and keyboard
+ with X11 and Hyprland Wayland backends plus a GTK desktop panel. Supports remote pointer and keyboard
  control, trusted devices, and diagnostic reports.
 CONTROL
 

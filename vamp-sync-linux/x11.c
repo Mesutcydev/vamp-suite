@@ -5,6 +5,8 @@
 #include <xcb/composite.h>
 #include <xcb/screensaver.h>
 #include <xcb/xtest.h>
+#include <X11/extensions/Xfixes.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -127,6 +129,57 @@ int vamp_frame(Display *d, Drawable drawable, int width, int height, void *pixel
 	if (ok) memcpy(pixels, img->data, (size_t)img->bytes_per_line * height);
 	XDestroyImage(img);
 	return ok;
+}
+
+
+int vamp_draw_cursor(Display *d, int gx, int gy, int width, int height, void *pixels) {
+	if (!d || !pixels || width <= 0 || height <= 0) return 0;
+	XFixesCursorImage *img = XFixesGetCursorImage(d);
+	if (!img || !img->pixels || img->width <= 0 || img->height <= 0) {
+		if (img) XFree(img);
+		return 0;
+	}
+	Window r, child;
+	int root_x, root_y, win_x, win_y;
+	unsigned int mask;
+	if (!XQueryPointer(d, root(d), &r, &child, &root_x, &root_y, &win_x, &win_y, &mask)) {
+		XFree(img);
+		return 0;
+	}
+	int cx = root_x - gx, cy = root_y - gy;
+	if (cx < 0 || cy < 0 || cx >= width || cy >= height) {
+		XFree(img);
+		return 0;
+	}
+	int left = cx - (int)img->xhot;
+	int top = cy - (int)img->yhot;
+	uint32_t *dst = (uint32_t *)pixels;
+	for (int y = 0; y < (int)img->height; y++) {
+		int dy = top + y;
+		if (dy < 0 || dy >= height) continue;
+		for (int x = 0; x < (int)img->width; x++) {
+			int dx = left + x;
+			if (dx < 0 || dx >= width) continue;
+			uint32_t src = img->pixels[y * img->width + x];
+			unsigned int a = (src >> 24) & 0xffu;
+			if (a == 0) continue;
+			unsigned int sr = (src >> 16) & 0xffu;
+			unsigned int sg = (src >> 8) & 0xffu;
+			unsigned int sb = src & 0xffu;
+			uint32_t out = dst[dy * width + dx];
+			unsigned int dr = (out >> 16) & 0xffu;
+			unsigned int dg = (out >> 8) & 0xffu;
+			unsigned int db = out & 0xffu;
+			unsigned int inv = 255u - a;
+			unsigned int rr = sr + (dr * inv + 127u) / 255u;
+			unsigned int gg = sg + (dg * inv + 127u) / 255u;
+			unsigned int bb = sb + (db * inv + 127u) / 255u;
+			// Keep the fourth byte zero: this is bgr0, not bgra.
+			dst[dy * width + dx] = (rr << 16) | (gg << 8) | bb;
+		}
+	}
+	XFree(img);
+	return 1;
 }
 
 int vamp_xtest(Display *d) {

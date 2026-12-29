@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Vamp
+Comment=Install Vamp Sync and Vamp Control
+Exec=sh -c "cd \"\$(dirname \"\$1\")\" && sh ./install.sh; printf '\\nPress Enter to close.'; read -r _" sh %k
+Icon=utilities-terminal
+Terminal=true
+Categories=Network;RemoteAccess;

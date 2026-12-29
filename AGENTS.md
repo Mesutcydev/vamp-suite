@@ -19,6 +19,7 @@ verification. Do not package, reinstall, or advertise discontinued products.
 | Mini host | `Vamp Sync` — active Mac desktop/app host for Control; app-window host for Stream |
 | Linux host | `Vamp Sync for Linux` — experimental native X11 implementation in `vamp-sync-linux/` |
 | Remote-desktop client | `Vamp Control` — macOS and iOS/iPadOS. Terminal Mode is an overlay |
+| Remote-desktop client (Linux) | `Vamp Control for Linux` — experimental client in `vamp-control-linux/`; static Go engine plus a chromeless Chromium window, connects to Vamp Sync Mac hosts only |
 | Terminal client | `Vamp Terminal` — discontinued; Terminal Mode remains in Vamp Control |
 | App-stream client | `Vamp Stream` — focused iOS/iPadOS app-window streaming client |
 | Assistant compatibility | `Vamp Assistant` — separate compatibility endpoint on private port `9575` |
@@ -48,7 +49,8 @@ verification. Do not package, reinstall, or advertise discontinued products.
 
 Run only one Sync or legacy WebRTC host at a time. Vamp Companion has its own
 port, data, and update channel and may run alongside Vamp Assistant. The historical Vamp Linux Host browser endpoint
-and Vamp Sync for Linux are separate implementations.
+and Vamp Sync for Linux are separate implementations. `Vamp Control for Linux` in
+`vamp-control-linux/` is a separate client that connects to Vamp Sync Mac hosts.
 
 The website iOS builds are unsigned device IPAs for AltStore-style re-signing. No
 project-owned Apple team, certificate, provisioning profile, App Store Connect

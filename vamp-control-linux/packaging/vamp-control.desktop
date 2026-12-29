@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vamp Control
+GenericName=Remote Desktop Client
+Comment=Control Macs running Vamp Sync
+Exec=vamp-control
+Icon=vamp-control
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;vamp;mac;screen;
+StartupNotify=true
+StartupWMClass=vamp-control

@@ -100,3 +100,14 @@ func TestDesktopResizeNotifiesClient(t *testing.T) {
 		t.Fatalf("expected one sent video frame, got %d", s.videoSequence)
 	}
 }
+
+func TestDisplaySelectionSurvivesRefresh(t *testing.T) {
+	s := &session{selectedDisplayID: "HDMI-A-1"}
+	both := []displayInfo{{ID: "eDP-1", Primary: true}, {ID: "HDMI-A-1"}}
+	if s.useDisplays(both); s.selectedDisplayID != "HDMI-A-1" || s.primaryDisplayID != "eDP-1" {
+		t.Fatalf("selection changed: selected=%q primary=%q", s.selectedDisplayID, s.primaryDisplayID)
+	}
+	if s.useDisplays(both[:1]); s.selectedDisplayID != "eDP-1" {
+		t.Fatalf("a missing display stayed selected: %q", s.selectedDisplayID)
+	}
+}

@@ -141,28 +141,30 @@ type pendingPair struct {
 }
 
 type host struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	id        identity
-	store     *state
-	debug     *debugger
-	tls       *tlsContext
-	replay    replayCache
-	net       networkScope
-	desktop   *desktopGuard
-	ffmpeg    string
-	encoder   videoEncoder
-	backend   captureBackend
-	input     bool
-	mu        sync.Mutex
-	pending   *pendingPair
-	live      *session
-	attempt   atomic.Uint64
-	apps      launchApps
-	launcher  string
-	clipboard string
-	panel     *panelOutput
-	discovery atomic.Bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	id          identity
+	store       *state
+	debug       *debugger
+	tls         *tlsContext
+	replay      replayCache
+	net         networkScope
+	desktop     *desktopGuard
+	ffmpeg      string
+	encoder     videoEncoder
+	backend     captureBackend // nil on Hyprland, which is captured directly
+	input       bool
+	mu          sync.Mutex
+	pending     *pendingPair
+	live        *session
+	attempt     atomic.Uint64
+	apps        launchApps
+	launcher    string
+	clipboard   string
+	panel       *panelOutput
+	discovery   atomic.Bool
+	wayland     bool // native Hyprland session
+	allowLegacy bool
 }
 
 func (h *host) pair(ctx context.Context, p peer, attempt uint64) bool {
@@ -335,30 +337,40 @@ func (h *host) signaling(conn *net.TCPConn, isTLS bool, psk []byte) {
 		h.debug.add(attempt, "signal.invalid")
 		return
 	}
-	var req struct{ Nonce []byte }
-	if eventBody(first, "hostKeyRequest", &req) != nil {
-		h.debug.add(attempt, "signal.invalid")
-		return
-	}
-	bundle, err := h.id.bundle(req.Nonce)
-	if err != nil || send(first.SessionID, "hostKeyBundle", bundle) != nil {
-		h.debug.add(attempt, "signal.key_failed")
-		return
-	}
-	h.debug.add(attempt, "signal.key_sent")
-	conn.SetReadDeadline(time.Now().Add(115 * time.Second)) // Client may have to approve the host.
-	second, err := read()
-	if err != nil || !sameID(first.SessionID, second.SessionID) || !sameID(first.Sender.ID, second.Sender.ID) ||
-		first.Sender.Fingerprint != second.Sender.Fingerprint {
-		h.debug.add(attempt, "signal.offer_invalid")
-		return
-	}
 	var offer sessionOffer
-	if eventBody(second, "offer", &offer) != nil || !sameID(offer.SessionID, second.SessionID) || !offer.valid() {
+	second := first
+	var req struct{ Nonce []byte }
+	if eventBody(first, "hostKeyRequest", &req) == nil {
+		bundle, err := h.id.bundle(req.Nonce)
+		if err != nil || send(first.SessionID, "hostKeyBundle", bundle) != nil {
+			h.debug.add(attempt, "signal.key_failed")
+			return
+		}
+		h.debug.add(attempt, "signal.key_sent")
+		conn.SetReadDeadline(time.Now().Add(115 * time.Second)) // Client may have to approve the host.
+		second, err = read()
+		if err != nil || !sameID(first.SessionID, second.SessionID) || !sameID(first.Sender.ID, second.Sender.ID) ||
+			first.Sender.Fingerprint != second.Sender.Fingerprint {
+			h.debug.add(attempt, "signal.offer_invalid")
+			return
+		}
+		if eventBody(second, "offer", &offer) != nil || !sameID(offer.SessionID, second.SessionID) || !offer.valid() {
+			h.debug.add(attempt, "signal.offer_invalid")
+			return
+		}
+	} else if eventBody(first, "offer", &offer) == nil && offer.valid() && offer.ClientCapabilities&(1<<17) == 0 {
+		// Clients that predate hostKeyRequest sent the offer as their first
+		// signed signaling frame. They are only usable with the legacy token
+		// opt-in; updated clients always complete the key exchange first.
+		if !h.allowLegacy {
+			h.debug.add(attempt, "signal.token_rejected")
+			return
+		}
+	} else {
 		h.debug.add(attempt, "signal.offer_invalid")
 		return
 	}
-	token, err := h.id.unseal(offer.SealedSessionToken)
+	token, _, err := negotiationToken(offer, h.allowLegacy, h.id.unseal)
 	if err != nil {
 		h.debug.add(attempt, "signal.token_rejected")
 		return
@@ -521,7 +533,7 @@ func (h *host) advertise(path string) error {
 		"pv=1", "hostID=" + h.id.peer.ID, "name=" + h.id.peer.Name, "app=" + version, "port=9471",
 		"codecs=h264", "availability=available", "fp=" + h.id.peer.Fingerprint,
 		"stlsp=9473", "kapk=" + base64.StdEncoding.EncodeToString(h.id.agreement.PublicKey().Bytes()),
-		"caps=supportsH264,supportsMultiDisplay,supportsAppStreaming,supportsDesktopControl,supportsMacClient",
+		"caps=supportsH264,supportsMultiDisplay,supportsAppStreaming,supportsDesktopControl,supportsMacClient,supportsCursorlessCapture",
 	}
 	if h.net.tailnet {
 		args = append(args, "tsIP="+h.net.ip.String())
@@ -543,6 +555,20 @@ func (h *host) advertise(path string) error {
 		}
 	}()
 	return nil
+}
+
+func logindSessionType(loginctl, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, loginctl, "show-session", id, "-p", "Type", "--value").Output()
+	if err != nil {
+		return "", errors.New("could not query the local logind session; start from the desktop session")
+	}
+	value := strings.TrimSpace(string(output))
+	if value == "" {
+		return "", errors.New("logind did not report a session type")
+	}
+	return value, nil
 }
 
 var panelMode bool
@@ -571,6 +597,7 @@ func run() error {
 	discovery := flag.Bool("discover", false, "publish LAN service using Avahi")
 	clipboard := flag.Bool("clipboard", false, "enable plaintext clipboard sharing for paired control clients")
 	showVersion := flag.Bool("version", false, "print the host version")
+	allowLegacy := flag.Bool("allow-legacy-clients", false, "accept older clients that send a plaintext session token (not recommended)")
 	var apps launchApps
 	flag.BoolVar(&panelMode, "panel-events", false, "emit companion status as JSON")
 	flag.Var(&apps, "app", "locally allowed app to launch (desktop-id,WM_CLASS,Name; repeatable)")
@@ -599,25 +626,33 @@ func run() error {
 		return errors.New("Avahi discovery requires a LAN bind address")
 	}
 	if !sessionName.MatchString(os.Getenv("XDG_SESSION_ID")) {
-		return errors.New("start from a local login session with XDG_SESSION_ID set")
-	}
-	detectedBackend := detectSessionBackend(os.Getenv)
-	hasDisplay := localDisplay.MatchString(os.Getenv("DISPLAY"))
-	if detectedBackend == backendX11 && !hasDisplay {
-		return errors.New("start from a local X11 login session with DISPLAY and XDG_SESSION_ID set")
+		return errors.New("start from a local desktop login session with XDG_SESSION_ID set")
 	}
 	loginctl, err := exec.LookPath("loginctl")
 	if err != nil {
 		return err
 	}
+	sessionID := os.Getenv("XDG_SESSION_ID")
+	detectedBackend := detectSessionBackend(os.Getenv)
+	if kind, err := logindSessionType(loginctl, sessionID); err == nil && kind == string(backendWayland) {
+		detectedBackend = backendWayland
+	}
+	hasDisplay := localDisplay.MatchString(os.Getenv("DISPLAY"))
+	hyprland := detectedBackend == backendWayland && hyprSocketPath() != ""
+	if detectedBackend == backendX11 && !hasDisplay {
+		return errors.New("start from a local X11 login session with DISPLAY set")
+	}
+	if hyprland && (os.Getenv("WAYLAND_DISPLAY") == "" || os.Getenv("XDG_RUNTIME_DIR") == "") {
+		return errors.New("start from a local Wayland login session with WAYLAND_DISPLAY and XDG_RUNTIME_DIR set")
+	}
 	sessionType := "x11"
 	if detectedBackend == backendWayland {
 		sessionType = "wayland"
 	}
-	guard := &desktopGuard{id: os.Getenv("XDG_SESSION_ID"), display: os.Getenv("DISPLAY"), loginctl: loginctl, sessionType: sessionType}
+	guard := &desktopGuard{id: sessionID, display: os.Getenv("DISPLAY"), loginctl: loginctl, sessionType: sessionType}
 	guard.active.Store(guard.check(ctx))
 	x11GuardFallback := false
-	if !guard.active.Load() && detectedBackend == backendWayland && hasDisplay {
+	if !guard.active.Load() && detectedBackend == backendWayland && !hyprland && hasDisplay {
 		guard.sessionType = "x11"
 		x11GuardFallback = guard.check(ctx)
 		guard.active.Store(x11GuardFallback)
@@ -630,9 +665,19 @@ func run() error {
 		if !*input {
 			return errors.New("--clipboard requires --control")
 		}
-		clipboardTool, err = exec.LookPath("xclip")
-		if err != nil {
-			return err
+		if hyprland {
+			if _, err := exec.LookPath("wl-copy"); err != nil {
+				return errors.New("--clipboard on Wayland requires wl-clipboard (wl-copy and wl-paste)")
+			}
+			if _, err := exec.LookPath("wl-paste"); err != nil {
+				return errors.New("--clipboard on Wayland requires wl-clipboard (wl-copy and wl-paste)")
+			}
+			clipboardTool = "wl"
+		} else {
+			clipboardTool, err = exec.LookPath("xclip")
+			if err != nil {
+				return err
+			}
 		}
 	}
 	var launcher string
@@ -659,16 +704,31 @@ func run() error {
 			return os.Getenv(key)
 		}
 	}
-	if detectSessionBackend(sessionEnv) == backendX11 {
-		if err := checkX11Desktop(*input); err != nil {
+	var backend captureBackend
+	fellBackToX11, captureName := false, "hyprland"
+	if hyprland {
+		d, err := openBackend(true)
+		if err != nil {
 			return err
 		}
-	}
-	backend, fellBackToX11, err := chooseSessionDesktop(sessionEnv, ffmpeg, encoder, hasDisplay, nil, func() bool {
-		return checkX11Desktop(*input) == nil
-	})
-	if err != nil {
-		return err
+		ready := d.unlocked() && (!*input || d.inputAvailable())
+		d.close()
+		if !ready {
+			return errors.New("Hyprland virtual pointer and keyboard protocols are required for remote input")
+		}
+	} else {
+		if detectSessionBackend(sessionEnv) == backendX11 {
+			if err := checkX11Desktop(*input); err != nil {
+				return err
+			}
+		}
+		backend, fellBackToX11, err = chooseSessionDesktop(sessionEnv, ffmpeg, encoder, hasDisplay, nil, func() bool {
+			return checkX11Desktop(*input) == nil
+		})
+		if err != nil {
+			return err
+		}
+		captureName = backend.Name()
 	}
 	// Reject a second process before opening or creating host identity state.
 	plain, err := scope.listen(plainPort)
@@ -699,7 +759,7 @@ func run() error {
 		return err
 	}
 	defer tls.close()
-	h := &host{ctx: ctx, cancel: stop, id: id, store: store, tls: tls, net: scope, desktop: guard, ffmpeg: ffmpeg, encoder: encoder, backend: backend, input: *input, apps: apps, launcher: launcher, clipboard: clipboardTool,
+	h := &host{ctx: ctx, cancel: stop, id: id, store: store, tls: tls, net: scope, desktop: guard, ffmpeg: ffmpeg, encoder: encoder, backend: backend, input: *input, apps: apps, launcher: launcher, clipboard: clipboardTool, wayland: hyprland, allowLegacy: *allowLegacy,
 		debug: &debugger{start: time.Now(), input: *input, discovery: *discovery, clipboard: *clipboard}, replay: replayCache{ids: map[string]time.Time{}}}
 	if panelMode {
 		h.panel = &panelOutput{sink: os.Stdout}
@@ -735,7 +795,7 @@ func run() error {
 	})
 	h.snapshotForPanel()
 	fmt.Fprintf(h.logWriter(), "%s listening on %s:%d (signed signaling), :%d (TLS signaling)\nCapture backend: %s, video encoder: %s\nHost fingerprint: %s\nType diagnose to export a tester report. Type quit to stop.\n",
-		*name, *bind, plainPort, securePort, backend.Name(), encoder.name, id.peer.Fingerprint)
+		*name, *bind, plainPort, securePort, captureName, encoder.name, id.peer.Fingerprint)
 	go h.console(os.Stdin)
 	return h.listen(plain, encrypted)
 }

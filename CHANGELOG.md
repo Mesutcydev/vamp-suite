@@ -7,6 +7,86 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Control for Linux 0.2.0
+
+- Connects to current Vamp Sync versions (protocol 2).
+- The window decodes the H.264 stream itself, behind the app's own sign-in; MJPEG is the fallback.
+- New control bar, automatic reconnect, and one running copy per user.
+- Keys, clicks and moves arrive in the order they were made; before, a letter could get lost.
+- Finds hosts behind a default-deny firewall such as Omarchy's.
+- Fixed a crash when adding a host by address, and a wrong "ffmpeg is missing" at launch.
+
+### Vamp Sync for Linux 0.3.2
+
+- Brings the 0.3.1 Hyprland host together with the hardened host in this repository: current
+  Vamp Control and App Stream versions (protocol 2) can connect, hardware encoders are used when
+  present, a resized desktop or window keeps streaming, and lock changes arrive over D-Bus.
+- Hyprland is captured directly, with remote control. GNOME, KDE and other Wayland desktops use
+  the system screen-sharing dialog and are view only.
+- The last change on a static Hyprland screen no longer stays stuck in the encoder.
+- Switching displays now survives a reconnect.
+
+### Vamp Sync for Linux 0.3.1
+
+- Fixed iOS and Linux client clicks/taps not reaching the Linux desktop:
+  `sessionReady` now reports the real primary display ID (such as `eDP-1`)
+  instead of the legacy desktop placeholder `"1"`, and Wayland desktop input
+  accepts stale/unknown display IDs by falling back to the streamed display
+  (matching macOS Sync) instead of silently dropping the command.
+- Pointer clicks without a location/display ID (iOS Pointer mode, Bluetooth
+  mice, drag-lock) are covered by the live Wayland regression test; synthetic
+  press and release are now emitted in separate timestamped frames.
+- Added fixed-classification host log lines for rejected control/input
+  messages and a per-session accepted/rejected summary to diagnose remote
+  input without logging payloads or coordinates.
+
+### Vamp Sync for Linux 0.3.0
+
+- Hyprland Wayland multi-monitor support: the host reports every output in the
+  display layout, supports display switching, streams up to three secondary
+  displays over `setActiveDisplays` (wire display IDs 1–3), and maps pointer
+  input against the addressed display's logical origin.
+- Rotated Wayland outputs now report upright logical/pixel dimensions and
+  capture correctly (verified with a rotated Hyprland headless output).
+- Wayland static-screen damage is skipped so the encoder stays idle; the
+  capture poll treats an unchanged screen as a no-op instead of ending the
+  stream. Client `requestKeyframe` now forces a fresh IDR by restarting the
+  capture pipeline (rate-limited to 1 s) instead of waiting for the GOP.
+- X11 parity: expanded macOS-to-X11 key map (Caps Lock, keypad, F13–F20,
+  right-hand modifiers), software cursor compositing via XFixes for clients
+  that do not negotiate cursorless capture, and shared input bounds/validation
+  across both backends.
+- Window-target input now resolves live window bounds, requires the target
+  window to remain focused, and confines relative pointer motion to the window.
+- Added explicit `--allow-legacy-clients` opt-in for older clients that send a
+  plaintext session token or offer-first signaling; sealed-token behavior is
+  unchanged by default.
+- Clipboard: Wayland MIME-type fallback (`text/plain;charset=utf-8`,
+  `text/plain`, `UTF8_STRING`, automatic) and a Clipboard sharing switch in the
+  panel. Added a StatusNotifierItem tray via Ayatana AppIndicator when available
+  (works on Wayland), with the Gtk.StatusIcon fallback on X11.
+- Added tests for legacy token/offer policy, shared input validation, rotated
+  output geometry/capture, forced keyframes, and multi-display streaming.
+- Verified physical iOS Vamp Control pairing over Tailscale (panel approval,
+  trusted-device persistence, active signaling/data connection). The panel
+  network selector binds either Local Wi-Fi (with Avahi discovery) or
+  Tailscale only; changing it restarts the host on the selected address.
+
+### Vamp Sync for Linux 0.2.0
+
+- Adds a native Hyprland Wayland backend (output and app-window capture,
+  virtual pointer/keyboard input, Hyprland IPC window management, wl-clipboard,
+  fractional scale metadata, and logind lock tracking) alongside the existing
+  X11 backend, so the Linux host runs natively on Omarchy rather than requiring
+  an Xorg session.
+- Raised the data-channel reattach window from 5 s to 20 s and the read idle
+  timeout from 16 s to 30 s to match the macOS host and client retry budget.
+- Added a per-user Omarchy/Arch installer archive, updated Debian package
+  dependencies for Wayland, and added a live `TestWaylandHostFlow` integration
+  test.
+- Sealed session tokens are now required on Linux; legacy plaintext-token
+  clients are refused.
+
 ### Vamp Sync 4.0.11 (build 108), Vamp Control macOS 2.1.9 (build 89), Vamp Control iOS 4.2.1 (build 104)
 
 - Remote Unlock Fix: fixed a regression over QUIC where Face ID and password entry were

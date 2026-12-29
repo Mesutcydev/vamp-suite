@@ -194,7 +194,7 @@ func verifySignal(raw []byte, host peer) (signalEnvelope, error) {
 		return m.Envelope, invalidWire
 	}
 	e := m.Envelope
-	if m.Minimum != 1 || e.Version != 1 || e.SentAt == 0 || e.Sender.Role != "client" ||
+	if m.Minimum < 1 || m.Minimum > 2 || e.Version < 1 || e.SentAt == 0 || e.Sender.Role != "client" ||
 		!uuidPattern.MatchString(e.ID) || !uuidPattern.MatchString(e.SessionID) ||
 		!uuidPattern.MatchString(e.Sender.ID) || e.Sender.Fingerprint != fingerprint(m.Key) ||
 		(e.Recipient != nil && (!sameID(e.Recipient.ID, host.ID) || e.Recipient.Role != "host")) {
@@ -232,7 +232,7 @@ func (i identity) signed(session, kind string, payload any) ([]byte, error) {
 	message := fields{
 		"minimumProtocolVersion": 1,
 		"envelope": fields{
-			"id": uuid(), "protocolVersion": 1, "sentAt": wireTime(), "sessionID": session,
+			"id": uuid(), "protocolVersion": 2, "sentAt": wireTime(), "sessionID": session,
 			"sender": i.peer, "event": fields{kind: fields{"_0": payload}},
 		},
 	}
@@ -364,11 +364,16 @@ func sendPacket(w io.Writer, tag byte, payload []byte, tagged bool) error {
 }
 
 func videoWire(frame encodedFrame, sequence uint64, pts float64, width, height int) []byte {
+	return videoWireWithDisplay(frame, sequence, pts, width, height, 0)
+}
+
+func videoWireWithDisplay(frame encodedFrame, sequence uint64, pts float64, width, height int, displayID uint8) []byte {
 	data := make([]byte, 34, 34+len(frame.parameters)+len(frame.sample))
 	copy(data, []byte{'V', 'F', 2, 0})
 	if frame.key {
 		data[4] = 1
 	}
+	data[6] = displayID
 	binary.BigEndian.PutUint64(data[8:], sequence)
 	binary.BigEndian.PutUint64(data[16:], math.Float64bits(pts))
 	binary.BigEndian.PutUint32(data[24:], uint32(width))

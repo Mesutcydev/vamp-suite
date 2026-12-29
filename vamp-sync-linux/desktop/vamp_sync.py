@@ -20,6 +20,12 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
+try:
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator
+except (ValueError, ImportError):
+    AppIndicator = None
+
 PANEL = Path(__file__).resolve().parent
 HOST_DIR = PANEL.parent
 ASSETS = Path(os.environ.get("VAMP_SYNC_ARTWORK", HOST_DIR.parent / "Sources/HostApp/Assets.xcassets"))
@@ -200,6 +206,7 @@ class SyncPanel(Gtk.Application):
             self.network = "tailnet" if ipaddress.IPv4Address(options.bind) in TAILNET else "lan"
         self.addresses = {}
         self.control = options.control if options.control is not None else preferences.get("control") is True
+        self.clipboard = bool(getattr(options, "clipboard", False)) or preferences.get("clipboard") is True
         self.appearance = options.appearance or preferences.get("appearance", "system")
         self.restart_pending = False
         self.closing = False
@@ -209,6 +216,7 @@ class SyncPanel(Gtk.Application):
         self.pairing_key = None
         self.devices_key = None
         self.tray = None
+        self.indicator = None
 
     def load_preferences(self):
         try:
@@ -222,7 +230,7 @@ class SyncPanel(Gtk.Application):
         try:
             self.preferences_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.preferences_path.parent, delete=False) as file:
-                json.dump({"network": self.network, "control": self.control, "appearance": self.appearance}, file)
+                json.dump({"network": self.network, "control": self.control, "clipboard": self.clipboard, "appearance": self.appearance}, file)
             os.replace(file.name, self.preferences_path)
         except OSError as error:
             self.message("Could not save settings", str(error))
@@ -293,9 +301,36 @@ class SyncPanel(Gtk.Application):
             mark_tile.set_size_request(40, 40)
             mark_tile.get_accessible().set_name("Vamp Sync")
             self.window.set_icon(mark)
-            self.tray = Gtk.StatusIcon.new_from_pixbuf(mark)
-            self.tray.set_tooltip_text("Vamp Sync")
-            self.tray.connect("activate", self.toggle_panel)
+            if AppIndicator is not None:
+                try:
+                    cache_dir = Path(GLib.get_user_cache_dir()) / "vamp-sync-linux"
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    icon_path = cache_dir / "vamp-sync.png"
+                    mark.savev(str(icon_path), "png", [], [])
+                    indicator = AppIndicator.Indicator.new(
+                        "vamp-sync", "vamp-sync", AppIndicator.IndicatorCategory.COMMUNICATION,
+                    )
+                    indicator.set_icon_theme_path(str(cache_dir))
+                    indicator.set_icon_full("vamp-sync", "Vamp Sync")
+                    indicator.set_title("Vamp Sync")
+                    menu = Gtk.Menu()
+                    open_item = Gtk.MenuItem(label="Open Vamp Sync")
+                    open_item.connect("activate", lambda *_: self.present_panel())
+                    menu.append(open_item)
+                    quit_item = Gtk.MenuItem(label="Quit Vamp Sync")
+                    quit_item.connect("activate", lambda *_: self.quit_panel())
+                    menu.append(quit_item)
+                    menu.show_all()
+                    indicator.set_menu(menu)
+                    indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+                    indicator.connect("activate", self.toggle_panel)
+                    self.indicator = indicator
+                except Exception:
+                    self.indicator = None
+            if self.indicator is None:
+                self.tray = Gtk.StatusIcon.new_from_pixbuf(mark)
+                self.tray.set_tooltip_text("Vamp Sync")
+                self.tray.connect("activate", self.toggle_panel)
         except GLib.Error:
             add(contents, icon("video-display-symbolic", 36))
         titles = add(contents, column(2), True)
@@ -375,6 +410,16 @@ class SyncPanel(Gtk.Application):
         self.control_switch.connect("state-set", self.switch_control)
         add(line, self.control_switch)
         self.mode_detail = add(section, label("", "small", "secondary", wrap=True))
+        clip_line = add(section, row())
+        self.clipboard_icon = add(clip_line, icon("edit-paste-symbolic"))
+        self.clipboard_title = add(clip_line, label("Clipboard sharing", "heading"), True)
+        self.clipboard_switch = Gtk.Switch()
+        self.clipboard_switch.set_valign(Gtk.Align.CENTER)
+        self.clipboard_switch.set_active(self.clipboard)
+        self.clipboard_switch.get_accessible().set_name("Share plaintext clipboard")
+        self.clipboard_switch.connect("state-set", self.switch_clipboard)
+        add(clip_line, self.clipboard_switch)
+        self.clipboard_detail = add(section, label("", "small", "secondary", wrap=True))
 
     def build_access(self):
         section = add(self.content, card())
@@ -441,7 +486,7 @@ class SyncPanel(Gtk.Application):
             "Stopping": ("Stopping host…", "Closing the private connection.", "system-shutdown-symbolic", "Stop"),
             "Connected": (f"{client} is connected", "Choose an app window or the desktop to begin.", "phone-symbolic", "Stop"),
             "Live": (f"Streaming {stream}", f"{client} can view this stream.", "video-display-symbolic", "Stop"),
-            "Setup needed": ("Vamp Sync needs attention", self.problem or "Unlock your local X11 desktop, then re-check.",
+            "Setup needed": ("Vamp Sync needs attention", self.problem or "Unlock your local desktop, then re-check.",
                              "dialog-warning-symbolic", "Stop" if active else "Retry"),
         }
         self.status_card.set_visible(phase != "Ready")
@@ -473,10 +518,20 @@ class SyncPanel(Gtk.Application):
         self.mode_icon.set_from_icon_name("input-mouse-symbolic" if self.control else "view-reveal-symbolic", Gtk.IconSize.MENU)
         self.mode_detail.set_text("Paired devices can use the pointer, keyboard, and window controls."
                                   if self.control else "Paired devices can view your desktop or an open app window.")
+        self.clipboard_switch.set_active(self.clipboard)
+        self.clipboard_switch.set_sensitive(self.control)
+        self.clipboard_detail.set_text("Share plaintext copy and paste with paired devices (requires Remote control and xclip on X11 or wl-clipboard on Wayland)."
+                                       if self.control else "Turn on Remote control to enable clipboard sharing.")
         pending = self.snapshot.get("pending")
         self.window.set_urgency_hint(bool(pending))
+        tray_text = "Vamp Sync · " + ("Verify device" if pending else phase)
+        if self.indicator is not None:
+            try:
+                self.indicator.set_title(tray_text)
+            except Exception:
+                pass
         if self.tray:
-            self.tray.set_tooltip_text("Vamp Sync · " + ("Verify device" if pending else phase))
+            self.tray.set_tooltip_text(tray_text)
         self.show_approval(pending)
         self.show_pairing()
         self.show_devices(self.snapshot.get("devices", []))
@@ -643,9 +698,9 @@ class SyncPanel(Gtk.Application):
             args.append("--discover")
         if self.control:
             args.append("--control")
-            if self.options.clipboard:
+            if self.clipboard:
                 args.append("--clipboard")
-            for app in self.options.app:
+            for app in getattr(self.options, "app", []):
                 args.extend(["--app", app])
         if self.options.state_dir:
             args.extend(["--state-dir", self.options.state_dir])
@@ -731,6 +786,21 @@ class SyncPanel(Gtk.Application):
             self.render()
         return False
 
+    def switch_clipboard(self, widget, value):
+        if value == self.clipboard:
+            return False
+        if self.backend.process and not self.confirm_disconnect("Change clipboard sharing?"):
+            return True
+        self.clipboard = value
+        self.save_preferences()
+        widget.set_state(value)
+        if self.backend.process:
+            self.restart_pending = True
+            self.stop_host()
+        else:
+            self.render()
+        return False
+
     def copy_text(self, text):
         if text:
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
@@ -807,7 +877,7 @@ class SyncPanel(Gtk.Application):
         return False
 
     def hide_panel(self):
-        if self.tray and self.tray.is_embedded():
+        if self.indicator is not None or (self.tray and self.tray.is_embedded()):
             self.hold_if_hidden()
             self.window.hide()
         else:

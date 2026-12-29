@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Vamp Control
+Comment=Set up Vamp Control for Linux and open it
+Exec=sh -c "d=\$(dirname \"\$1\"); cd \"\$d\" && exec sh ./install-and-run.sh" sh %k
+Icon=utilities-terminal
+Terminal=true
+Categories=Network;RemoteAccess;

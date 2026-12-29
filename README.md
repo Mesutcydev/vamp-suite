@@ -83,6 +83,15 @@ A native X11 host for Vamp Control and Vamp Stream includes the Vamp Sync
 desktop panel. See the [Linux build and pairing instructions](vamp-sync-linux/README.md) and
 [tester diagnostics specification](vamp-sync-linux/TESTING.md).
 
+### Vamp Control for Linux
+
+An experimental Linux client for Vamp Control, built for Omarchy, Arch, and other
+Wayland desktops. A static Go engine plus a chromeless Chromium window connects to
+Macs running Vamp Sync. See the
+[Linux client instructions](vamp-control-linux/README.md).
+
+`packaging/omarchy/` builds one zip that installs both Linux apps on Omarchy.
+
 ## Download and install
 
 Use the current downloads at **[thevamp.app](https://thevamp.app/#download)**.
@@ -164,6 +173,7 @@ of the public project. Local builds can use `--allow-dirty`.
 | --- | --- |
 | `Sources/` | Shared models, protocol, security, discovery, transport, UI, and active app source |
 | `MacClient/` | Vamp Control for macOS |
+| `vamp-control-linux/` | Vamp Control for Linux (client for Mac Vamp Sync hosts) |
 | `RemoteDesktopToolApps.xcodeproj/` | Maintained Host, Sync, Control iOS, and Terminal schemes |
 | `Configuration/` | Current application plists and entitlements |
 | `Tests/` | Shared unit and integration tests |

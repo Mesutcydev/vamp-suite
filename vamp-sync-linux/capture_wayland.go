@@ -377,6 +377,8 @@ func sessionUsesX11Desktop(backend captureBackend) bool {
 	return backend == nil || backend.Name() == string(backendX11)
 }
 
-func (h *host) usesX11Desktop() bool {
-	return sessionUsesX11Desktop(h.backend)
+// nativeDesktop reports whether the session talks to X11 or Hyprland directly.
+// Other Wayland desktops only offer the portal: a view-only desktop stream.
+func (h *host) nativeDesktop() bool {
+	return h.wayland || sessionUsesX11Desktop(h.backend)
 }

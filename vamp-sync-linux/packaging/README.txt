@@ -1,7 +1,7 @@
-Vamp Sync 0.1.0 for Linux
+Vamp Sync 0.3.2 for Linux
 
 Install on Debian 12, Ubuntu 24.04, or a newer compatible release using an
-active Xorg desktop. This archive contains amd64 (x86-64) and arm64 packages.
+active local X11 or Hyprland Wayland desktop. This archive contains amd64 (x86-64) and arm64 packages.
 Unzip the archive and run:
 
     ./install.sh
@@ -20,6 +20,7 @@ from the gear menu. Include the Linux distribution, desktop, iOS app build,
 approximate time, and steps to reproduce. The installed tester specification
 is at /usr/share/doc/vamp-sync-linux/TESTING.md.
 
-The Linux release supports X11. See the installed README for feature scope,
+The Linux release supports X11 and Hyprland Wayland (including multi-monitor
+streams, rotation metadata, clipboard sharing, and a StatusNotifier tray). See the installed README for feature scope,
 Tailscale setup, and optional clipboard and application launch support.
 The software is distributed under the Apache License 2.0.

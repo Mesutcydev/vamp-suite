@@ -162,10 +162,13 @@ func dimensions(g geometry, preset string) (int, int) {
 }
 
 func validCaptureGeometry(g geometry, preset string) (int, int, bool) {
-	if g.Width <= 0 || g.Height <= 0 || g.Width*g.Height > maxCapturePixels {
+	// Bound raw allocation and readback work. The native capture backends
+	// deliberately support up to a 4K-class source in this version.
+	srcW, srcH := g.pixelSize()
+	if srcW <= 0 || srcH <= 0 || srcW*srcH > maxCapturePixels {
 		return 0, 0, false
 	}
-	w, h := dimensions(g, preset)
+	w, h := dimensions(geometry{Width: srcW, Height: srcH}, preset)
 	if w == 0 || h == 0 {
 		return 0, 0, false
 	}
@@ -247,7 +250,7 @@ func startCaptureLoop(parent context.Context, opts captureLoopOptions) (*capture
 
 			emit := func(frame encodedFrame) error {
 				frame.width, frame.height = dstW, dstH
-				frame.sourceWidth, frame.sourceHeight = currentG.Width, currentG.Height
+				frame.sourceWidth, frame.sourceHeight = currentG.pixelSize()
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -290,32 +293,104 @@ func startCapture(parent context.Context, ffmpeg string, window uint32, g geomet
 }
 
 func startCaptureWithEncoder(parent context.Context, ffmpeg string, enc videoEncoder, window uint32, g geometry, preset string, active func() bool) (*capture, error) {
+	return startCaptureBackend(parent, ffmpeg, enc, false, window, g, preset, false, active)
+}
+
+// startCaptureBackend streams a display or window from the native X11 or
+// Hyprland desktop.
+func startCaptureBackend(parent context.Context, ffmpeg string, enc videoEncoder, wayland bool, window uint32, g geometry, preset string, showCursor bool, active func() bool) (*capture, error) {
 	return startCaptureLoop(parent, captureLoopOptions{
 		encoder: enc,
 		initial: g,
 		preset:  preset,
 		active:  active,
 		runGeneration: func(ctx context.Context, currentEnc videoEncoder, currentG geometry, dstW, dstH int, keyframeReq <-chan struct{}, emit func(encodedFrame) error) captureGenerationResult {
-			return runX11Generation(ctx, ffmpeg, currentEnc, window, currentG, dstW, dstH, active, keyframeReq, emit)
+			return runDesktopGeneration(ctx, ffmpeg, currentEnc, wayland, window, currentG, showCursor, dstW, dstH, active, keyframeReq, emit)
 		},
 	})
 }
 
-func runX11Generation(
+// currentBounds re-reads the geometry being captured. A display is found again
+// by its origin because geometry does not carry the display ID.
+func currentBounds(d desktopBackend, window uint32, g geometry) (geometry, error) {
+	if window != 0 {
+		return d.bounds(window)
+	}
+	displays, err := d.displays()
+	if err != nil {
+		return geometry{}, err
+	}
+	for _, info := range displays {
+		if info.Geometry.X == g.X && info.Geometry.Y == g.Y {
+			return info.Geometry, nil
+		}
+	}
+	return geometry{}, errX11
+}
+
+// framePump copies captured pictures to the encoder. On a static screen it
+// keeps the encoder idle instead of re-encoding an identical picture at 24 fps.
+// The H.264 parser only knows a frame is complete when the next one starts, so
+// the last picture is repeated once or it would never reach the client.
+type framePump struct{ pending bool }
+
+func (p *framePump) next(read func([]byte) error, encoder io.Writer, buffer []byte) error {
+	err := read(buffer)
+	if errors.Is(err, errFrameUnchanged) {
+		if !p.pending {
+			return nil
+		}
+		p.pending = false
+	} else if err != nil {
+		return err
+	} else {
+		p.pending = true
+	}
+	_, err = encoder.Write(buffer)
+	return err
+}
+
+func runDesktopGeneration(
 	parent context.Context,
 	ffmpeg string,
 	enc videoEncoder,
+	wayland bool,
 	window uint32,
 	g geometry,
+	showCursor bool,
 	dstW, dstH int,
 	active func() bool,
 	keyframeReq <-chan struct{},
 	emit func(encodedFrame) error,
 ) captureGenerationResult {
+	d, err := openCaptureBackend(wayland)
+	if err != nil {
+		return captureGenerationResult{err: err}
+	}
+	defer d.close()
+	resizedTo := func() (geometry, bool) {
+		current, err := currentBounds(d, window, g)
+		return current, err == nil && (current.Width != g.Width || current.Height != g.Height)
+	}
+	source, err := d.openCapture(window, g, showCursor)
+	if err != nil {
+		if current, changed := resizedTo(); changed {
+			return captureGenerationResult{resized: true, newBounds: current}
+		}
+		return captureGenerationResult{err: err}
+	}
+	defer source.release()
+	if w, h := g.pixelSize(); source.width != w || source.height != h {
+		// The compositor decides the buffer size. Restart with it so the
+		// output keeps the right aspect ratio.
+		g.PixelWidth, g.PixelHeight = source.width, source.height
+		return captureGenerationResult{resized: true, newBounds: g}
+	}
+
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, ffmpeg, enc.ffmpegArgs(g.Width, g.Height, dstW, dstH)...)
+	cmd := exec.CommandContext(ctx, ffmpeg, enc.ffmpegArgs(source.width, source.height, dstW, dstH)...)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return captureGenerationResult{err: err}
@@ -331,7 +406,6 @@ func runX11Generation(
 		return captureGenerationResult{err: err}
 	}
 
-	var resized atomic.Bool
 	var newBounds atomic.Pointer[geometry]
 	var kfTriggered atomic.Bool
 	var emitted atomic.Bool
@@ -351,47 +425,30 @@ func runX11Generation(
 	go func() {
 		defer close(captureDone)
 		defer input.Close()
-		d, err := openDesktop()
-		if err != nil {
-			return
-		}
-		defer d.close()
-		readPixels, release, err := d.pixels(window, g)
-		if err != nil {
-			if current, berr := d.bounds(window); berr == nil && (current.Width != g.Width || current.Height != g.Height) {
-				next := current
-				newBounds.Store(&next)
-				resized.Store(true)
-			}
-			return
-		}
-		defer release()
 		tick := time.NewTicker(time.Second / 24)
 		defer tick.Stop()
-		buffer := make([]byte, g.Width*g.Height*4)
-		for {
+		buffer := make([]byte, source.width*source.height*4)
+		var pump framePump
+		for count := 0; ; count++ {
 			if ctx.Err() != nil || !active() || !d.unlocked() {
 				return
 			}
-			current, err := d.bounds(window)
-			if err != nil {
-				return
-			}
-			if current.Width != g.Width || current.Height != g.Height {
-				next := current
-				newBounds.Store(&next)
-				resized.Store(true)
-				return
-			}
-			if readPixels(buffer) != nil {
-				if latest, berr := d.bounds(window); berr == nil && (latest.Width != g.Width || latest.Height != g.Height) {
-					next := latest
-					newBounds.Store(&next)
-					resized.Store(true)
+			// Displays change size rarely, so look once a second.
+			if window != 0 || count%24 == 0 {
+				current, err := currentBounds(d, window, g)
+				if err != nil {
+					return
 				}
-				return
+				if current.Width != g.Width || current.Height != g.Height {
+					newBounds.Store(&current)
+					return
+				}
 			}
-			if _, err := input.Write(buffer); err != nil {
+			err := pump.next(source.read, input, buffer)
+			if err != nil {
+				if latest, changed := resizedTo(); changed {
+					newBounds.Store(&latest)
+				}
 				return
 			}
 			select {
@@ -412,13 +469,12 @@ func runX11Generation(
 	<-kfDone
 
 	res := captureGenerationResult{
-		resized:  resized.Load(),
 		keyframe: kfTriggered.Load(),
 		emitted:  emitted.Load(),
 		err:      readErr,
 	}
 	if nb := newBounds.Load(); nb != nil {
-		res.newBounds = *nb
+		res.resized, res.newBounds = true, *nb
 	}
 	return res
 }

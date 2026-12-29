@@ -11,13 +11,21 @@ go vet ./...
 
 For the GTK panel smoke test, install the GUI dependencies in [the build guide](README.md) and run `xvfb-run -a /usr/bin/python3 desktop/test_panel.py`. The test checks the ready, approval, and streaming states and requires an exact fingerprint before enabling approval.
 
-For the Linux integration test, install `xvfb`, `xauth`, `openbox`, `xterm`, `xclip`, and FFmpeg in a disposable test environment:
+For the Linux X11 integration test, install `xvfb`, `xauth`, `openbox`, `xterm`, `xclip`, and FFmpeg in a disposable test environment:
 
 ```sh
 xvfb-run -a sh -ec 'openbox >/tmp/vamp-test-wm.log 2>&1 & VAMP_TEST_X11=1 go test -race ./...'
 ```
 
 This test exercises the real Linux X11 capture and XTEST backends, pairing with a synthetic device, secure control, app browsing, video, data-socket reattachment, and clipboard round trips. The disposable X server has no logind seat. Verify lock behavior on a real logged-in Xorg desktop.
+
+For the Hyprland Wayland integration tests, run from an unlocked local Hyprland session with FFmpeg, Python GTK 3, and `wl-clipboard` installed:
+
+```sh
+VAMP_TEST_WAYLAND=1 go test -run 'TestWayland(HostFlow|MultiDisplayFlow|RotatedDisplay)' -v -timeout 120s .
+```
+
+`TestWaylandHostFlow` opens and closes its own GTK window, drives a synthetic paired client through signed signaling and the encrypted data channel, and verifies Wayland desktop capture, display scale metadata, forced keyframes, virtual pointer movement, virtual-keyboard text, application inventory, window-target capture and input, focus isolation, scroll, clipboard round trips, and close requests. `TestWaylandMultiDisplayFlow` creates a temporary Hyprland headless output, checks multi-monitor layout and secondary wire streams, pointer mapping on the secondary display, and display switching. `TestWaylandRotatedDisplay` rotates a temporary headless output and checks upright logical/pixel dimensions, capture size, and pointer mapping. These tests move the real pointer, briefly focus windows, and add/remove temporary headless outputs; do not run them while using the desktop interactively.
 
 The fixtures in `testdata` contain a synthetic P-256-signed offer encoded by the existing Swift signaling models and an application-list control packet generated with CryptoKit. The fixture key and payload are public test values.
 
@@ -30,7 +38,8 @@ Test the current Vamp Control and Vamp Stream builds on an iPhone and iPad. Reco
 | LAN discovery | Start with `--discover`; find the Linux host, confirm the fingerprint and connect. Add the same host manually and repeat after restarting the client. |
 | Tailscale | Connect by private IPv4 with both devices on the same tailnet. Disconnect Tailscale and confirm the private address becomes unreachable. |
 | Pairing | Compare both fingerprints. A mistyped fingerprint and a denial must leave video and input unavailable. Correct approval allows the session. Restart the host, reconnect, revoke, and check that a new approval is required. |
-| Desktop | From Control, confirm the first frame and full desktop geometry. Test a tap at each edge, physical keyboard, scroll, drag, relative pointer, rotation, and quality change. Compare text and key behavior with the Linux keyboard layout. |
+| Desktop | From Control, confirm the first frame and full desktop geometry. Test a tap at each edge, physical keyboard, scroll, drag, relative pointer, rotation, multi-monitor selection, Show All Displays secondary thumbnails, and quality change. Compare text and key behavior with the Linux keyboard layout. On Hyprland Wayland, verify the pointer is drawn locally (cursorless capture), drag/scroll work, a forced keyframe clears a stalled decoder, and locking the session ends the stream. |
+| Legacy compatibility | Only with `--allow-legacy-clients`: connect an older client that sends a plaintext session token; confirm default-sealed-only rejects it and the opt-in accepts it after the normal fingerprint approval. |
 | App windows | From Stream, check that the app browser loads before capture. Select a window, cover it locally with a second app, and verify that the second app never appears in the stream or receives remote input. Switch windows, resize, return to original proportions, then close the selected window. Return to the app list and verify that capture stops. Add an app with `--app`, confirm it appears while closed, and launch it from Stream. |
 | Clipboard | Enable `--clipboard`, copy short Unicode text in both directions, and repeat while disabled and while locked. Clipboard changes must stop when the opt-in or desktop is unavailable. |
 | View Only | Repeat a desktop and app session without `--control`. Viewing and switching work. Pointer, keyboard, app activation, resize, and close commands are blocked. |

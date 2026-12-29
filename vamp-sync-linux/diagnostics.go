@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.3.2"
 
 const breadcrumbLimit = 512
 

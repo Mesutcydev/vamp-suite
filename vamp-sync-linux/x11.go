@@ -1,7 +1,7 @@
 package main
 
 /*
-#cgo pkg-config: x11 x11-xcb xcb xcb-composite xcb-xtest xcb-screensaver
+#cgo pkg-config: x11 x11-xcb xcb xcb-composite xcb-xtest xcb-screensaver xfixes
 #include "x11.h"
 #include <stdlib.h>
 */
@@ -23,7 +23,6 @@ var errX11 = errors.New("X11 operation failed")
 var initX11 = sync.OnceValue(func() bool { return C.vamp_init_x11() == 1 })
 
 type xDesktop struct{ display *C.Display }
-type geometry struct{ X, Y, Width, Height int }
 
 func openDesktop() (*xDesktop, error) {
 	if !initX11() {
@@ -45,7 +44,7 @@ func (d *xDesktop) bounds(window uint32) (geometry, error) {
 	if C.vamp_geometry_for(d.display, C.Window(window), &g) == 0 {
 		return geometry{}, errX11
 	}
-	return geometry{int(g.x), int(g.y), int(g.width), int(g.height)}, nil
+	return geometry{X: int(g.x), Y: int(g.y), Width: int(g.width), Height: int(g.height)}, nil
 }
 
 func (d *xDesktop) windows() ([]application, error) {
@@ -77,7 +76,7 @@ func (d *xDesktop) windowTitle(id uint32) string {
 	return strings.TrimSpace(strings.ToValidUTF8(string(bytes.ReplaceAll(buffer[:length], []byte{0}, nil)), "�"))
 }
 
-type inputState struct {
+type x11Input struct {
 	d                *xDesktop
 	keys             map[int][]int
 	keyRefs          map[int]int
@@ -97,6 +96,13 @@ var macKeys = map[uint16]string{
 	103: "F11", 109: "F10", 111: "F12", 115: "Home", 116: "Page_Up", 117: "Delete",
 	118: "F4", 119: "End", 120: "F2", 121: "Page_Down", 122: "F1",
 	123: "Left", 124: "Right", 125: "Down", 126: "Up",
+	10: "section", 52: "KP_Enter", 54: "Control_L", 57: "Caps_Lock",
+	64: "F17", 65: "KP_Decimal", 67: "KP_Multiply", 69: "KP_Add",
+	71: "Clear", 75: "KP_Divide", 76: "KP_Enter", 78: "KP_Subtract",
+	79: "F18", 80: "F19", 81: "KP_Equal", 82: "KP_0", 83: "KP_1",
+	84: "KP_2", 85: "KP_3", 86: "KP_4", 87: "KP_5", 88: "KP_6",
+	89: "KP_7", 91: "KP_8", 92: "KP_9", 93: "F16", 94: "F13", 95: "F14",
+	105: "F13", 106: "F16", 107: "F14", 110: "Menu", 113: "F15", 114: "Insert",
 }
 
 var asciiSymbols = map[rune]string{
@@ -109,19 +115,19 @@ var asciiSymbols = map[rune]string{
 	'\n': "Return", '\t': "Tab",
 }
 
-func (s *inputState) keycode(symbol string) int {
+func (s *x11Input) keycode(symbol string) int {
 	name := C.CString(symbol)
 	defer C.free(unsafe.Pointer(name))
 	return int(C.vamp_keycode(s.d.display, name))
 }
 
-func (s *inputState) keyLevel(code int, symbol string) int {
+func (s *x11Input) keyLevel(code int, symbol string) int {
 	name := C.CString(symbol)
 	defer C.free(unsafe.Pointer(name))
 	return int(C.vamp_key_level(s.d.display, C.int(code), name))
 }
 
-func (s *inputState) key(window uint32, code int, down bool) bool {
+func (s *x11Input) key(window uint32, code int, down bool) bool {
 	return C.vamp_key(s.d.display, C.Window(window), C.int(code), cBool(down)) != 0
 }
 
@@ -132,18 +138,16 @@ func cBool(value bool) C.int {
 	return 0
 }
 
-func (s *inputState) button(window uint32, button int, down bool) bool {
+func (s *x11Input) button(window uint32, button int, down bool) bool {
 	return C.vamp_button(s.d.display, C.Window(window), C.int(button), cBool(down)) != 0
 }
 
-func (s *inputState) release() {
-	if s.d != nil {
-		for code := range s.keyRefs {
-			s.key(0, code, false)
-		}
-		for button := range s.buttons {
-			s.button(0, button, false)
-		}
+func (s *x11Input) release() {
+	for code := range s.keyRefs {
+		s.key(0, code, false)
+	}
+	for button := range s.buttons {
+		s.button(0, button, false)
 	}
 	clear(s.keys)
 	clear(s.keyRefs)
@@ -151,7 +155,7 @@ func (s *inputState) release() {
 	s.scrollX, s.scrollY = 0, 0
 }
 
-func (s *inputState) releaseKeys(codes []int) {
+func (s *x11Input) releaseKeys(codes []int) {
 	for _, code := range codes {
 		s.keyRefs[code]--
 		if s.keyRefs[code] == 0 {
@@ -161,7 +165,7 @@ func (s *inputState) releaseKeys(codes []int) {
 	}
 }
 
-func (s *inputState) pressKeys(window uint32, codes []int) ([]int, error) {
+func (s *x11Input) pressKeys(window uint32, codes []int) ([]int, error) {
 	pressed := make([]int, 0, len(codes))
 	for _, code := range codes {
 		if code == 0 || (s.keyRefs[code] == 0 && !s.key(window, code, true)) {
@@ -176,7 +180,7 @@ func (s *inputState) pressKeys(window uint32, codes []int) ([]int, error) {
 
 type point struct{ X, Y float64 }
 
-func (s *inputState) move(window uint32, g geometry, p point, absolute bool) error {
+func (s *x11Input) move(window uint32, g geometry, p point, absolute bool) error {
 	if math.Abs(p.X) > 32767 || math.Abs(p.Y) > 32767 ||
 		(absolute && (p.X < 0 || p.Y < 0 || p.X >= float64(g.Width) || p.Y >= float64(g.Height))) ||
 		C.vamp_move(s.d.display, C.Window(window), C.int(p.X), C.int(p.Y), cBool(!absolute)) == 0 {
@@ -185,7 +189,7 @@ func (s *inputState) move(window uint32, g geometry, p point, absolute bool) err
 	return nil
 }
 
-func (s *inputState) inject(window uint32, g geometry, session, display string, body []byte) error {
+func (s *x11Input) inject(window uint32, g geometry, session, display string, body []byte) error {
 	var request struct {
 		SessionID string
 		Command   map[string]map[string]json.RawMessage
@@ -254,7 +258,7 @@ func (s *inputState) inject(window uint32, g geometry, session, display string, 
 				DeltaX, DeltaY float64
 				IsPrecise      bool
 			}
-			if json.Unmarshal(raw, &delta) != nil || math.Abs(delta.DeltaX) > 1000 || math.Abs(delta.DeltaY) > 1000 {
+			if json.Unmarshal(raw, &delta) != nil || math.Abs(delta.DeltaX) > maxInputScrollDelta || math.Abs(delta.DeltaY) > maxInputScrollDelta {
 				return invalidWire
 			}
 			divisor := 1.0
@@ -315,7 +319,7 @@ func (s *inputState) inject(window uint32, g geometry, session, display string, 
 			s.keys[code] = pressed
 		case "text":
 			var message struct{ Text string }
-			if json.Unmarshal(raw, &message) != nil || len(message.Text) > 256 {
+			if json.Unmarshal(raw, &message) != nil || len(message.Text) > maxInputTextBytes {
 				return invalidWire
 			}
 			var chords [][]int
@@ -383,4 +387,38 @@ func (d *xDesktop) requestClose(window uint32) bool {
 
 func (d *xDesktop) resize(window uint32, w, h int) bool {
 	return C.vamp_resize(d.display, C.Window(window), C.int(w), C.int(h)) != 0
+}
+
+func (d *xDesktop) displays() ([]displayInfo, error) {
+	g, err := d.bounds(0)
+	if err != nil {
+		return nil, err
+	}
+	g.X, g.Y = 0, 0
+	return []displayInfo{{ID: desktopID, Name: "Linux Desktop", Geometry: g, Primary: true}}, nil
+}
+
+func (d *xDesktop) newInput() inputBackend {
+	return &x11Input{d: d, keys: map[int][]int{}, keyRefs: map[int]int{}, buttons: map[int]bool{}}
+}
+
+func (d *xDesktop) openCapture(window uint32, g geometry, showCursor bool) (captureSource, error) {
+	read, release, err := d.pixels(window, g)
+	if err != nil {
+		return captureSource{}, err
+	}
+	w, h := g.pixelSize()
+	if showCursor {
+		base := read
+		read = func(buffer []byte) error {
+			if err := base(buffer); err != nil {
+				return err
+			}
+			if len(buffer) >= w*h*4 {
+				C.vamp_draw_cursor(d.display, C.int(g.X), C.int(g.Y), C.int(w), C.int(h), unsafe.Pointer(&buffer[0]))
+			}
+			return nil
+		}
+	}
+	return captureSource{width: w, height: h, read: read, release: release}, nil
 }
