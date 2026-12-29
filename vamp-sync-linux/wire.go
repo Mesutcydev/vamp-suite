@@ -194,7 +194,7 @@ func verifySignal(raw []byte, host peer) (signalEnvelope, error) {
 		return m.Envelope, invalidWire
 	}
 	e := m.Envelope
-	if m.Minimum != 1 || e.Version != 1 || e.SentAt == 0 || e.Sender.Role != "client" ||
+	if m.Minimum < 1 || m.Minimum > 2 || e.Version < 1 || e.SentAt == 0 || e.Sender.Role != "client" ||
 		!uuidPattern.MatchString(e.ID) || !uuidPattern.MatchString(e.SessionID) ||
 		!uuidPattern.MatchString(e.Sender.ID) || e.Sender.Fingerprint != fingerprint(m.Key) ||
 		(e.Recipient != nil && (!sameID(e.Recipient.ID, host.ID) || e.Recipient.Role != "host")) {
@@ -232,7 +232,7 @@ func (i identity) signed(session, kind string, payload any) ([]byte, error) {
 	message := fields{
 		"minimumProtocolVersion": 1,
 		"envelope": fields{
-			"id": uuid(), "protocolVersion": 1, "sentAt": wireTime(), "sessionID": session,
+			"id": uuid(), "protocolVersion": 2, "sentAt": wireTime(), "sessionID": session,
 			"sender": i.peer, "event": fields{kind: fields{"_0": payload}},
 		},
 	}

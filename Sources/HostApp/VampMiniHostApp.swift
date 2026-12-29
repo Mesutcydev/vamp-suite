@@ -979,6 +979,7 @@ private struct VampSyncCompanionPopover: View {
             }
             VampSyncMenuDivider()
             if state != .ready { statusRow }
+            if let device = sessionCoordinator.refusedOlderAppDevice { olderAppRow(device: device) }
             fileTransferStatusSection
             infoRows
             VampSyncMenuDivider()
@@ -1232,6 +1233,18 @@ private struct VampSyncCompanionPopover: View {
         .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
         .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
         .frame(minHeight: 28)
+    }
+
+    /// An app from before the signed key exchange can only show a generic error, so the Mac says
+    /// what to do. Goes away once a device connects.
+    private func olderAppRow(device: String) -> some View {
+        Text("\(device) couldn’t connect because its app is too old. Update Vamp Control or App Stream on it, then connect again.")
+            .font(VampSyncMenuFont.text(12))
+            .foregroundStyle(VampSyncMenuPalette(colorScheme: colorScheme).attentionInk)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, VampSyncMenuMetrics.rowPaddingV)
+            .padding(.horizontal, VampSyncMenuMetrics.rowPaddingH)
     }
 
     @ViewBuilder private var statusAction: some View {

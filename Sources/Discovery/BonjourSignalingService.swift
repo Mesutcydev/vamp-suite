@@ -515,6 +515,10 @@ public final class BonjourSignalingService: @unchecked Sendable {
                         // exact wire payload BEFORE normalizing any sender metadata fields.
                         if decodedMessage.minimumProtocolVersion > RemoteDesktopConstants.protocolVersion {
                             self.logger.warning("Rejected message requiring protocol v\(decodedMessage.minimumProtocolVersion), we support v\(RemoteDesktopConstants.protocolVersion)")
+                            // Waiting cannot help: say so now instead of timing out.
+                            if self.lock.withLock({ conn === self.clientConnection }) {
+                                self.messageContinuation?.finish(throwing: SignalingError.newerAppRequired)
+                            }
                         } else if !self.verifySignalingMessage(decodedMessage) {
                             self.logger.warning("Rejected signaling message due to signature verification failure")
                         } else if !self.shouldAcceptMessage(decodedMessage) {
@@ -679,7 +683,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
         let sender = localPeer ?? SignalingPeer(id: UUID(), role: .host)
         let busy = HostBusyMessage(hostID: sender.id, activeSessionID: nil, retryAfter: 5)
         let reply = VersionedSignalingMessage(envelope: SignalingEnvelope(
-            protocolVersion: 1,
+            protocolVersion: RemoteDesktopConstants.protocolVersion,
             sessionID: envelope.sessionID,
             sender: sender,
             recipient: envelope.sender,
@@ -745,7 +749,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
         guard isAcceptedConnection, envelope.sender.role == .client else { return }
         guard let bundle = makeHostKeyBundle(nonce: request.nonce),
               let signed = try? signMessageIfNeeded(VersionedSignalingMessage(envelope: SignalingEnvelope(
-                  protocolVersion: 1,
+                  protocolVersion: RemoteDesktopConstants.protocolVersion,
                   sessionID: envelope.sessionID,
                   sender: localPeer ?? SignalingPeer(id: UUID(), role: .host),
                   recipient: envelope.sender,
@@ -908,6 +912,8 @@ public final class BonjourSignalingService: @unchecked Sendable {
         case encodingFailed
         case tlsConfigurationInvalid
         case missingSigningIdentity
+        /// The other side only speaks a newer protocol than this app.
+        case newerAppRequired
 
         public var errorDescription: String? {
             switch self {
@@ -917,6 +923,7 @@ public final class BonjourSignalingService: @unchecked Sendable {
             case .encodingFailed: return "Failed to encode signaling message."
             case .tlsConfigurationInvalid: return "TLS is required but no valid PIN was configured."
             case .missingSigningIdentity: return "Signed signaling is enabled but no identity key is configured."
+            case .newerAppRequired: return "This app is too old for the other device. Update it, then try again."
             }
         }
     }
@@ -970,7 +977,7 @@ extension BonjourSignalingService: SessionCoordinatorSignaling {
 
     public func sendHello(_ message: HelloMessage, to host: HostIdentity) async throws {
         let envelope = SignalingEnvelope(
-            protocolVersion: 1,
+            protocolVersion: RemoteDesktopConstants.protocolVersion,
             sessionID: nil,
             sender: SignalingPeer(id: UUID(), role: .client),
             event: .offer(SessionOfferMessage(sessionID: UUID(), sdp: "", qualityPreset: .balanced))
@@ -983,7 +990,7 @@ extension BonjourSignalingService: SessionCoordinatorSignaling {
 
     public func sendOffer(_ message: SessionOfferMessage, to host: HostIdentity) async throws {
         let envelope = SignalingEnvelope(
-            protocolVersion: 1,
+            protocolVersion: RemoteDesktopConstants.protocolVersion,
             sessionID: message.sessionID,
             sender: localPeer ?? SignalingPeer(id: UUID(), role: .client),
             event: .offer(message)
@@ -993,7 +1000,7 @@ extension BonjourSignalingService: SessionCoordinatorSignaling {
 
     public func sendAnswer(_ message: SessionAnswerMessage, to client: ClientIdentity) async throws {
         let envelope = SignalingEnvelope(
-            protocolVersion: 1,
+            protocolVersion: RemoteDesktopConstants.protocolVersion,
             sessionID: message.sessionID,
             sender: localPeer ?? SignalingPeer(id: UUID(), role: .host),
             event: .answer(message)
@@ -1003,7 +1010,7 @@ extension BonjourSignalingService: SessionCoordinatorSignaling {
 
     public func sendCandidate(_ message: ICECandidateMessage) async throws {
         let envelope = SignalingEnvelope(
-            protocolVersion: 1,
+            protocolVersion: RemoteDesktopConstants.protocolVersion,
             sessionID: message.sessionID,
             sender: localPeer ?? SignalingPeer(id: UUID(), role: .host),
             event: .iceCandidate(message)

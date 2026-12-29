@@ -8,7 +8,7 @@ final class AnnotationOverlayStore: ObservableObject {
         case highlight
         case erase
 
-        var title: String {
+        var title: LocalizedStringKey {
             switch self {
             case .draw:
                 return "Draw"
@@ -114,44 +114,17 @@ struct AnnotationCanvasOverlay: View {
                 }
         )
         .overlay(alignment: .bottom) {
-            HStack(spacing: 8) {
+            // The same bar as a streamed app's, with the pens in the capsule.
+            AppStreamChromePill(onHide: { store.isVisible = false }) {
+            } content: {
                 ForEach(AnnotationOverlayStore.Tool.allCases, id: \.self) { tool in
-                    Button {
+                    AppStreamChromeButton(title: tool.title, systemName: tool.icon, isActive: store.selectedTool == tool) {
                         store.selectedTool = tool
-                    } label: {
-                        Image(systemName: tool.icon)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(
-                                (store.selectedTool == tool ? Color.orange : Color.black.opacity(0.65)),
-                                in: Circle()
-                            )
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(tool.title)
-                    .accessibilityAddTraits(store.selectedTool == tool ? .isSelected : [])
                 }
-                Button("Clear") {
-                    store.clear()
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .background(.black.opacity(0.65), in: Capsule())
-                .buttonStyle(.plain)
-
-                Button("Done") {
-                    store.isVisible = false
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .background(Color.white, in: Capsule())
-                .buttonStyle(.plain)
+                AppStreamChromeButton(title: "Clear", systemName: "trash") { store.clear() }
+            } trailing: {
+                AppStreamChromeButton(title: "Done", systemName: "checkmark", isRound: true) { store.isVisible = false }
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 20)

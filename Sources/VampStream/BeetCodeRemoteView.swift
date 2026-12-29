@@ -74,6 +74,7 @@ struct BeetCodeRemoteView: View {
     @State private var isRefreshing = false
     @State private var refreshError: String?
     @State private var selectedDisplayID: UInt32?
+    @State private var bottomInset: CGFloat = 0
     @State private var showsGestureHelp = false
     @State private var controlsHidden = false
     @StateObject private var annotationStore = AnnotationOverlayStore()
@@ -177,6 +178,7 @@ struct BeetCodeRemoteView: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
+        .onBottomInsetChange { bottomInset = $0 }
         .onAppear { registerActiveTransport() }
         .onDisappear { ActiveTransportRegistry.shared.unregister(id: transportRegistrationID) }
         .task(id: streamTaskID) {
@@ -364,7 +366,7 @@ struct BeetCodeRemoteView: View {
                 // for the unobstructed area's shape, never the full screen's, so the app's
                 // own bottom toolbar can never end up underneath the deck.
                 let videoArea = videoViewport(
-                    in: proxy.size, safeAreaBottom: proxy.safeAreaInsets.bottom)
+                    in: proxy.size)
                 let placement = picturePlacement(in: videoArea)
                 let picture = CGSize(width: placement.size.width, height: placement.size.height)
                 ZStack(alignment: .top) {
@@ -480,8 +482,6 @@ struct BeetCodeRemoteView: View {
                     if AppStreamVideoHealth.needsRecovery(lastDecodedAt: renderer.lastDecodedAt,
                         startedAt: videoStartedAt, now: videoHealthCheckTime), renderer.lastError == nil {
                         AppStreamVideoRecoveryBar { restartStream() }
-                            .padding(.horizontal, AppSpacing.xs)
-                            .padding(.top, AppSpacing.xs)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -500,28 +500,19 @@ struct BeetCodeRemoteView: View {
                             }
                             if let notice = sizingNotice, !notice.isEmpty {
                                 Text(notice)
-                                    .font(.caption)
-                                    .foregroundStyle(.white)
-                                    .multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.horizontal, AppSpacing.sm)
-                                    .padding(.vertical, AppSpacing.xs)
-                                    .background(
-                                        .regularMaterial,
-                                        in: RoundedRectangle(cornerRadius: PR.r8, style: .continuous))
-                                    .padding(.horizontal, AppSpacing.md)
+                                    .appStreamNotice()
                                     .accessibilityLabel("Stream notice: \(notice)")
                             }
                         }
                         .padding(
                             .bottom,
-                            AppStreamChromeBar.reservedBand(safeAreaBottom: proxy.safeAreaInsets.bottom) + AppSpacing.xs)
+                            AppStreamChromeBar.reservedBand(safeAreaBottom: bottomInset) + AppSpacing.xs)
                         .allowsHitTesting(false)
                     }
                 }
                 .overlay(alignment: .bottom) {
                     if !keyboardActive && !annotationStore.isVisible {
-                        classicBottomChrome(bottomInset: proxy.safeAreaInsets.bottom)
+                        classicBottomChrome
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -540,7 +531,13 @@ struct BeetCodeRemoteView: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     if viewportZoom > defaultViewportZoom + 0.05 || viewportOffset != .zero {
-                        zoomResetChip()
+                        AppStreamZoomResetButton(zoom: viewportZoom) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.86)) {
+                                resetViewportZoom()
+                            }
+                        }
+                        .padding(.top, 8)
+                        .padding(.trailing, AppStreamChromeBar.edgeInset)
                     }
                 }
                 .onAppear {
@@ -549,7 +546,7 @@ struct BeetCodeRemoteView: View {
                 }
                 .onChangeCompat(of: proxy.size) { newSize in
                     let area = videoViewport(
-                        in: newSize, safeAreaBottom: proxy.safeAreaInsets.bottom)
+                        in: newSize)
                     let fitted = picturePlacement(in: area).size
                     let fittedSize = CGSize(width: fitted.width, height: fitted.height)
                     configureInput(viewSize: fittedSize)
@@ -578,76 +575,46 @@ struct BeetCodeRemoteView: View {
     /// its options.
     @ViewBuilder
     private var streamOptionsMenu: some View {
-        Section("View on this device") {
-            Button("Fit window", systemImage: "arrow.down.right.and.arrow.up.left") {
-                if input.dragLocked { input.toggleDragLockCurrentPointer() }
-                resetViewportZoom()
-                adjustsViewport = false
-            }
-            Button("Larger text (2×)", systemImage: "plus.magnifyingglass") {
-                if input.dragLocked { input.toggleDragLockCurrentPointer() }
-                viewportZoom = 2
-                viewportOffset = .zero
-                adjustsViewport = true
-            }
-            if RemotePictureInPictureController.isSupported {
-                Button(
-                    pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture",
-                    systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
-                ) {
-                    AppHaptics.selection()
-                    pictureInPicture.toggle()
+        AppStreamPictureActions(pictureInPicture: pictureInPicture, onFit: {
+            if input.dragLocked { input.toggleDragLockCurrentPointer() }
+            resetViewportZoom()
+            adjustsViewport = false
+        }, onZoom: {
+            if input.dragLocked { input.toggleDragLockCurrentPointer() }
+            viewportZoom = 2
+            viewportOffset = .zero
+            adjustsViewport = true
+        })
+        Section {
+            Button("Hide controls", systemImage: "chevron.down") { setControlsHidden(true) }
+            // Named for the outcome, like the Sync path's picker, with the resolution
+            // kept as secondary detail so nothing is lost. "Resolution" asked the user
+            // to reason about pixels; every other quality control in the app does not.
+            Picker(selection: $resolution) {
+                ForEach(StreamResolution.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
                 }
-                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+            } label: {
+                Label("Picture quality", systemImage: "sparkles.tv")
             }
+            .pickerStyle(.menu)
         }
-        // Named for the outcome, like the Sync path's picker, with the resolution
-        // kept as secondary detail so nothing is lost. "Resolution" asked the user
-        // to reason about pixels; every other quality control in the app does not.
-        Picker("Picture quality", selection: $resolution) {
-            ForEach(StreamResolution.allCases) { option in
-                Text(option.title).tag(option.rawValue)
+        Section {
+            if input.dragLocked {
+                Button("Release drag lock", systemImage: "lock.open") { input.toggleDragLockCurrentPointer() }
             }
-        }
-        Button("Gesture help", systemImage: "hand.draw") { showsGestureHelp = true }
-        if bluetoothInput.isMouseConnected || bluetoothInput.isKeyboardConnected {
-            Button("Bluetooth input", systemImage: "mouse") { showsBluetoothStatus = true }
-        }
-        if input.dragLocked {
-            Button("Release drag lock", systemImage: "lock.open") { input.toggleDragLockCurrentPointer() }
-        }
-        // The Sync path has always offered a manual restart; here the only way to
-        // recover a stuttering stream was to wait for the automatic recovery bar to
-        // decide the video had stalled, or to leave and reopen the app.
-        Button("Refresh video", systemImage: "arrow.clockwise") { restartStream() }
-        Divider()
-        Button("Disconnect from Mac", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: onClose)
-    }
-
-    /// Floating reset for the local zoom/pan, drawn like the Assistant surface's floating
-    /// pills. The bar owns every primary control; this appears only while the picture is
-    /// magnified or panned.
-    private func zoomResetChip() -> some View {
-        Button {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.86)) {
-                resetViewportZoom()
+            if bluetoothInput.isMouseConnected || bluetoothInput.isKeyboardConnected {
+                Button("Bluetooth input", systemImage: "computermouse") { showsBluetoothStatus = true }
             }
-        } label: {
-            Text("1×")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .background(Color.black.opacity(0.30), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
-                .frame(minWidth: AppHostMetrics.iconControlTarget, minHeight: AppHostMetrics.iconControlTarget)
-                .contentShape(Rectangle())
+            Button("Gesture help", systemImage: "hand.draw") { showsGestureHelp = true }
+            // The Sync path has always offered a manual restart; here the only way to
+            // recover a stuttering stream was to wait for the automatic recovery bar to
+            // decide the video had stalled, or to leave and reopen the app.
+            Button("Refresh video", systemImage: "arrow.clockwise") { restartStream() }
         }
-        .buttonStyle(.plain)
-        .padding(.top, AppSpacing.xs)
-        .padding(.trailing, 14)
-        .accessibilityLabel("Reset zoom")
-        .accessibilityValue("Currently zoomed to \(Int(viewportZoom * 100)) percent")
+        Section {
+            Button("Disconnect from Mac", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: onClose)
+        }
     }
 
     /// The bottom control deck, drawn as the Vamp Assistant control bar: a machined pearl
@@ -655,144 +622,86 @@ struct BeetCodeRemoteView: View {
     /// adjust view, window sizing, options, divider, hide — so an Assistant stream and the
     /// Assistant app itself stop looking like two different products.
     @ViewBuilder
-    private func classicBottomChrome(bottomInset: CGFloat) -> some View {
-        if controlsHidden {
-            AppStreamChromeRevealButton(bottomInset: max(bottomInset, AppStreamChromeBar.bottomFloor)) {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                    controlsHidden = false
-                }
+    private var classicBottomChrome: some View {
+        Group {
+            if controlsHidden {
+                AppStreamChromeRevealButton { setControlsHidden(false) }
+                    .transition(.opacity)
+            } else {
+                classicChromePill
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .sheet(isPresented: $showsGestureHelp) { AppStreamGestureHelpView() }
             }
-        } else {
-            classicChromePill
-                .padding(.horizontal, AppStreamChromeBar.edgeInset)
-                .padding(.bottom, max(bottomInset, AppStreamChromeBar.bottomFloor) + AppStreamChromeBar.bottomMargin)
-                .sheet(isPresented: $showsGestureHelp) { AppStreamGestureHelpView() }
+        }
+        .padding(.horizontal, AppStreamChromeBar.edgeInset)
+        .padding(.bottom, AppStreamChromeBar.bottomGap(safeAreaBottom: bottomInset))
+    }
+
+    private func setControlsHidden(_ hidden: Bool) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
+            if hidden {
+                keyboardActive = false
+                annotationStore.isVisible = false
+            }
+            controlsHidden = hidden
         }
     }
 
     private var classicChromePill: some View {
-        AppStreamChromePill {
-            if onChooseApplication != nil {
-                AppStreamChromeButton(
-                    systemName: "square.grid.2x2",
-                    accessibilityLabel: "Apps",
-                    accessibilityValue: "Back to the application list"
-                ) {
-                    onChooseApplication?()
-                }
+        AppStreamChromePill(onHide: { setControlsHidden(true) }) {
+            if let onChooseApplication {
+                AppStreamChromeButton(title: "Apps", systemName: "square.grid.2x2", isRound: true,
+                                      accessibilityValue: "Back to the application list", action: onChooseApplication)
             }
-
-            AppStreamChromeButton(
-                systemName: annotationStore.isVisible ? "pencil.slash" : "pencil.tip",
-                isActive: annotationStore.isVisible,
-                accessibilityLabel: "Markup",
-                accessibilityValue: annotationStore.isVisible ? "On" : "Off"
-            ) {
-                annotationStore.isVisible.toggle()
-            }
-
-            AppStreamChromeButton(
-                systemName: keyboardActive ? "keyboard.chevron.compact.down" : "keyboard",
-                isActive: keyboardActive,
-                accessibilityLabel: keyboardActive ? "Hide remote keyboard" : "Show remote keyboard",
-                accessibilityValue: keyboardActive ? "Visible" : "Hidden"
-            ) {
+        } content: {
+            AppStreamChromeButton(title: "Keyboard", systemName: "keyboard", isActive: keyboardActive,
+                                  accessibilityLabel: keyboardActive ? "Hide remote keyboard" : "Show remote keyboard") {
                 if !keyboardActive, isTerminalApplication { input.focusTerminal() }
                 keyboardActive.toggle()
             }
-
-            AppStreamChromeButton(
-                systemName: adjustsViewport ? "checkmark" : "viewfinder",
-                isActive: adjustsViewport,
-                accessibilityLabel: adjustsViewport ? "Done adjusting" : "Adjust view",
-                accessibilityValue: adjustsViewport ? "Adjusting" : "Controlling"
-            ) {
+            AppStreamChromeButton(title: "Markup", systemName: "pencil.tip", isActive: annotationStore.isVisible) {
+                annotationStore.isVisible.toggle()
+            }
+            AppStreamChromeButton(title: adjustsViewport ? "Done" : "Adjust",
+                                  systemName: adjustsViewport ? "checkmark" : "viewfinder", isActive: adjustsViewport,
+                                  accessibilityLabel: adjustsViewport ? "Done adjusting" : "Adjust view",
+                                  accessibilityValue: adjustsViewport ? "Adjusting" : "Controlling") {
                 if input.dragLocked { input.toggleDragLockCurrentPointer() }
                 adjustsViewport.toggle()
             }
-
-            if windowID == nil, let displays = session.status.displays, displays.count > 1 {
-                AppStreamChromeMenu(
-                    systemName: "display.2",
-                    accessibilityLabel: "Switch display"
-                ) {
-                    ForEach(displays) { display in
-                        Button {
-                            selectedDisplayID = display.id
-                        } label: {
-                            if selectedDisplayID == display.id {
-                                Label(display.name, systemImage: "checkmark")
-                            } else {
-                                Text(display.name)
-                            }
-                        }
-                    }
-                }
-            }
-
             if windowID != nil {
-                // Window streams share the Sync deck's sizing control: the Mac window shape is
-                // what this button is about, and "Fit window" now lives only on the 1× chip so
-                // the same action is not offered three times over.
-                AppStreamChromeMenu(
-                    systemName: "aspectratio",
-                    isDimmed: onAdaptiveSizing == nil,
-                    accessibilityLabel: "Mac window sizing"
-                ) {
-                    Button("Adaptive resize", systemImage: "rectangle.arrowtriangle.2.inward") {
-                        onAdaptiveSizing?()
-                    }
-                    Button("Original Size", systemImage: "arrow.up.left.and.arrow.down.right") {
-                        onOriginalSizing?()
-                    }
+                // The Assistant does not report which size is in use, so these stay plain actions.
+                AppStreamChromeMenu(title: "Size", systemName: "aspectratio", accessibilityLabel: "Mac window sizing") {
+                    Button("Adaptive resize", systemImage: "rectangle.arrowtriangle.2.inward") { onAdaptiveSizing?() }
+                        .disabled(onAdaptiveSizing == nil)
+                    Button("Original Size", systemImage: "arrow.up.left.and.arrow.down.right") { onOriginalSizing?() }
+                        .disabled(onOriginalSizing == nil)
                 }
             } else {
-                AppStreamChromeMenu(
-                    systemName: fillScreen
-                        ? "rectangle.arrowtriangle.2.outward"
-                        : "rectangle.arrowtriangle.2.inward",
-                    isActive: fillScreen,
-                    accessibilityLabel: "Remote display sizing",
-                    accessibilityValue: fillScreen ? "Fill Screen" : "Fit Display"
-                ) {
-                    Button {
-                        fillScreen = false
-                        input.setFillScreen(false)
+                AppStreamChromeMenu(title: "Display", systemName: "display", accessibilityLabel: "Remote display sizing",
+                                    accessibilityValue: fillScreen ? "Fill Screen" : "Fit Display") {
+                    Picker("Remote display sizing", selection: Binding(get: { fillScreen }, set: { fills in
+                        fillScreen = fills
+                        input.setFillScreen(fills)
                         resetViewportZoom()
-                    } label: {
-                        Label("Fit Display", systemImage: fillScreen ? "rectangle.arrowtriangle.2.inward" : "checkmark")
+                    })) {
+                        Label("Fit Display", systemImage: "rectangle.arrowtriangle.2.inward").tag(false)
+                        Label("Fill Screen", systemImage: "rectangle.arrowtriangle.2.outward").tag(true)
                     }
-                    Button {
-                        fillScreen = true
-                        input.setFillScreen(true)
-                        resetViewportZoom()
-                    } label: {
-                        Label("Fill Screen", systemImage: fillScreen ? "checkmark" : "rectangle.arrowtriangle.2.outward")
+                    .pickerStyle(.inline)
+                    if let displays = session.status.displays, displays.count > 1 {
+                        Picker("Switch display", selection: $selectedDisplayID) {
+                            ForEach(displays) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        .pickerStyle(.inline)
                     }
                 }
             }
-
-            AppStreamChromeMenu(
-                systemName: input.dragLocked ? "lock.fill" : "ellipsis",
-                isActive: input.dragLocked,
-                accessibilityLabel: input.dragLocked ? "Stream options, drag lock on" : "Stream options"
-            ) {
-                streamOptionsMenu
-            }
-
         } trailing: {
-            AppStreamChromeDivider()
-
-            AppStreamChromeButton(
-                systemName: "eye.slash",
-                isDimmed: true,
-                accessibilityLabel: "Hide controls"
-            ) {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                    keyboardActive = false
-                    annotationStore.isVisible = false
-                    controlsHidden = true
-                }
+            AppStreamChromeMenu(title: input.dragLocked ? "Locked" : "More", systemName: input.dragLocked ? "lock.fill" : "ellipsis",
+                                isActive: input.dragLocked, isRound: true,
+                                accessibilityLabel: input.dragLocked ? "Stream options, drag lock on" : "Stream options") {
+                streamOptionsMenu
             }
         }
     }
@@ -811,8 +720,8 @@ struct BeetCodeRemoteView: View {
     /// out underneath it. Reserving the band keeps the streamed app's own bottom controls (a
     /// toolbar, a send button) clear of the deck, and makes the Mac match the area the picture is
     /// actually drawn in instead of one taller than the phone can show.
-    private static func controlDeckBand(safeAreaBottom: CGFloat) -> CGFloat {
-        AppStreamChromeBar.reservedBand(safeAreaBottom: safeAreaBottom)
+    private var controlDeckBand: CGFloat {
+        AppStreamChromeBar.reservedBand(safeAreaBottom: bottomInset)
     }
 
     /// Rebuild the capture stream from the current settings. Shared by the automatic recovery
@@ -830,9 +739,9 @@ struct BeetCodeRemoteView: View {
     /// The unobstructed part of the surface: the area the streamed app window may occupy.
     /// Whole-display control keeps the full surface — Fill Screen has to reach every edge, and
     /// the Mac display is never reshaped to the phone.
-    private func videoViewport(in size: CGSize, safeAreaBottom: CGFloat) -> CGSize {
+    private func videoViewport(in size: CGSize) -> CGSize {
         guard windowID != nil else { return size }
-        let reserved = keyboardActive ? 0 : Self.controlDeckBand(safeAreaBottom: safeAreaBottom)
+        let reserved = keyboardActive ? 0 : controlDeckBand
         return CGSize(
             width: max(size.width, 1),
             height: max(size.height - reserved, 1))

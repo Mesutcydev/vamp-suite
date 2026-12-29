@@ -33891,6 +33891,124 @@
           }
         }
       }
+    },
+    "%@ couldn’t connect because its app is too old. Update Vamp Control or App Stream on it, then connect again.": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر على %@ الاتصال لأن تطبيقه قديم جدًا. حدّث Vamp Control أو App Stream عليه، ثم اتصل مرة أخرى."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ konnte sich nicht verbinden, weil die App dort zu alt ist. Aktualisiere dort Vamp Control oder App Stream und verbinde dich dann erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ couldn’t connect because its app is too old. Update Vamp Control or App Stream on it, then connect again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ no ha podido conectarse porque su app es demasiado antigua. Actualiza Vamp Control o App Stream en ese dispositivo y vuelve a conectarte."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ n’a pas pu se connecter, car son app est trop ancienne. Mettez-y à jour Vamp Control ou App Stream, puis reconnectez-vous."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ कनेक्ट नहीं हो सका क्योंकि उसका ऐप बहुत पुराना है। उस पर Vamp Control या App Stream अपडेट करें, फिर दोबारा कनेक्ट करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ non è riuscito a connettersi perché la sua app è troppo vecchia. Aggiorna Vamp Control o App Stream su quel dispositivo e riconnettiti."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@はアプリが古すぎるため接続できませんでした。そのデバイスのVamp ControlまたはApp Streamをアップデートして、もう一度接続してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@의 앱이 너무 오래되어 연결할 수 없었습니다. 해당 기기에서 Vamp Control 또는 App Stream을 업데이트한 다음 다시 연결하세요."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ kon geen verbinding maken omdat de app daar te oud is. Werk daar Vamp Control of App Stream bij en maak opnieuw verbinding."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ nie może się połączyć, ponieważ ma za starą aplikację. Zaktualizuj na tym urządzeniu Vamp Control lub App Stream i połącz się ponownie."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ não conseguiu se conectar porque o app é antigo demais. Atualize o Vamp Control ou o App Stream nele e conecte novamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось подключить %@: приложение на нём слишком старое. Обновите на нём Vamp Control или App Stream и подключитесь снова."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ kunde inte ansluta eftersom appen där är för gammal. Uppdatera Vamp Control eller App Stream på den och anslut igen."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ เชื่อมต่อไม่ได้เพราะแอปเก่าเกินไป อัปเดต Vamp Control หรือ App Stream บนอุปกรณ์นั้นแล้วเชื่อมต่ออีกครั้ง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, uygulaması çok eski olduğu için bağlanamadı. O aygıtta Vamp Control veya App Stream’i güncelleyip yeniden bağlanın."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ không thể kết nối vì ứng dụng trên đó quá cũ. Hãy cập nhật Vamp Control hoặc App Stream trên thiết bị đó rồi kết nối lại."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 无法连接，因为其 App 版本太旧。请在该设备上更新 Vamp Control 或 App Stream，然后重新连接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 無法連線，因為其 App 版本太舊。請在該裝置上更新 Vamp Control 或 App Stream，然後重新連線。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

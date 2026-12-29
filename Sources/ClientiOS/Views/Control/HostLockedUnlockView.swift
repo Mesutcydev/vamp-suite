@@ -1,7 +1,7 @@
 import SwiftUI
 import SharedModels
 
-/// Locked-Mac / login-window overlay used by `MirrorScreen`.
+/// Shown over a session while its Mac is locked or at the login window.
 /// Supports Paper theme contrast, biometric Keychain unlock keyed strictly by stable host ID,
 /// re-verification after Face ID awaits, and never auto-deletes saved Keychain passwords on timeout.
 struct HostLockedUnlockView: View {
@@ -34,284 +34,47 @@ struct HostLockedUnlockView: View {
         return nil
     }
 
-    private var surfaceFill: Color {
-        isPaper ? ControlPaper.sheet : Color(red: 0.11, green: 0.115, blue: 0.13).opacity(0.94)
-    }
+    @FocusState private var isTyping: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var checks = 0
 
-    private var primaryInk: Color {
-        isPaper ? ControlPaper.ink : .white
-    }
-
-    private var secondaryInk: Color {
-        isPaper ? ControlPaper.ink.opacity(0.68) : Color.white.opacity(0.72)
-    }
-
-    private var mutedInk: Color {
-        isPaper ? ControlPaper.ink.opacity(0.5) : Color.white.opacity(0.5)
-    }
-
-    private var pillFill: Color {
-        isPaper ? ControlPaper.ink.opacity(0.06) : Color.white.opacity(0.09)
-    }
-
-    private var borderStroke: Color {
-        isPaper ? ControlPaper.ink.opacity(0.28) : Color.white.opacity(0.14)
-    }
+    private var canUnlock: Bool { sessionCoordinator.canOfferRemoteUnlock && !isViewOnly }
+    private var canUseBiometry: Bool { MacUnlockCredentialStore.canAuthenticateDeviceOwner }
+    private var macName: String { sessionCoordinator.connectedHostName ?? String(localized: "Your Mac") }
 
     var body: some View {
-        let canUnlock = sessionCoordinator.canOfferRemoteUnlock && !isViewOnly
-        let biometry = MacUnlockCredentialStore.currentBiometry
-        let macName = sessionCoordinator.connectedHostName ?? "Your Mac"
-        let showBiometricCard = canUnlock
-            && hasSavedPassword
-            && !showsManualField
-            && MacUnlockCredentialStore.canAuthenticateDeviceOwner
-
-        ZStack {
-            ControlDesign.chromeGround(isPaper ? 0.94 : 0.84).ignoresSafeArea()
-            if !isPaper {
-                RadialGradient(
-                    colors: [ControlDesign.primary.opacity(0.16), .clear],
-                    center: .top,
-                    startRadius: 20,
-                    endRadius: 340
-                )
-                .ignoresSafeArea()
-            }
-
-            GeometryReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        Spacer(minLength: max(topSafeInset, proxy.safeAreaInsets.top, 20) + 16)
-
-                        VStack(spacing: 18) {
-                            ZStack {
-                                Circle()
-                                    .fill(ControlDesign.primary.opacity(isPaper ? 0.12 : 0.18))
-                                    .frame(width: 60, height: 60)
-                                    .overlay {
-                                        Circle()
-                                            .strokeBorder(ControlDesign.primary.opacity(isPaper ? 0.55 : 0.38), lineWidth: 1)
-                                    }
-                                Image(systemName: showBiometricCard ? biometry.symbolName : "lock.fill")
-                                    .font(.system(size: 26, weight: .medium))
-                                    .foregroundStyle(ControlDesign.primary)
-                            }
-                            .accessibilityHidden(true)
-
-                            VStack(spacing: 8) {
-                                Text("Unlock your Mac")
-                                    .font(.title2.weight(.bold))
-                                    .foregroundStyle(primaryInk)
-
-                                HStack(spacing: 6) {
-                                    Image(systemName: "laptopcomputer")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(ControlDesign.primary)
-                                    Text(macName)
-                                        .font(.caption.weight(.semibold).monospaced())
-                                        .foregroundStyle(primaryInk.opacity(0.9))
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(pillFill, in: Capsule())
-                                .overlay {
-                                    Capsule().strokeBorder(borderStroke, lineWidth: isPaper ? 1 : 0.6)
-                                }
-                            }
-
-                            if !canUnlock {
-                                Text(isViewOnly
-                                     ? "Unlock your Mac directly to resume this session."
-                                     : "Unlock your Mac directly, or enable Remote Unlock in Vamp Sync settings on your Mac.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(secondaryInk)
-                                    .multilineTextAlignment(.center)
-                            } else if showBiometricCard {
-                                Text("Authenticate with \(biometry.displayName) to unlock \(macName).")
-                                    .font(.subheadline)
-                                    .foregroundStyle(secondaryInk)
-                                    .multilineTextAlignment(.center)
-
-                                ControlPrimaryButton(
-                                    title: isSubmitting ? "Unlocking…" : "Unlock with \(biometry.displayName)",
-                                    symbol: biometry.symbolName,
-                                    isDisabled: isSubmitting,
-                                    fillsWidth: true
-                                ) {
-                                    Task { await submitBiometricUnlock() }
-                                }
-
-                                if let authError {
-                                    Text(authError)
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-                                if didNotTake && !isSubmitting {
-                                    Text("The Mac is still locked. Your saved password may have changed or the Mac took longer to respond.")
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-
-                                HStack(spacing: 20) {
-                                    Button("Enter Password") {
-                                        AppHaptics.selection()
-                                        authError = nil
-                                        showsManualField = true
-                                    }
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(primaryInk.opacity(0.88))
-                                    .frame(minHeight: ControlDesign.minTouchTarget)
-
-                                    Button("Forget Saved") {
-                                        AppHaptics.selection()
-                                        confirmsForget = true
-                                    }
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(mutedInk)
-                                    .frame(minHeight: ControlDesign.minTouchTarget)
-                                }
-                            } else {
-                                Text("Enter your Mac login password to unlock remotely.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(secondaryInk)
-                                    .multilineTextAlignment(.center)
-
-                                HStack(spacing: 10) {
-                                    Image(systemName: "key.fill")
-                                        .font(.subheadline)
-                                        .foregroundStyle(mutedInk)
-                                    SecureField(
-                                        "",
-                                        text: $passwordText,
-                                        prompt: Text("Mac login password").foregroundStyle(mutedInk)
-                                    )
-                                    .font(.body)
-                                    .textContentType(.password)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .submitLabel(.go)
-                                    .privacySensitive()
-                                    .foregroundStyle(primaryInk)
-                                    .tint(ControlDesign.primary)
-                                    .onSubmit { Task { await submitUnlock() } }
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .background(isPaper ? Color.white : pillFill, in: RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: ControlDesign.innerRadius, style: .continuous)
-                                        .strokeBorder(borderStroke, lineWidth: isPaper ? 1.0 : 0.75)
-                                }
-
-                                if MacUnlockCredentialStore.canAuthenticateDeviceOwner, unlockHostKey != nil {
-                                    Toggle(isOn: $rememberPassword) {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: biometry.symbolName)
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(rememberPassword ? ControlDesign.primary : mutedInk)
-                                            Text("Save for \(biometry.displayName) Unlock")
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(primaryInk.opacity(0.9))
-                                        }
-                                    }
-                                    .toggleStyle(.switch)
-                                    .tint(ControlDesign.primary)
-                                }
-
-                                if let authError {
-                                    Text(authError)
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-                                if didNotTake && !isSubmitting {
-                                    Text("The Mac is still locked. Check the password and try again.")
-                                        .font(.footnote)
-                                        .foregroundStyle(ControlDesign.caution)
-                                        .multilineTextAlignment(.center)
-                                }
-
-                                ControlPrimaryButton(
-                                    title: isSubmitting
-                                        ? "Unlocking…"
-                                        : (rememberPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner && unlockHostKey != nil
-                                           ? "Unlock & Save \(biometry.displayName)"
-                                           : "Unlock Mac"),
-                                    symbol: rememberPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner && unlockHostKey != nil
-                                        ? biometry.symbolName
-                                        : "lock.open.fill",
-                                    isDisabled: passwordText.isEmpty || isSubmitting,
-                                    fillsWidth: true
-                                ) {
-                                    Task { await submitUnlock() }
-                                }
-
-                                if hasSavedPassword && MacUnlockCredentialStore.canAuthenticateDeviceOwner {
-                                    Button {
-                                        AppHaptics.selection()
-                                        showsManualField = false
-                                        Task { await submitBiometricUnlock() }
-                                    } label: {
-                                        Label("Use \(biometry.displayName) instead", systemImage: biometry.symbolName)
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(primaryInk.opacity(0.88))
-                                    }
-                                    .frame(minHeight: ControlDesign.minTouchTarget)
-                                }
-                            }
-
-                            Divider().overlay(borderStroke)
-
-                            HStack(spacing: 10) {
-                                Button {
-                                    AppHaptics.selection()
-                                    sessionCoordinator.sendConnectionProbe()
-                                } label: {
-                                    Label("Refresh", systemImage: "arrow.clockwise")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(primaryInk.opacity(0.9))
-                                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                                        .background(pillFill, in: Capsule())
-                                        .overlay { Capsule().strokeBorder(borderStroke, lineWidth: isPaper ? 1 : 0.6) }
-                                }
-                                .buttonStyle(ControlPressStyle())
-
-                                Button {
-                                    AppHaptics.selection()
-                                    onLeave()
-                                } label: {
-                                    Text("Back to Macs")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(secondaryInk)
-                                        .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
-                                        .background(isPaper ? Color.white : pillFill.opacity(0.7), in: Capsule())
-                                        .overlay { Capsule().strokeBorder(borderStroke, lineWidth: isPaper ? 1 : 0.6) }
-                                }
-                                .buttonStyle(ControlPressStyle())
-                            }
-                        }
-                        .padding(24)
-                        .frame(maxWidth: 344)
-                        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                                .strokeBorder(isPaper ? ControlPaper.ink : borderStroke, lineWidth: isPaper ? 1.2 : 0.8)
-                        }
-                        .shadow(color: .black.opacity(isPaper ? 0.12 : 0.5), radius: isPaper ? 18 : 32, y: isPaper ? 8 : 16)
-                        .padding(.horizontal, 20)
-
-                        Spacer(minLength: max(bottomSafeInset, proxy.safeAreaInsets.bottom, 24) + 16)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+        GeometryReader { proxy in
+            let isSideways = proxy.size.width > proxy.size.height
+            let layout = isSideways ? AnyLayout(HStackLayout(spacing: 40)) : AnyLayout(VStackLayout(spacing: 34))
+            ScrollView(showsIndicators: false) {
+                // Upright, what you tap stands by your thumb.
+                let isApart = canUnlock && !isSideways
+                layout {
+                    if isApart { Spacer(minLength: 0) }
+                    // Typing leaves room for the keyboard.
+                    mac(height: isTyping || isSideways ? 120 : 236)
+                    if isApart { Spacer(minLength: 0) }
+                    controls.frame(maxWidth: 340)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .padding(.horizontal, ControlDesign.section)
+                // The bar on top, and as much below where the Mac stands in the middle.
+                .padding(.top, 64)
+                .padding(.bottom, isApart ? ControlDesign.gutter : 64)
+                .padding(.top, max(topSafeInset - proxy.safeAreaInsets.top, 0))
+                .padding(.bottom, max(bottomSafeInset - proxy.safeAreaInsets.bottom, 0))
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .top) {
+                bar.padding(.top, max(topSafeInset - proxy.safeAreaInsets.top, 0) + 8)
+                    .padding(.horizontal, ControlDesign.gutter)
             }
         }
-        .fontDesign(.default)
+        .background { ground.ignoresSafeArea() }
+        .controlAnimation(.smooth(duration: 0.35), value: isTyping)
+        .controlAnimation(.smooth(duration: 0.35), value: showsManualField)
+        .fontDesign(nil)
         .confirmationDialog("Forget the saved password?", isPresented: $confirmsForget, titleVisibility: .visible) {
             Button("Forget Password", role: .destructive) {
                 if let key = unlockHostKey {
@@ -360,6 +123,163 @@ struct HostLockedUnlockView: View {
             passwordText = ""
             didAutoPrompt = false
         }
+    }
+
+    /// Solid, so nothing of the locked Mac's last picture shows, with a little light where the Mac stands.
+    private var ground: some View {
+        ZStack {
+            ControlDesign.chromeInverse
+            if !isPaper {
+                RadialGradient(colors: [.white.opacity(isSubmitting ? 0.16 : 0.09), .clear],
+                               center: UnitPoint(x: 0.5, y: 0.36), startRadius: 0, endRadius: 320)
+            }
+        }
+        .controlAnimation(.smooth(duration: 0.9), value: isSubmitting)
+    }
+
+    private var bar: some View {
+        HStack {
+            barButton("Back to Macs", symbol: "chevron.backward", action: onLeave)
+            Spacer()
+            barButton("Refresh", symbol: "arrow.clockwise") {
+                checks += 1
+                sessionCoordinator.sendConnectionProbe()
+            }
+        }
+    }
+
+    private func barButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+                .symbolEffect(.bounce, value: symbol == "arrow.clockwise" && !reduceMotion ? checks : 0)
+                .frame(width: ControlDesign.minTouchTarget, height: ControlDesign.minTouchTarget)
+                .controlButtonGlass()
+                .contentShape(Circle())
+        }
+        .buttonStyle(ControlPressStyle())
+        .accessibilityLabel(title)
+    }
+
+    /// The Mac itself, dimmed while it is locked and lit as it opens.
+    private func mac(height: CGFloat) -> some View {
+        VStack(spacing: 4) {
+            Group {
+                if isPaper {
+                    let shape = ControlMacShape(name: macName)
+                    ControlMacOutline(shape: shape, k: (height - 24) / 47.8, screen: .hatched) { EmptyView() }
+                        .frame(height: height, alignment: .bottom)
+                } else {
+                    ControlNightPortrait(
+                        mac: ControlDesk.Mac(id: "locked", name: macName, source: "sync", route: "", status: .online, open: {}),
+                        size: CGSize(width: height * 1.09, height: height))
+                        .colorMultiply(Color(white: isSubmitting ? 1 : 0.42))
+                        .controlAnimation(.smooth(duration: 0.9), value: isSubmitting)
+                }
+            }
+            .accessibilityHidden(true)
+            Text(verbatim: macName).font(.title2.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+                .lineLimit(2).multilineTextAlignment(.center)
+            Label(isSubmitting ? "Unlocking…" : "Locked", systemImage: isSubmitting ? "lock.open.fill" : "lock.fill")
+                .font(.subheadline).foregroundStyle(ControlDesign.secondary)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var controls: some View {
+        let biometry = MacUnlockCredentialStore.currentBiometry
+        VStack(spacing: ControlDesign.inset) {
+            if !canUnlock {
+                Text(isViewOnly
+                     ? "Unlock it on the Mac. Your session picks up again by itself."
+                     : "Unlock it on the Mac, or turn on Remote Unlock in Vamp Sync there. Your session picks up again by itself.")
+                    .font(.subheadline).foregroundStyle(ControlDesign.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 290)
+            } else if hasSavedPassword, !showsManualField, canUseBiometry {
+                ControlPrimaryButton(title: "Unlock with \(biometry.displayName)", symbol: biometry.symbolName, isDisabled: isSubmitting) {
+                    Task { await submitBiometricUnlock() }
+                }
+                problem("The Mac is still locked. Your saved password may have changed or the Mac took longer to respond.")
+                HStack(spacing: ControlDesign.section) {
+                    textButton("Enter Password") { authError = nil; didNotTake = false; showsManualField = true; isTyping = true }
+                    textButton("Forget Saved") { confirmsForget = true }
+                }
+            } else {
+                passwordField
+                problem("The Mac is still locked. Check the password and try again.")
+                if canUseBiometry, unlockHostKey != nil {
+                    Toggle(isOn: $rememberPassword) {
+                        Text("Use \(biometry.displayName) next time").font(.subheadline).foregroundStyle(ControlDesign.ink)
+                    }
+                    .tint(ControlDesign.available)
+                    .padding(.horizontal, ControlDesign.inset)
+                }
+                if hasSavedPassword, canUseBiometry {
+                    textButton("Use \(biometry.displayName) instead") {
+                        showsManualField = false
+                        Task { await submitBiometricUnlock() }
+                    }
+                }
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    /// Like the Mac's own login window: the password and an arrow.
+    private var passwordField: some View {
+        HStack(spacing: 0) {
+            SecureField("", text: $passwordText, prompt: Text("Mac login password").foregroundStyle(ControlDesign.secondary))
+                .font(.body).foregroundStyle(ControlDesign.ink).tint(ControlDesign.ink)
+                .multilineTextAlignment(.leading)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .privacySensitive()
+                .focused($isTyping)
+                .onSubmit { Task { await submitUnlock() } }
+                .padding(.leading, 20)
+            Button { Task { await submitUnlock() } } label: {
+                Group {
+                    if isSubmitting { ProgressView() } else { Image(systemName: "arrow.right").font(.body.weight(.semibold)) }
+                }
+                .foregroundStyle(ControlDesign.ink)
+                .frame(width: 40, height: 40)
+                .background(ControlDesign.ink.opacity(passwordText.isEmpty ? 0.06 : 0.18), in: Circle())
+                .frame(width: 52, height: 52)
+                .contentShape(Circle())
+            }
+            .buttonStyle(ControlPressStyle())
+            .disabled(passwordText.isEmpty || isSubmitting)
+            .accessibilityLabel("Unlock Mac")
+        }
+        .frame(height: 52)
+        .controlButtonGlass()
+    }
+
+    @ViewBuilder private func problem(_ stillLocked: LocalizedStringKey) -> some View {
+        if let authError {
+            Text(authError).font(.footnote).foregroundStyle(ControlDesign.caution)
+        } else if didNotTake, !isSubmitting {
+            Text(stillLocked).font(.footnote).foregroundStyle(ControlDesign.caution)
+        }
+    }
+
+    private func textButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(ControlDesign.ink.opacity(0.8))
+                .frame(minHeight: ControlDesign.minTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ControlPressStyle())
     }
 
     private func refreshSavedState() {

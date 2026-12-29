@@ -13,28 +13,31 @@ enum AppStreamVideoHealth {
     }
 }
 
+/// Stands at the top left, clear of the zoom button on the right.
 struct AppStreamVideoRecoveryBar: View {
     let onRetry: () -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                Label("Video delayed", systemImage: "wifi.exclamationmark")
-                    .font(.subheadline)
-                Spacer(minLength: 8)
-                Button("Retry video", action: onRetry)
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
+        HStack(spacing: 10) {
+            Label("Video delayed", systemImage: "wifi.exclamationmark").foregroundStyle(.white.opacity(0.88))
+            Button(action: onRetry) {
+                Text("Retry").fontWeight(.semibold).foregroundStyle(.white)
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(.white.opacity(0.2), in: Capsule())
+                    .frame(minHeight: AppHostMetrics.iconControlTarget)
+                    .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Label("Video delayed", systemImage: "wifi.exclamationmark")
-                Button("Retry video", action: onRetry).frame(minHeight: 44)
-            }
-            .font(.subheadline)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Retry video")
         }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: 560)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: PR.rCard))
+        .font(.subheadline)
+        .fontDesign(nil)
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .padding(.leading, 14).padding(.trailing, 8)
+        .appStreamGlass()
+        .padding(.leading, AppStreamChromeBar.edgeInset).padding(.trailing, 92)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
     }
 }
 
@@ -44,110 +47,48 @@ struct AppStreamGestureHelpView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        StreamEyebrow(title: "A FEW NATURAL MOVES")
-                        Text("At your fingertips.")
-                            .font(.largeTitle.weight(.medium)).tracking(-1.5)
-                            .foregroundStyle(StreamDesign.text)
-                        Text(isViewOnly ? "View Only keeps control on your Mac. Zoom and move the picture here." : "Familiar gestures. A whole new workspace.")
-                            .font(.subheadline).foregroundStyle(StreamDesign.secondary)
+            List {
+                if !isViewOnly {
+                    Section("Control the Mac") {
+                        row("hand.tap", "Click", "Tap once to click. Tap twice to double-click.")
+                        row("hand.point.up.left", "Right-click", "Tap with two fingers.")
+                        row("arrow.up.arrow.down", "Scroll", "Slide two fingers up or down.")
+                        row("hand.draw", "Drag", "Touch and hold, then move. Lift to release.")
+                        row("keyboard", "Type", "Tap Keyboard to type in the Mac app.")
                     }
-                    if !isViewOnly { AppStreamControlHelpSection() }
-                    AppStreamPictureHelpSection(isViewOnly: isViewOnly)
                 }
-                .frame(maxWidth: 560)
-                .padding(20)
-                .frame(maxWidth: .infinity)
+                Section {
+                    row("viewfinder", "Zoom and move", "Tap Adjust, then pinch to zoom or drag to move the picture. Tap Done to go back to the Mac.")
+                    row("1.circle", "Back to actual size", "Tap the zoom level at the top.")
+                    if !isViewOnly {
+                        row("aspectratio", "Reshape the Mac window", "In Size, Adaptive resize fits the window to this screen. Original Size leaves it as it is on the Mac.")
+                    }
+                    row("chevron.down", "Hide the controls", "Swipe the bar down, or choose Hide controls in More.")
+                } header: {
+                    Text("Adjust the picture")
+                } footer: {
+                    Text(isViewOnly ? "These adjustments change only the picture on this device. The Mac window stays as it is."
+                         : "Only Size changes the window on the Mac.")
+                }
             }
-            .background { StreamAtmosphere() }
-            .navigationTitle("Stream controls")
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationTitle("Gestures")
             .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                StreamPrimaryButton(title: "Got it", symbol: "checkmark") { dismiss() }
-                    .frame(maxWidth: 560)
-                    .padding(.horizontal, StreamDesign.inset)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
-                    .background(.regularMaterial)
-
-            }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        // Uses the app's own surfaces, so it follows the chosen appearance like everything else.
+        .tint(.primary)
+        .fontDesign(nil)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
-}
 
-private struct AppStreamControlHelpSection: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Control the Mac")
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 20) {
-                AppStreamHelpRow(symbol: "hand.tap", title: "Click", detail: "Tap once to click. Tap twice to double-click.")
-                AppStreamHelpRow(symbol: "hand.point.up.left", title: "Right-click", detail: "Tap with two fingers.")
-                AppStreamHelpRow(symbol: "arrow.up.arrow.down", title: "Scroll", detail: "Slide two fingers up or down.")
-                AppStreamHelpRow(symbol: "hand.draw", title: "Drag", detail: "Touch and hold, then move. Lift to release.")
-                AppStreamHelpRow(symbol: "keyboard", title: "Type", detail: "Tap the keyboard button to type in the Mac app.")
+    private func row(_ symbol: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
             }
-            .padding(AppHostMetrics.cardPadding)
-            .streamGlass()
-        }
-    }
-}
-
-private struct AppStreamPictureHelpSection: View {
-    let isViewOnly: Bool
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Adjust the picture")
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 20) {
-                AppStreamHelpRow(symbol: "viewfinder", title: "Zoom and move", detail: "Tap Adjust view, then pinch to zoom or drag to move the picture.")
-                if !isViewOnly {
-                    AppStreamHelpRow(symbol: "checkmark", title: "Return to control", detail: "Tap the checkmark when you’re done adjusting.")
-                }
-                AppStreamHelpRow(symbol: "1.circle", title: "Back to actual size", detail: "Tap 1× at the top to undo any zoom and re-centre the picture.")
-                if !isViewOnly {
-                    AppStreamHelpRow(symbol: "aspectratio", title: "Reshape the Mac window", detail: "Use the sizing button in the bottom bar: Adaptive resize fits the window to your phone, Original Size leaves it as it is on the Mac.")
-                }
-            }
-            .padding(AppHostMetrics.cardPadding)
-            .streamGlass()
-            Text(isViewOnly ? "These adjustments change only the picture on this device. The Mac window stays as it is." : "Adjust view and 1× move the picture on this device. Only the sizing button changes the window on the Mac.")
-                .font(.footnote)
-                .foregroundStyle(StreamDesign.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct AppStreamHelpRow: View {
-    let symbol: String
-    let title: LocalizedStringKey
-    let detail: LocalizedStringKey
-    @ScaledMetric(relativeTo: .body) private var iconSize = 24
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: iconSize, weight: .medium))
-                .foregroundStyle(StreamDesign.accent)
-                .frame(width: iconSize + 8, height: iconSize + 8)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(detail)
-                    .font(.subheadline)
-                    .foregroundStyle(StreamDesign.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.primary)
         }
         .accessibilityElement(children: .combine)
     }

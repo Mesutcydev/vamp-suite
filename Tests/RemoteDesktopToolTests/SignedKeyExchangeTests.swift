@@ -886,4 +886,24 @@ final class PairingLinkFingerprintTests: XCTestCase {
             "00112233 44556677 8899aabb ccddeeff\n00112233 44556677 8899aabb ccddeeff"
         )
     }
+
+    func testUpdateGuidanceNamesTheOlderSide() {
+        func text(_ host: Int?) -> String? {
+            ClientUpdateGuidance.message(hostVersion: host, hostName: "Studio", appVersion: 2, appName: "Vamp Control")
+        }
+        XCTAssertNil(text(nil))
+        XCTAssertNil(text(2))
+        XCTAssertEqual(text(1)?.hasPrefix("Update Vamp Sync on Studio."), true)
+        XCTAssertEqual(text(3)?.hasPrefix("Update Vamp Control on this device."), true)
+    }
+
+    func testMacOrderKeepsPlacesAndMoves() {
+        let sorted = ControlMacOrder.sorted(["new", "b", "a"], by: ["a", "away", "b"], key: { $0 })
+        XCTAssertEqual(sorted, ["a", "b", "new"], "known Macs first in the saved order, new ones last")
+        // "away" is not on screen: it keeps its place while the others trade theirs.
+        XCTAssertEqual(ControlMacOrder.moving("b", to: "a", shown: ["a", "b", "c"], order: ["a", "away", "b", "c"]),
+                       ["b", "away", "a", "c"])
+        XCTAssertEqual(ControlMacOrder.moving("a", to: "c", shown: ["a", "b", "c"], order: ["a"]), ["b", "c", "a"])
+        XCTAssertEqual(ControlMacOrder.moving("gone", to: "a", shown: ["a", "b"], order: ["a", "b"]), ["a", "b"])
+    }
 }

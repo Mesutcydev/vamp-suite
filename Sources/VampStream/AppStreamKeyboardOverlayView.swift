@@ -45,10 +45,7 @@ struct AppStreamKeyboardOverlayView: View {
     /// then empty in tight landscape.
     private var standardDeck: some View {
         VStack(spacing: AppSpacing.xs) {
-            header
             composer
-                .disabled(!isInputEnabled)
-                .opacity(isInputEnabled ? 1 : 0.55)
 
             ViewThatFits(in: .vertical) {
                 VStack(spacing: AppSpacing.xs) {
@@ -73,91 +70,64 @@ struct AppStreamKeyboardOverlayView: View {
             .disabled(!isInputEnabled)
             .opacity(isInputEnabled ? 1 : 0.55)
         }
-        .padding(.horizontal, AppSpacing.xs)
-        .padding(.top, AppSpacing.xs)
-        .padding(.bottom, AppSpacing.xs)
-        .background(
-            PR.card.opacity(0.96),
-            in: RoundedRectangle(cornerRadius: PR.rCard, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PR.rCard, style: .continuous)
-                .strokeBorder(PR.borderHi, lineWidth: 1)
-        )
-        .padding(.horizontal, AppSpacing.xs)
-        .padding(.bottom, AppSpacing.xs)
+        .appStreamDeck()
         .onAppear { refocusTextField() }
         .onDisappear { isTextFieldFocused = false }
     }
 
-    private var header: some View {
+    /// Close, what you type, and putting the iPhone's own keyboard away.
+    private var composer: some View {
         HStack(spacing: AppSpacing.xs) {
-            Capsule()
-                .fill(PR.borderHi)
-                .frame(width: 28, height: 4)
-                .accessibilityHidden(true)
-
-            Text("Keyboard")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(PR.fg)
-
-            Spacer()
-
-            headerChip("Focus") { refocusTextField() }
-            headerChip("Hide") { dismissSystemKeyboard() }
-
-            Button {
+            roundButton("xmark", "Close keyboard") {
                 dismissSystemKeyboard()
                 onDismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(PR.fg)
-                    .frame(width: 30, height: 30)
-                    .background(PR.bg2, in: Circle())
-                    .overlay(Circle().strokeBorder(PR.border))
-                    .frame(
-                        width: AppHostMetrics.iconControlTarget,
-                        height: AppHostMetrics.iconControlTarget)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close keyboard")
+            HStack(spacing: 0) {
+                TextField("", text: $textInput, prompt: Text("Type to send to your Mac").foregroundStyle(.white.opacity(0.55)))
+                    .font(.body)
+                    .foregroundStyle(.white).tint(.white)
+                    .focused($isTextFieldFocused)
+                    .submitLabel(.send)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { sendText() }
+                    .padding(.leading, 16)
+                Button { sendText() } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(textInput.isEmpty ? Color.white.opacity(0.4) : .black)
+                        .frame(width: 32, height: 32)
+                        .background(.white.opacity(textInput.isEmpty ? 0.1 : 0.92), in: Circle())
+                        .frame(
+                            width: AppHostMetrics.iconControlTarget,
+                            height: AppHostMetrics.iconControlTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(textInput.isEmpty)
+                .accessibilityLabel("Send text to Mac")
+            }
+            .background(.white.opacity(0.1), in: Capsule())
+            .disabled(!isInputEnabled)
+            .opacity(isInputEnabled ? 1 : 0.55)
+            roundButton(isTextFieldFocused ? "keyboard.chevron.compact.down" : "keyboard",
+                        isTextFieldFocused ? "Hide keyboard" : "Show keyboard") {
+                if isTextFieldFocused { dismissSystemKeyboard() } else { refocusTextField() }
+            }
         }
     }
 
-    private var composer: some View {
-        HStack(spacing: AppSpacing.xs) {
-            TextField("Type to send to your Mac", text: $textInput)
-                .font(.body)
-                .focused($isTextFieldFocused)
-                .submitLabel(.send)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit { sendText() }
-                .padding(.horizontal, AppSpacing.sm)
-                .frame(minHeight: AppHostMetrics.iconControlTarget)
-                .background(
-                    PR.cardHi,
-                    in: RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous)
-                        .strokeBorder(PR.border, lineWidth: 0.8)
-                )
-
-            Button { sendText() } label: {
-                Image(systemName: "paperplane.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(textInput.isEmpty ? PR.dim : PR.bg)
-                    .frame(
-                        width: AppHostMetrics.iconControlTarget,
-                        height: AppHostMetrics.iconControlTarget)
-                    .background(textInput.isEmpty ? PR.bg2 : PR.accent, in: Circle())
-                    .overlay(Circle().strokeBorder(textInput.isEmpty ? PR.border : PR.accent.opacity(0.45)))
-            }
-            .buttonStyle(.plain)
-            .disabled(textInput.isEmpty)
-            .accessibilityLabel("Send text to Mac")
+    private func roundButton(_ symbol: String, _ name: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: AppHostMetrics.iconControlTarget, height: AppHostMetrics.iconControlTarget)
+                .background(.white.opacity(0.1), in: Circle())
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
     }
 
     private var quickActions: some View {
@@ -227,36 +197,14 @@ struct AppStreamKeyboardOverlayView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func headerChip(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(PR.fg2)
-                .padding(.horizontal, AppSpacing.sm)
-                .frame(minHeight: AppHostMetrics.iconControlTarget)
-                .background(PR.bg2, in: Capsule())
-                .overlay(Capsule().strokeBorder(PR.border))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
     private func rowButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .foregroundStyle(PR.fg2)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: AppHostMetrics.iconControlTarget)
-                .background(
-                    PR.bg2,
-                    in: RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous)
-                        .strokeBorder(PR.border))
-                .contentShape(Rectangle())
+                .appStreamDeckKey()
         }
         .buttonStyle(.plain)
     }
@@ -268,21 +216,13 @@ struct AppStreamKeyboardOverlayView: View {
             HStack(spacing: AppSpacing.xxs) {
                 Text(glyph)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PR.fg)
                 Text(name)
                     .font(.caption)
-                    .foregroundStyle(PR.fg2)
+                    .opacity(0.7)
             }
             .lineLimit(1)
             .padding(.horizontal, AppSpacing.sm)
-            .frame(minHeight: AppHostMetrics.iconControlTarget)
-            .background(
-                PR.bg2,
-                in: RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous)
-                    .strokeBorder(PR.border))
-            .contentShape(Rectangle())
+            .appStreamDeckKey()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(name), \(glyph)")
@@ -296,17 +236,8 @@ struct AppStreamKeyboardOverlayView: View {
         } label: {
             Text(glyph)
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(isActive ? PR.bg : PR.fg2)
                 .frame(minWidth: 54)
-                .frame(minHeight: AppHostMetrics.iconControlTarget)
-                .background(
-                    isActive ? PR.accent : PR.bg2,
-                    in: RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous)
-                        .strokeBorder(isActive ? PR.accent.opacity(0.45) : PR.border)
-                )
-                .contentShape(Rectangle())
+                .appStreamDeckKey(isActive: isActive)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
@@ -318,16 +249,8 @@ struct AppStreamKeyboardOverlayView: View {
         Button { tapSpecialKey(keyCode) } label: {
             Text(glyph)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(PR.fg)
                 .frame(minWidth: 48)
-                .frame(minHeight: AppHostMetrics.iconControlTarget)
-                .background(
-                    PR.bg2,
-                    in: RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous)
-                        .strokeBorder(PR.border))
-                .contentShape(Rectangle())
+                .appStreamDeckKey()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
@@ -394,6 +317,28 @@ struct AppStreamKeyboardOverlayView: View {
         }
 #endif
         refocusTextField()
+    }
+}
+
+private extension View {
+    /// One key: soft on the deck, white while a modifier is held.
+    func appStreamDeckKey(isActive: Bool = false) -> some View {
+        foregroundStyle(isActive ? Color.black : .white)
+            .frame(minHeight: AppHostMetrics.iconControlTarget)
+            .background(.white.opacity(isActive ? 0.92 : 0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+    }
+
+    /// The panel both keyboards stand on.
+    func appStreamDeck() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        return padding(10)
+            .background(.thickMaterial, in: shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.8).allowsHitTesting(false) }
+            .padding(.horizontal, AppSpacing.xs)
+            .padding(.bottom, AppSpacing.xs)
+            .fontDesign(nil)
+            .environment(\.colorScheme, .dark)
     }
 }
 
@@ -511,16 +456,7 @@ private struct TerminalAppStreamKeyboardDeck: View {
             .disabled(!isInputEnabled)
             .opacity(isInputEnabled ? 1 : 0.55)
         }
-        .padding(.horizontal, AppSpacing.xs)
-        .padding(.vertical, AppSpacing.xs)
-        .background(
-            PR.card.opacity(0.97),
-            in: RoundedRectangle(cornerRadius: PR.rCard, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PR.rCard, style: .continuous)
-                .strokeBorder(PR.borderHi))
-        .padding(.horizontal, AppSpacing.xs)
-        .padding(.bottom, AppSpacing.xxs)
+        .appStreamDeck()
         .onAppear { refocus() }
     }
 
@@ -536,16 +472,8 @@ private struct TerminalAppStreamKeyboardDeck: View {
         } label: {
             Text(title)
                 .font(.system(.footnote, design: .monospaced).weight(.semibold))
-                .foregroundStyle(PR.fg)
                 .frame(minWidth: 44)
-                .frame(minHeight: AppHostMetrics.iconControlTarget)
-                .background(
-                    PR.bg2,
-                    in: RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppHostMetrics.chipRadius, style: .continuous)
-                        .strokeBorder(PR.border))
-                .contentShape(Rectangle())
+                .appStreamDeckKey()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(hint ?? title)

@@ -7,6 +7,22 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.12 (build 109), Vamp Control iOS 4.2.1 (build 106), next App Stream
+
+- App and Mac on different versions: a connection that fails because one side is older now
+  says which one to update (the app on this device, or Vamp Sync on the Mac) and how. Vamp
+  Sync shows the same when an older app tried to connect. Signed messages keep the shape an
+  older app or host can verify; newer fields go only to peers on protocol version 2.
+- Vamp Control iOS, Night theme: the row of Macs stays where you leave it. Hold a Mac to
+  arrange them: drag to reorder, minus to remove, and a tile at the end adds one. The order
+  and the chosen Mac are remembered.
+- Vamp Control iOS: new locked-Mac screen, for the desktop and for streamed apps.
+- App streaming (Vamp Control and App Stream): new session bar, menus, markup tools, zoom
+  button, notices, keyboard panel and gesture help. Hide controls moved into More; swiping
+  down on the bar still hides it.
+- Vamp Control iOS: "Forget Mac" and "Remove" act on the chosen Mac even though the dialog
+  closes first.
+
 ### Vamp Sync 4.0.11 (build 108), Vamp Control macOS 2.1.9 (build 89), Vamp Control iOS 4.2.1 (build 104)
 
 - Remote Unlock Fix: fixed a regression over QUIC where Face ID and password entry were

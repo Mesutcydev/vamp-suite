@@ -2,7 +2,13 @@ import Foundation
 import SharedModels
 
 public enum RemoteDesktopConstants {
-    public static let protocolVersion = 1
+    /// Sent in every signed signaling message, so each side can tell which app is older.
+    /// Raise it when a signed message changes shape, and send the new fields only to a peer
+    /// whose version is at least that: a peer re-encodes what it decoded to check the
+    /// signature, so a field it does not know makes it reject the whole message.
+    /// 1: everything before Vamp Sync 4.0.12. 2: `SessionReadyMessage` carries the session mode
+    /// and Remote Unlock support.
+    public static let protocolVersion = 2
     public static let bonjourServiceType = "_screenharbor._tcp."
     public static let defaultSignalingPort: UInt16 = 9471
     public static let defaultDataPort: UInt16 = 9472

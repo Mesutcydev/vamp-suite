@@ -1372,3 +1372,27 @@ final class HostsListViewModel: ObservableObject {
         return normalized
     }
 }
+
+/// The user's own order of Macs, and the found ones they took off Home. Macs are known by the way in and
+/// their name: the ID of the same Mac differs between this network and Tailscale.
+/// ponytail: two Macs with the same name and way in share a key, so their order between them is not kept.
+enum ControlMacOrder {
+    /// `macs` in the remembered order; ones not in it yet come last, as given.
+    static func sorted<Mac>(_ macs: [Mac], by order: [String], key: (Mac) -> String) -> [Mac] {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        return macs.enumerated().sorted { a, b in
+            let ranks = (rank[key(a.element)] ?? .max, rank[key(b.element)] ?? .max)
+            return ranks.0 == ranks.1 ? a.offset < b.offset : ranks.0 < ranks.1
+        }.map(\.element)
+    }
+
+    /// `order` after `moved` takes `target`'s place among the shown Macs. Macs away right now keep theirs.
+    static func moving(_ moved: String, to target: String, shown: [String], order: [String]) -> [String] {
+        var shown = shown
+        guard let from = shown.firstIndex(of: moved), let to = shown.firstIndex(of: target) else { return order }
+        shown.insert(shown.remove(at: from), at: to)
+        var next = shown.makeIterator()
+        let isShown = Set(shown)
+        return (order + shown.filter { !order.contains($0) }).map { isShown.contains($0) ? next.next() ?? $0 : $0 }
+    }
+}

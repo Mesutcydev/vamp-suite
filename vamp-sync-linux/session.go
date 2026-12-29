@@ -146,6 +146,10 @@ func (s *session) serve(ip net.IP, signal func(string, string, any) error) {
 		"videoCodec": "h264", "supportsMultiDisplay": s.desktop, "supportsAudio": false,
 		"supportsMacClient": s.desktop, "supportsAppStreaming": s.offer.ClientCapabilities&(1<<14) != 0,
 		"supportsCursorlessCapture": s.offer.ClientCapabilities&(1<<15) != 0,
+		// The Swift apps re-encode this object to check the signature and always write these
+		// keys, so leaving one out makes them reject the message.
+		"supportsHDR10": false, "supportsTerminal": false, "supportsMultipleTerminals": false,
+		"supportsTerminalChat": false, "supportsTaskPlans": false, "supportsWorkspaces": false,
 	}}
 	if s.desktop {
 		body["acceptedDisplayID"], ready["selectedDisplayID"] = desktopID, desktopID

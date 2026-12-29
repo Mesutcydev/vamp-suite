@@ -1,6 +1,7 @@
 import Foundation
 import SharedModels
 import SharedProtocol
+import SharedUtilities
 import os
 
 // MARK: - WebRTC Signaling Transport
@@ -236,7 +237,7 @@ public final class SignalingWebRTCBridge: @unchecked Sendable {
     private func makeEnvelope(event: SignalingEvent) -> VersionedSignalingMessage {
         let info = lock.withLock { (_sessionID, _localPeer, _remotePeer) }
         let envelope = SignalingEnvelope(
-            protocolVersion: 1,
+            protocolVersion: RemoteDesktopConstants.protocolVersion,
             sessionID: info.0,
             sender: info.1 ?? SignalingPeer(id: UUID(), role: .host),
             recipient: info.2,

@@ -963,3 +963,13 @@ final class AppStreamViewModel: ObservableObject {
         }
     }
 }
+
+#if SCREENSHOTS
+extension AppStreamViewModel {
+    /// Screenshot builds only: an app window "streaming" with no Mac connected.
+    func showSample(name: String, size: CGSize) {
+        status = .streaming(target: StreamTarget(kind: .window, identifier: "sample"), name: name)
+        streamedWindow = StreamedWindow(windowID: "sample", pointWidth: size.width, pointHeight: size.height, scale: 2)
+    }
+}
+#endif

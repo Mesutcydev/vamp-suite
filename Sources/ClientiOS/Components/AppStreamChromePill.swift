@@ -1,97 +1,116 @@
 import SwiftUI
 
-/// Layout metrics for the floating glass dock, shared by the deck and the surfaces that reserve
-/// space for it. Deliberately non-generic: `AppStreamChromePill` itself is generic over its
-/// content, so call sites should not have to name `EmptyView` just to read a number.
+/// Where the control bar sits, shared by the bar and the surfaces that keep the picture clear of it.
 enum AppStreamChromeBar {
-    /// 44 pt controls with breathing room inside the 60 pt lens.
-    static var height: CGFloat { 60 }
-    /// Vamp Control's dock: a caption under each control, so the bar says what it does.
-    static var labelledHeight: CGFloat { 72 }
-    static var labelledControlWidth: CGFloat { 60 }
-    static var labelledControlHeight: CGFloat { 56 }
-    /// Gap between the housing and the bottom edge, on top of the safe-area floor below.
-    static var bottomMargin: CGFloat { 8 }
-    /// Horizontal inset of the housing from the screen edges.
-    static var edgeInset: CGFloat { 18 }
-    /// Smallest bottom gap used when the surface sits inside an ignored safe area (where the
-    /// inset can read as zero). The Assistant bar uses the same 10 pt floor.
-    static var bottomFloor: CGFloat { 10 }
+    static let height: CGFloat = 56
+    static let edgeInset: CGFloat = 16
 
-    /// How much of the stream surface the deck occupies, so the picture is never laid out
-    /// underneath it. It lives here, with the deck, because both host paths used to keep
-    /// their own copy of the number — and when the controls change size, two separate
-    /// constants would have to be found and changed together.
-    static func reservedBand(safeAreaBottom: CGFloat, height: CGFloat = AppStreamChromeBar.height) -> CGFloat {
-        height + bottomMargin + max(safeAreaBottom, bottomFloor)
+    /// Like the system tab bar, it reaches a little into the home indicator's space, but never
+    /// onto the indicator, whose top is about 14 points up (the inset is only 20 in landscape).
+    static func bottomGap(safeAreaBottom: CGFloat) -> CGFloat { safeAreaBottom > 0 ? max(safeAreaBottom - 10, 17) : 10 }
+
+    /// How much of the stream surface the bar takes, so the picture is never laid out under it.
+    static func reservedBand(safeAreaBottom: CGFloat) -> CGFloat { height + bottomGap(safeAreaBottom: safeAreaBottom) + 8 }
+}
+
+/// Clear, colorless glass. Under the picture there is only black, which gives glass nothing to
+/// bend, so a faint fill and a bright rim show its edge.
+private struct AppStreamChromeGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        surface(content)
+            .overlay {
+                shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.08)],
+                                                  startPoint: .top, endPoint: .bottom), lineWidth: 0.8)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    @ViewBuilder private func surface(_ content: Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            content.background(Color(white: 0.14), in: shape)
+        } else {
+            #if os(iOS) && compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                // The shade keeps white symbols readable over a white window.
+                content.background(.white.opacity(0.1), in: shape).background(.black.opacity(0.55), in: shape)
+                    .glassEffect(.clear.interactive(), in: shape)
+            } else {
+                content.background(.ultraThinMaterial, in: shape)
+            }
+            #else
+            content.background(.ultraThinMaterial, in: shape)
+            #endif
+        }
     }
 }
 
-/// One glass dock for both providers. The hide control stays pinned outside the scroll
-/// region; less-used and destructive actions live in the options menu.
-struct AppStreamChromePill<Content: View, Trailing: View>: View {
-    var height: CGFloat = AppStreamChromeBar.height
+extension View {
+    /// The home indicator's space, without the keyboard's. The video surface draws under it and
+    /// so reads zero there; measure it from outside.
+    func onBottomInsetChange(_ action: @escaping (CGFloat) -> Void) -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.safeAreaInsets.bottom, initial: true) { action($1) }
+            }
+            .ignoresSafeArea(.keyboard)
+        }
+    }
+
+    /// A sentence over the picture, above the bar.
+    func appStreamNotice() -> some View {
+        font(.footnote).fontDesign(nil).foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .appStreamGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.horizontal, 24)
+    }
+
+    func appStreamGlass(_ shape: some InsettableShape = Capsule()) -> some View { modifier(AppStreamChromeGlass(shape: shape)) }
+}
+
+/// The control bar over a streamed app, built like the iPhone's own tab bar: the way back on the
+/// left, the tools in one capsule, everything else behind More on the right. Nothing scrolls, so
+/// nothing is ever cut off. A swipe down puts the bar away.
+struct AppStreamChromePill<Leading: View, Content: View, Trailing: View>: View {
+    let onHide: () -> Void
+    @ViewBuilder var leading: () -> Leading
     @ViewBuilder var content: () -> Content
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        HStack(spacing: 2) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 2) {
-                    content()
-                }
-                .padding(.vertical, 4)
-                .padding(.leading, 2)
-            }
-            .scrollIndicators(.hidden)
+        HStack(spacing: 10) {
+            leading()
+            HStack(spacing: 0) { content() }
+                .padding(.horizontal, 4)
+                .appStreamGlass()
             trailing()
         }
-        .padding(.trailing, 2)
-        .frame(height: height)
-        .frame(maxWidth: 520)
-        .streamGlass(radius: 30, elevated: true)
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(height: AppStreamChromeBar.height)
+        .fontDesign(.default)
+        .environment(\.colorScheme, .dark)
+        .frame(maxWidth: .infinity)
+        .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { drag in
+            if drag.translation.height > 24, drag.translation.height > abs(drag.translation.width) { onHide() }
+        })
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Hide controls", onHide)
     }
 }
 
-/// The way back to the app list, labelled, so it can't be mistaken for a menu. The grid glyph it
-/// replaces was easy to miss and scrolled away with the other controls.
-struct AppStreamChromeBackButton: View {
-    let title: LocalizedStringKey
-    let action: () -> Void
-
-    var body: some View {
-        Button {
-            AppHaptics.selection()
-            action()
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 14, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold))
-            }
-            .foregroundStyle(.white.opacity(0.92))
-            .padding(.horizontal, 12)
-            .frame(height: AppHostMetrics.iconControlTarget)
-            .background(Capsule().fill(Color.white.opacity(0.10)))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
-        .accessibilityHint("Returns to the Mac's app list")
-    }
-}
-
-/// One icon button inside `AppStreamChromePill`, rendered as a glass dock control.
+/// One control in the bar: a symbol with its name under it.
 struct AppStreamChromeButton: View {
+    let title: LocalizedStringKey
     let systemName: String
-    var isActive: Bool = false
-    var isDimmed: Bool = false
-    var isDestructive: Bool = false
-    var accessibilityLabel: String? = nil
-    var accessibilityValue: String? = nil
-    var title: LocalizedStringKey? = nil
+    var isActive = false
+    /// The round ones stand beside the capsule on glass of their own.
+    var isRound = false
+    var accessibilityLabel: LocalizedStringKey?
+    var accessibilityValue: LocalizedStringKey?
     let action: () -> Void
 
     var body: some View {
@@ -99,177 +118,142 @@ struct AppStreamChromeButton: View {
             AppHaptics.selection()
             action()
         } label: {
-            AppStreamChromeLabel(
-                systemName: systemName,
-                isActive: isActive,
-                isDimmed: isDimmed,
-                isDestructive: isDestructive,
-                title: title)
+            AppStreamChromeLabel(title: title, systemName: systemName, isActive: isActive, isRound: isRound)
         }
-        .buttonStyle(AppStreamChromeKeyStyle(prominent: isDestructive, isSelected: isActive))
-        .modifier(AppStreamChromeAccessibility(label: accessibilityLabel, value: accessibilityValue))
+        .buttonStyle(AppStreamChromeKeyStyle())
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityValue(accessibilityValue.map { Text($0) } ?? Text(verbatim: ""))
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
-/// A circular dock menu for controls that expand into choices
-/// (window sizing, displays, stream options).
+/// A control in the bar that opens choices.
 struct AppStreamChromeMenu<MenuContent: View>: View {
+    let title: LocalizedStringKey
     let systemName: String
-    var isActive: Bool = false
-    var isDimmed: Bool = false
-    let accessibilityLabel: String
-    var accessibilityValue: String? = nil
-    var title: LocalizedStringKey? = nil
+    var isActive = false
+    var isRound = false
+    var accessibilityLabel: LocalizedStringKey?
+    var accessibilityValue: LocalizedStringKey?
     @ViewBuilder var menuContent: () -> MenuContent
 
     var body: some View {
         Menu {
             menuContent()
         } label: {
-            AppStreamChromeLabel(
-                systemName: systemName,
-                isActive: isActive,
-                isDimmed: isDimmed,
-                isDestructive: false,
-                title: title)
+            AppStreamChromeLabel(title: title, systemName: systemName, isActive: isActive, isRound: isRound)
         }
-        .buttonStyle(AppStreamChromeKeyStyle(isSelected: isActive))
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(accessibilityValue ?? "")
+        .buttonStyle(AppStreamChromeKeyStyle())
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityValue(accessibilityValue.map { Text($0) } ?? Text(verbatim: ""))
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
-/// The hairline between the option cluster and the trailing hide control, matching the
-/// Assistant bar's divider.
-struct AppStreamChromeDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.18))
-            .frame(width: 1, height: 22)
-            .padding(.horizontal, 2)
-            .accessibilityHidden(true)
-    }
-}
-
-/// Fixed-size symbols inside generous 44 pt touch targets.
-struct AppStreamChromeLabel: View {
+private struct AppStreamChromeLabel: View {
+    let title: LocalizedStringKey
     let systemName: String
-    var isActive: Bool = false
-    var isDimmed: Bool = false
-    var isDestructive: Bool = false
-    /// Caption under the glyph. Nil keeps the compact, icon-only control.
-    var title: LocalizedStringKey? = nil
+    let isActive: Bool
+    let isRound: Bool
 
     var body: some View {
-        Group {
-            if let title {
-                VStack(spacing: 2) {
-                    Image(systemName: systemName)
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(height: 20)
-                    Text(title)
-                        .font(.system(size: 10, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .frame(width: AppStreamChromeBar.labelledControlWidth, height: AppStreamChromeBar.labelledControlHeight)
-            } else {
-                Image(systemName: systemName)
-                    .font(.system(size: 15, weight: .semibold))
-                    // A missed dock tap must never land on the streamed Mac.
-                    .frame(width: AppHostMetrics.iconControlTarget, height: AppHostMetrics.iconControlTarget)
-            }
+        let label = VStack(spacing: 2) {
+            Image(systemName: systemName).font(.system(size: 17, weight: .medium)).frame(height: 22)
+                .contentTransition(.symbolEffect(.replace))
+            Text(title).font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
         }
-        .foregroundStyle(glyph)
-        .contentShape(Rectangle())
-    }
+        .foregroundStyle(.white.opacity(isActive ? 1 : 0.88))
 
-    private var glyph: Color {
-        if isDestructive { return StreamDesign.coral }
-        if isActive { return StreamDesign.ink }
-        return .white.opacity(isDimmed ? 0.5 : 0.9)
+        if isRound {
+            label.padding(.horizontal, 6)
+                .frame(width: AppStreamChromeBar.height, height: AppStreamChromeBar.height)
+                .background(.white.opacity(isActive ? 0.2 : 0), in: Circle())
+                .appStreamGlass(Circle())
+                .contentShape(Circle())
+        } else {
+            label.padding(.horizontal, 3)
+                // The bar's full height takes the tap: a missed one must never land on the Mac.
+                .frame(minWidth: 44, maxWidth: 76, minHeight: AppStreamChromeBar.height, maxHeight: AppStreamChromeBar.height)
+                .background { Capsule().fill(.white.opacity(isActive ? 0.2 : 0)).padding(.vertical, 4) }
+                .contentShape(Rectangle())
+        }
     }
 }
 
-/// The selected control is an ivory lens; inactive controls stay clear within the dock.
-struct AppStreamChromeKey: ViewModifier {
-    var isPressed = false
-    var isSelected = false
-    var prominent = false
+private struct AppStreamChromeKeyStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func body(content: Content) -> some View {
-        content
-            .background {
-                Circle()
-                    .fill(isSelected ? Color(hex: 0xF1DED5) : Color.white.opacity(isPressed ? 0.14 : 0))
-                    .padding(2)
-            }
-            .scaleEffect(isPressed && !reduceMotion ? 0.92 : 1)
-            .animation(reduceMotion ? nil : StreamDesign.spring, value: isPressed)
-            .animation(reduceMotion ? nil : StreamDesign.spring, value: isSelected)
-    }
-}
-
-struct AppStreamChromeKeyStyle: ButtonStyle {
-    var prominent = false
-    var isSelected = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .modifier(AppStreamChromeKey(
-                isPressed: configuration.isPressed,
-                isSelected: isSelected,
-                prominent: prominent))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+            .animation(reduceMotion ? nil : StreamDesign.spring, value: configuration.isPressed)
     }
 }
 
-/// Shown in place of the deck once the user hides the controls: a single quiet eye, drawn
-/// exactly like the Assistant control surface's reveal button, so a hidden deck is never a
-/// dead end.
+/// Brings the bar back. It stands where More was.
 struct AppStreamChromeRevealButton: View {
-    let bottomInset: CGFloat
-    var leadingInset: CGFloat = 0
-    var trailingInset: CGFloat = 0
     let action: () -> Void
 
     var body: some View {
-        HStack {
-            Spacer()
-            Button(action: action) {
-                Image(systemName: "eye")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .frame(
-                        width: AppHostMetrics.iconControlTarget,
-                        height: AppHostMetrics.iconControlTarget)
-                    .background(Color.black.opacity(0.22), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Show remote controls")
+        Button(action: action) {
+            Image(systemName: "chevron.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.88))
+                .frame(width: AppHostMetrics.iconControlTarget, height: AppHostMetrics.iconControlTarget)
+                .appStreamGlass(Circle())
+                .contentShape(Circle())
         }
-        .padding(.leading, max(leadingInset, 18))
-        .padding(.trailing, max(trailingInset, 18))
-        .padding(.bottom, max(bottomInset, 0) + 14)
+        .buttonStyle(AppStreamChromeKeyStyle())
+        .accessibilityLabel("Show remote controls")
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
 
-private struct AppStreamChromeAccessibility: ViewModifier {
-    let label: String?
-    let value: String?
+/// Undoes a zoom or pan of the picture on this device.
+struct AppStreamZoomResetButton: View {
+    let zoom: CGFloat
+    let action: () -> Void
 
-    func body(content: Content) -> some View {
-        if let label {
-            if let value {
-                content.accessibilityLabel(label).accessibilityValue(value)
-            } else {
-                content.accessibilityLabel(label)
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(verbatim: Double(zoom).formatted(.number.precision(.fractionLength(0...1))) + "×").monospacedDigit()
+                Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).opacity(0.7)
             }
-        } else {
-            content
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 13)
+            .frame(height: 34)
+            .appStreamGlass()
+            .frame(minWidth: AppHostMetrics.iconControlTarget, minHeight: AppHostMetrics.iconControlTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AppStreamChromeKeyStyle())
+        .fontDesign(.default)
+        .accessibilityLabel("Reset zoom")
+        .accessibilityValue("Currently zoomed to \(Int(zoom * 100)) percent")
+    }
+}
+
+/// Fit, zoom and Picture in Picture side by side in the options menu, closest to the thumb.
+struct AppStreamPictureActions: View {
+    @ObservedObject var pictureInPicture: RemotePictureInPictureController
+    let onFit: () -> Void
+    let onZoom: () -> Void
+
+    var body: some View {
+        ControlGroup {
+            Button("Fit", systemImage: "arrow.down.right.and.arrow.up.left", action: onFit)
+                .accessibilityLabel("Fit window")
+            Button("Zoom 2×", systemImage: "plus.magnifyingglass", action: onZoom)
+                .accessibilityLabel("Larger text (2×)")
+            if RemotePictureInPictureController.isSupported {
+                Button("PiP", systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter") {
+                    AppHaptics.selection()
+                    pictureInPicture.toggle()
+                }
+                .accessibilityLabel(pictureInPicture.isActive ? "Exit Picture in Picture" : "Picture in Picture")
+                .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+            }
         }
     }
 }

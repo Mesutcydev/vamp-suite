@@ -76,8 +76,13 @@ struct ControlHomeView: View {
     @State private var stagedHostID: UUID?
     @Environment(\.isPaper) private var isPaper
     @Environment(\.isNight) private var isNight
-    /// The Mac picked on the Paper or Night theme's desk; nil means the live one, or the first.
-    @State private var deskMacID: String?
+    /// The Mac last picked or used on the Paper or Night theme's desk. Home opens on it again.
+    @AppStorage("control.macs.picked") private var deskMacKey = ""
+    /// `ControlMacOrder` keys, one per line: the user's order, and found Macs they took off Home.
+    @AppStorage("control.macs.order") private var macOrder = ""
+    @AppStorage("control.macs.hidden") private var hiddenMacs = ""
+    /// A found or paired Mac about to leave Home.
+    @State private var pendingRemoval: (name: String, remove: () -> Void)?
     /// Unfolded iPhone Duo (951 pt) and iPad regular-height layouts get two pages.
     /// Requiring regular vertical size class prevents Plus/Max iPhones in landscape (compact height) from cramping two columns.
     private var isWide: Bool {
@@ -125,9 +130,28 @@ struct ControlHomeView: View {
         _appStream = StateObject(wrappedValue: AppStreamViewModel(environment: environment))
     }
 
-    private var syncHosts: [DiscoveredHostRow] { hosts.displayHosts.filter { !$0.isTerminalOnlyHost } }
+    private var syncHosts: [DiscoveredHostRow] {
+        hosts.displayHosts.filter { !$0.isTerminalOnlyHost && ($0.isSaved || !isHidden("sync", $0.title)) }
+    }
     private var savedScreenSharingHosts: [SavedScreenSharingHost] { screenSharing.savedHosts }
-    private var nearbyScreenSharingHosts: [DiscoveredRFBHost] { screenSharing.unsavedNearbyHosts }
+    private var nearbyScreenSharingHosts: [DiscoveredRFBHost] {
+        screenSharing.unsavedNearbyHosts.filter { !isHidden("screen", $0.displayName) }
+    }
+    private func macKey(_ kind: String, _ name: String) -> String { "\(kind):\(name.lowercased())" }
+    private func isHidden(_ kind: String, _ name: String) -> Bool {
+        !hiddenMacs.isEmpty && hiddenMacs.components(separatedBy: "\n").contains(macKey(kind, name))
+    }
+    /// Off Home until it is chosen in Add a Mac. Its nearby Screen Sharing goes with it.
+    private func hideMac(_ name: String) {
+        unhideMac(name) // so a second removal never lists it twice
+        hiddenMacs = (hiddenMacs.components(separatedBy: "\n") + [macKey("sync", name), macKey("screen", name)])
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+    private func unhideMac(_ name: String) {
+        guard isHidden("sync", name) || isHidden("screen", name) else { return }
+        let keys = [macKey("sync", name), macKey("screen", name)]
+        hiddenMacs = hiddenMacs.components(separatedBy: "\n").filter { !keys.contains($0) }.joined(separator: "\n")
+    }
     private var macCount: Int {
         syncHosts.count + savedScreenSharingHosts.count + nearbyScreenSharingHosts.count + companion.savedAssistants.count
     }
@@ -248,15 +272,19 @@ struct ControlHomeView: View {
             }
             .task {
                 // Screenshot builds only: `-VampSampleSession YES` opens the session view on the first
-                // fictional desktop, with no Mac connected.
-                guard UserDefaults.standard.bool(forKey: "VampSampleSession"),
+                // fictional desktop, with no Mac connected; `apps` opens it as an app window, `locked` and
+                // `unlock` as a locked Mac without and with Remote Unlock.
+                let sample = UserDefaults.standard.string(forKey: "VampSampleSession") ?? ""
+                guard ["YES", "apps", "locked", "unlock"].contains(sample),
                       let path = (UserDefaults.standard.string(forKey: "VampSampleThumbnails") ?? "").split(separator: ",").first,
                       let image = UIImage(contentsOfFile: String(path)) else { return }
                 try? await Task.sleep(for: .seconds(1.5))
-                destination = .sync
+                destination = sample == "apps" ? .apps : .sync
                 // After the session view has started its renderer, which clears any frame.
                 try? await Task.sleep(for: .seconds(1))
+                if sample == "apps" { appStream.showSample(name: "Safari", size: image.size) }
                 renderer.showSample(image)
+                if ["locked", "unlock"].contains(sample) { coordinator.showSampleLock(offersUnlock: sample == "unlock") }
             }
             #endif
             .background { ControlBackground() }
@@ -492,6 +520,10 @@ struct ControlHomeView: View {
                     chrome: .control,
                     pictureInPicture: pictureInPicture,
                     appLockEnabled: appLock.isEnabled,
+                    lockedScreen: { isViewOnly in
+                        AnyView(HostLockedUnlockView(sessionCoordinator: coordinator, isViewOnly: isViewOnly,
+                                                     topSafeInset: 0, bottomSafeInset: 0, onLeave: leaveApps))
+                    },
                     onClose: leaveApps
                 )
                     .fontDesign(.monospaced)
@@ -518,18 +550,29 @@ struct ControlHomeView: View {
                 }
             }
         }
+        .confirmationDialog(Text("Remove \(pendingRemoval?.name ?? "")?"), isPresented: Binding(
+            get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
+        ), titleVisibility: .visible) {
+            // Held here: closing the dialog clears `pendingRemoval` before the button's action runs.
+            if let removal = pendingRemoval {
+                Button("Remove from Macs", role: .destructive) {
+                    withAnimation(.smooth(duration: 0.3)) { removal.remove() }
+                }
+            }
+        } message: {
+            Text("You can bring it back with Add a Mac.")
+        }
         .confirmationDialog("Forget this Mac?", isPresented: Binding(
             get: { pendingForget != nil || pendingForgetScreenSharing != nil },
             set: { if !$0 { pendingForget = nil; pendingForgetScreenSharing = nil } }
         ), titleVisibility: .visible) {
+            let forgotten = pendingForget, forgottenScreenSharing = pendingForgetScreenSharing
             Button("Forget Mac", role: .destructive) {
-                if let pendingForget { companion.forget(pendingForget) }
-                if let pendingForgetScreenSharing {
-                    thumbnails.prune(keeping: Set(hosts.hosts.map(\.id) + screenSharing.savedHosts.filter { $0.id != pendingForgetScreenSharing.id }.map(\.id)))
-                    screenSharing.forgetHost(pendingForgetScreenSharing.id)
+                if let forgotten { companion.forget(forgotten) }
+                if let forgottenScreenSharing {
+                    thumbnails.prune(keeping: Set(hosts.hosts.map(\.id) + screenSharing.savedHosts.filter { $0.id != forgottenScreenSharing.id }.map(\.id)))
+                    screenSharing.forgetHost(forgottenScreenSharing.id)
                 }
-                pendingForget = nil
-                pendingForgetScreenSharing = nil
             }
         } message: {
             Text(pendingForgetScreenSharing != nil
@@ -990,8 +1033,9 @@ struct ControlHomeView: View {
 
     private var deskMacs: [ControlDesk.Mac] {
         // A Mac reachable both ways stands on the desk once; its menu has the other way in.
+        // Also while Vamp Sync is still being checked, or the second one would come and go.
         let isDrawn = { (nearby: DiscoveredRFBHost) in
-            syncHosts.contains { $0.title == nearby.displayName && syncStatus($0) == .online }
+            syncHosts.contains { $0.title == nearby.displayName && syncStatus($0) != .offline }
         }
         var macs = syncHosts.map { host in
             ControlDesk.Mac(id: host.id.uuidString, name: host.title, source: "sync",
@@ -1004,49 +1048,75 @@ struct ControlHomeView: View {
                                     Button("Connect with Screen Sharing", systemImage: "display") { connectNearbyScreenSharing(nearby) }
                                 }
                                 syncMenu(host)
-                            }))
+                            }), key: macKey("sync", host.title),
+                            remove: host.id == liveHost?.id ? nil : { askToRemove(host) })
         }
         // Added by address, a live Mac may not be in the list.
         if isLive, liveHost == nil {
             macs.insert(ControlDesk.Mac(id: "live", name: heroName, source: "sync", route: "private", status: .online,
-                                        isLive: true, open: openSession), at: 0)
+                                        isLive: true, open: openSession, key: macKey("sync", heroName)), at: 0)
         }
         macs += savedScreenSharingHosts.map { saved in
             ControlDesk.Mac(id: saved.id.uuidString, name: saved.displayName, source: "screen sharing",
                             route: screenSharingRoute(saved), status: screenSharingStatus(saved),
                             thumbnail: thumbnails.images[saved.id], stageID: saved.id,
-                            open: { connectScreenSharing(saved) }, menu: AnyView(screenSharingMenu(saved)))
+                            open: { connectScreenSharing(saved) }, menu: AnyView(screenSharingMenu(saved)),
+                            key: macKey("screen", saved.displayName), remove: { pendingForgetScreenSharing = saved })
         }
         macs += nearbyScreenSharingHosts.filter { !isDrawn($0) }.map { nearby in
             ControlDesk.Mac(id: nearby.id, name: nearby.displayName, source: "screen sharing", route: "nearby",
-                            status: .online, open: { connectNearbyScreenSharing(nearby) })
+                            status: .online, open: { connectNearbyScreenSharing(nearby) },
+                            key: macKey("screen", nearby.displayName),
+                            remove: { pendingRemoval = (nearby.displayName, { hideMac(nearby.displayName) }) })
         }
         macs += companion.savedAssistants.map { saved in
             ControlDesk.Mac(id: saved.id, name: companionName(saved), source: "companion",
                             route: saved.connectionKind == .tailscale ? "tailscale" : "private",
                             status: companionStatus(saved), open: { connectCompanion(saved) },
-                            menu: AnyView(Button("Forget Mac", systemImage: "trash", role: .destructive) { pendingForget = saved }))
+                            menu: AnyView(Button("Forget Mac", systemImage: "trash", role: .destructive) { pendingForget = saved }),
+                            key: macKey("companion", companionName(saved)), remove: { pendingForget = saved })
         }
-        return macs
+        // Every tile needs a key of its own.
+        var uses: [String: Int] = [:]
+        for index in macs.indices {
+            let count = uses[macs[index].key, default: 0]
+            uses[macs[index].key] = count + 1
+            if count > 0 { macs[index].key += "#\(count + 1)" }
+        }
+        return ControlMacOrder.sorted(macs, by: macOrder.components(separatedBy: "\n"), key: \.key)
+    }
+
+    private func askToRemove(_ host: DiscoveredHostRow) {
+        pendingRemoval = (host.title, {
+            hosts.removeSavedHost(host.id)
+            hideMac(host.title)
+        })
+    }
+
+    /// A Mac keeps its place from the first time it is seen, so a new one always joins at the end.
+    private func rememberOrder(of keys: [String]) {
+        let known = macOrder.components(separatedBy: "\n").filter { !$0.isEmpty }
+        let new = keys.filter { !known.contains($0) }
+        if !new.isEmpty { macOrder = (known + new).joined(separator: "\n") }
     }
 
     private var deskSelection: ControlDesk.Mac? {
         let macs = deskMacs
         // Two pages: the right page shows the picked Mac, so mark the one it shows.
         if hasPages { return macs.first { $0.isLive || ($0.stageID != nil && $0.stageID == (heroSync?.id ?? heroScreenSharing?.id)) } }
-        return macs.first { $0.id == deskMacID } ?? macs.first(where: \.isLive) ?? macs.first
+        return macs.first { $0.key == deskMacKey } ?? macs.first(where: \.isLive) ?? macs.first
     }
 
     private var desk: some View {
         ControlDesk(macs: deskMacs, selectedID: deskSelection?.id, renderer: renderer, onSelect: { mac in
-            deskMacID = mac.id
+            deskMacKey = mac.key
             guard hasPages else { return }
             if let stageID = mac.stageID { stagedHostID = stageID } else { mac.open() }
         }, showsLivePicture: !hasPages)
         // The desk line runs from edge to edge.
         .padding(.horizontal, hasPages ? 0 : -ControlDesign.gutter)
         .disabled(isBusy)
-        .onChange(of: isLive) { _, live in if live { deskMacID = nil } }
+        .onChange(of: isLive) { _, live in if live { deskMacKey = deskMacs.first(where: \.isLive)?.key ?? "" } }
         .controlAppear(appeared, delay: 0.08)
     }
 
@@ -1063,7 +1133,16 @@ struct ControlHomeView: View {
         Group {
             if let mac = deskSelection {
                 ControlNightDesk(macs: deskMacs, selected: mac, line: nightLine(mac), isConnecting: isShowingConnectionProgress,
-                                 environment: environment, renderer: renderer) { deskMacID = $0.id }
+                                 environment: environment, renderer: renderer,
+                                 onSelect: { deskMacKey = $0.key },
+                                 onMove: { moved, target in
+                                     // The first Mac is picked by default; moving another there must not pick it.
+                                     deskMacKey = mac.key
+                                     macOrder = ControlMacOrder.moving(moved, to: target, shown: deskMacs.map(\.key),
+                                                                       order: macOrder.components(separatedBy: "\n").filter { !$0.isEmpty })
+                                         .joined(separator: "\n")
+                                 }, onAdd: { addMac() })
+                    .onChange(of: deskMacs.map(\.key), initial: true) { _, keys in rememberOrder(of: keys) }
             }
         }
             .disabled(isBusy)
@@ -1072,7 +1151,7 @@ struct ControlHomeView: View {
                     .padding(.horizontal, ControlDesign.gutter)
                     .padding(.top, 36)
             }
-            .onChange(of: isLive) { _, live in if live { deskMacID = nil } }
+            .onChange(of: isLive) { _, live in if live { deskMacKey = deskMacs.first(where: \.isLive)?.key ?? "" } }
     }
 
     private func nightLine(_ mac: ControlDesk.Mac) -> LocalizedStringKey {
@@ -1329,9 +1408,7 @@ struct ControlHomeView: View {
 
     @ViewBuilder private func syncMenu(_ host: DiscoveredHostRow) -> some View {
         if host.isSaved {
-            Button("Remove from Macs", systemImage: "minus.circle", role: .destructive) {
-                hosts.removeSavedHost(host.id)
-            }
+            Button("Remove from Macs", systemImage: "minus.circle", role: .destructive) { askToRemove(host) }
         }
         if !host.isAvailable && !isTailscale(host) {
             Button("Wake Mac", systemImage: "sun.max") { wake(host) }
@@ -1458,6 +1535,7 @@ struct ControlHomeView: View {
     }
 
     private func connectNearbyScreenSharing(_ nearby: DiscoveredRFBHost) {
+        unhideMac(nearby.displayName)
         let draft = SavedScreenSharingHost(
             displayName: nearby.displayName,
             hostname: nearby.connectHost,
@@ -1664,6 +1742,7 @@ struct ControlHomeView: View {
         postConnectTask = nil
         companion.disconnect()
         notice = nil
+        unhideMac(host.title)
         AppHaptics.impact(.light)
         connectionTask = Task {
             if coordinator.phase != .idle { await coordinator.endSession() }
@@ -2310,6 +2389,7 @@ struct ControlPrivacyFootnote: View {
 struct ControlNotice: View {
     let message: String
     var onDismiss: (() -> Void)?
+    @Environment(\.isNight) private var isNight
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: ControlDesign.stack) {
             Image(systemName: "exclamationmark.circle.fill").foregroundStyle(ControlDesign.caution)
@@ -2325,6 +2405,8 @@ struct ControlNotice: View {
         }
         .padding(.leading, ControlDesign.inset).padding(.trailing, ControlDesign.gap).padding(.vertical, ControlDesign.stack)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // In Night it lies over a Mac's picture, which clear glass alone would show behind the words.
+        .background(.black.opacity(isNight ? 0.76 : 0), in: RoundedRectangle(cornerRadius: ControlDesign.radius, style: .continuous))
         .controlGlass()
         .transition(.opacity.combined(with: .move(edge: .top)))
     }

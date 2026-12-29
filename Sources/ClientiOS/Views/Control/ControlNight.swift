@@ -304,9 +304,14 @@ struct ControlNightDesk: View {
     @ObservedObject var environment: ClientAppEnvironment
     let renderer: VideoRendererViewModel
     let onSelect: (ControlDesk.Mac) -> Void
+    /// The first key's Mac takes the second one's place in the row.
+    let onMove: (String, String) -> Void
+    let onAdd: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = false
+    /// The row of Macs is being arranged: they move and can be removed.
+    @State private var isArranging = false
     /// The drawer's top edge while a finger holds it.
     @State private var heldTop: CGFloat?
     /// Nil until a drag has shown which way it goes; false means it is not the drawer's.
@@ -354,7 +359,7 @@ struct ControlNightDesk: View {
                         // Open, it lies over the Mac's bright screen.
                         .nightGlass(40, shade: 0.12 + 0.3 * open)
                         .offset(x: 6, y: top)
-                        .simultaneousGesture(pull(metrics))
+                        .simultaneousGesture(pull(metrics), including: isArranging ? .subviews : .all)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     if let place = places.first(where: { $0.id == selected.id }) {
                         let start = camera.point(place.picture.button)
@@ -382,6 +387,13 @@ struct ControlNightDesk: View {
         .controlAnimation(.smooth(duration: 0.6), value: selected.id)
         .controlAnimation(.smooth, value: isConnecting)
         .sensoryFeedback(.selection, trigger: isOpen)
+        .sensoryFeedback(.impact, trigger: isArranging) { _, new in new }
+        .onDisappear { isArranging = false }
+        .onChange(of: isArranging) {
+            // Lifting a Mac takes the finger away from the drawer's pull without ending it.
+            dragIsDrawers = nil
+            heldTop = nil
+        }
     }
 
     // MARK: The desk
@@ -486,6 +498,7 @@ struct ControlNightDesk: View {
     private func setOpen(_ open: Bool) {
         withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.44, dampingFraction: 0.86)) {
             isOpen = open
+            isArranging = false
             heldTop = nil
         }
     }
@@ -522,16 +535,36 @@ struct ControlNightDesk: View {
                     .frame(height: metrics.previewHeight)
                     .padding(.horizontal, ControlDesign.inset)
                 ControlNightQuality(preset: $environment.preferredQualityPreset)
-                    .disabled(!selected.usesSync).opacity(selected.usesSync ? 1 : 0.38)
+                    .disabled(!selected.usesSync).opacity(isArranging ? 0 : selected.usesSync ? 1 : 0.38)
+                    .allowsHitTesting(!isArranging)
+                    .accessibilityHidden(isArranging)
+                    // In the slider's place, so nothing below it moves.
+                    .overlay { if isArranging { arrangeBar } }
                     .padding(.horizontal, ControlDesign.gutter)
                     .padding(.top, ControlDesign.stack)
-                ControlNightMacRow(macs: macs, selectedID: selected.id, onSelect: onSelect)
+                ControlNightMacRow(macs: macs, selectedKey: selected.key, isShown: isOpen, isArranging: $isArranging,
+                                   onSelect: onSelect, onMove: onMove, onAdd: onAdd)
                     .padding(.top, 20)
             }
             .opacity(min(1, open * 2.4))
             .allowsHitTesting(open > 0.5)
             .accessibilityHidden(open < 0.5)
         }
+    }
+
+    private var arrangeBar: some View {
+        HStack {
+            Text("Drag to reorder").font(.subheadline).foregroundStyle(ControlDesign.ink.opacity(0.8))
+            Spacer()
+            Button { withAnimation(.smooth(duration: 0.25)) { isArranging = false } } label: {
+                Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(ControlDesign.ink)
+                    .padding(.horizontal, 18).frame(height: 36).contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .nightGlass(18, interactive: true)
+            .accessibilityIdentifier("control.night.arrangeDone")
+        }
+        .transition(.opacity)
     }
 }
 
@@ -717,6 +750,7 @@ private struct ControlNightQuality: View {
                     Button { preset = value } label: {
                         Text(name).font(.subheadline.weight(value == preset ? .bold : .medium))
                             .foregroundStyle(value == preset ? ControlDesign.ink : ControlDesign.ink.opacity(0.7))
+                            .lineLimit(1).minimumScaleFactor(0.75)
                             .frame(maxWidth: .infinity, minHeight: 30)
                             .contentShape(Rectangle())
                     }
@@ -729,11 +763,20 @@ private struct ControlNightQuality: View {
     }
 }
 
-/// A picture of every Mac: the Studio, the MacBook, the mini. The picked one stands a little larger.
+/// A picture of every Mac, in the order you gave them. The row stays where you left it: picking a Mac or
+/// one going offline moves nothing. Hold a Mac to arrange them: drag to reorder, minus to remove.
 private struct ControlNightMacRow: View {
     let macs: [ControlDesk.Mac]
-    let selectedID: String
+    let selectedKey: String
+    /// While the drawer is closed the row may bring the picked Mac into view; nobody sees it move.
+    let isShown: Bool
+    @Binding var isArranging: Bool
     let onSelect: (ControlDesk.Mac) -> Void
+    let onMove: (String, String) -> Void
+    let onAdd: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lifted: String?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -741,35 +784,91 @@ private struct ControlNightMacRow: View {
             ScrollViewReader { reader in
                 ScrollView(.horizontal) { row }
                     .scrollIndicators(.hidden)
-                    .onChange(of: selectedID, initial: true) { _, id in withAnimation { reader.scrollTo(id, anchor: .center) } }
+                    .onChange(of: selectedKey, initial: true) { _, key in if !isShown { reader.scrollTo(key) } }
             }
         }
     }
 
     private var row: some View {
         HStack(alignment: .top, spacing: 0) {
-            ForEach(macs) { mac in
-                let isPicked = mac.id == selectedID
-                Button { onSelect(mac) } label: {
-                    VStack(spacing: 1) {
-                        portrait(mac).scaleEffect(isPicked ? 1 : 0.8, anchor: UnitPoint(x: 0.5, y: 0.85))
-                        Text(verbatim: mac.name).font(.subheadline.weight(isPicked ? .bold : .medium)).foregroundStyle(ControlDesign.ink)
-                        Text(note(mac))
-                            .font(.footnote).foregroundStyle(ControlDesign.ink.opacity(0.7))
-                    }
-                    .lineLimit(1).minimumScaleFactor(0.85)
-                    .frame(width: 122)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(ControlPressStyle())
-                .contextMenu { mac.menu }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(isPicked ? .isSelected : [])
-                .accessibilityIdentifier("control.night.mac")
-                .id(mac.id)
+            ForEach(macs, id: \.key) { mac in
+                tile(mac)
+                    .phaseAnimator(isArranging && !reduceMotion ? [-1.1, 1.1] : [0]) { tile, angle in
+                        tile.rotationEffect(.degrees(angle))
+                    } animation: { _ in .easeInOut(duration: 0.14) }
+                    .overlay(alignment: .topLeading) { if isArranging, let remove = mac.remove { removeButton(mac, remove) } }
+                    // Holding a Mac lifts it, like an app on the Home Screen, and starts arranging.
+                    .onDrag {
+                        lifted = mac.key
+                        withAnimation(.smooth(duration: 0.25)) { isArranging = true }
+                        return NSItemProvider(object: mac.name as NSString)
+                    } preview: { portrait(mac) }
+                    .onDrop(of: [.text], delegate: ControlMacDrop(key: mac.key, lifted: $lifted, onMove: onMove))
             }
+            addTile
         }
         .padding(.horizontal, 4)
+    }
+
+    private func tile(_ mac: ControlDesk.Mac) -> some View {
+        let isPicked = mac.key == selectedKey
+        return Button { if !isArranging { onSelect(mac) } } label: {
+            VStack(spacing: 1) {
+                portrait(mac).colorMultiply(Color(white: isPicked || isArranging ? 1 : 0.55))
+                Text(verbatim: mac.name).font(.subheadline.weight(isPicked ? .bold : .medium)).foregroundStyle(ControlDesign.ink)
+                Text(note(mac))
+                    .font(.footnote).foregroundStyle(ControlDesign.ink.opacity(0.7))
+            }
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .frame(width: 122)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ControlPressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isPicked ? .isSelected : [])
+        .accessibilityIdentifier("control.night.mac")
+        .accessibilityActions { arrangeActions(mac) }
+    }
+
+    /// Dragging, for VoiceOver.
+    @ViewBuilder private func arrangeActions(_ mac: ControlDesk.Mac) -> some View {
+        if let index = macs.firstIndex(where: { $0.key == mac.key }) {
+            if index > 0 { Button("Move left") { onMove(mac.key, macs[index - 1].key) } }
+            if index < macs.count - 1 { Button("Move right") { onMove(mac.key, macs[index + 1].key) } }
+        }
+        if let remove = mac.remove { Button("Remove", action: remove) }
+    }
+
+    private func removeButton(_ mac: ControlDesk.Mac, _ remove: @escaping () -> Void) -> some View {
+        Button(action: remove) {
+            Image(systemName: "minus").font(.footnote.weight(.bold)).foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .nightGlass(13, shade: 0.45, interactive: true)
+                .frame(width: ControlDesign.minTouchTarget, height: ControlDesign.minTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .transition(.scale.combined(with: .opacity))
+        .accessibilityLabel("Remove \(mac.name)")
+        .accessibilityIdentifier("control.night.remove")
+    }
+
+    private var addTile: some View {
+        Button(action: onAdd) {
+            VStack(spacing: 1) {
+                Image(systemName: "plus").font(.title3.weight(.medium)).foregroundStyle(ControlDesign.ink)
+                    .frame(width: 52, height: 52)
+                    .nightGlass(26, interactive: true)
+                    .frame(width: 118, height: 108)
+                Text("Add a Mac").font(.subheadline.weight(.medium)).foregroundStyle(ControlDesign.ink)
+            }
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .frame(width: 122)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ControlPressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("control.night.add")
     }
 
     private func note(_ mac: ControlDesk.Mac) -> LocalizedStringKey {
@@ -783,15 +882,43 @@ private struct ControlNightMacRow: View {
     }
 
     private func portrait(_ mac: ControlDesk.Mac) -> some View {
+        ControlNightPortrait(mac: mac, size: CGSize(width: 118, height: 108))
+    }
+}
+
+/// One Mac on its own, out of the scene.
+struct ControlNightPortrait: View {
+    let mac: ControlDesk.Mac
+    let size: CGSize
+
+    var body: some View {
         let picture = ControlNightScene.small(ControlMacShape(name: mac.name)), strip = ControlNightScene.strip
-        let k = min(118 / picture.portrait.width, 108 / picture.portrait.height)
-        return ControlNightMac(mac: mac, picture: picture, k: k)
+        let k = min(size.width / picture.portrait.width, size.height / picture.portrait.height)
+        ControlNightMac(mac: mac, picture: picture, k: k)
             .brightness(0.04)
             .offset(x: -(picture.portrait.midX - strip.midX) * k, y: -(picture.portrait.midY - strip.midY) * k)
-            .frame(width: 118, height: 108)
+            .frame(width: size.width, height: size.height)
             .clipped()
             // The shadow on the desk runs on past the picture, so its end fades.
             .mask { LinearGradient(stops: [.init(color: .black, location: 0.86), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing) }
+    }
+}
+
+/// Macs make room as the lifted one passes over them.
+private struct ControlMacDrop: DropDelegate {
+    let key: String
+    @Binding var lifted: String?
+    let onMove: (String, String) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool { lifted != nil }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func dropEntered(info: DropInfo) {
+        guard let lifted, lifted != key else { return }
+        withAnimation(.snappy(duration: 0.3)) { onMove(lifted, key) }
+    }
+    func performDrop(info: DropInfo) -> Bool {
+        lifted = nil
+        return true
     }
 }
 

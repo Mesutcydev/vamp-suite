@@ -66,8 +66,8 @@ targetTemplates:
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) VAMP_MINI_HOST"
-        MARKETING_VERSION: "4.0.11"
-        CURRENT_PROJECT_VERSION: 108
+        MARKETING_VERSION: "4.0.12"
+        CURRENT_PROJECT_VERSION: 109
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.host
         PRODUCT_NAME: Vamp Sync
         GENERATE_INFOPLIST_FILE: NO
@@ -199,7 +199,7 @@ targets:
     settings:
       base:
         MARKETING_VERSION: "4.2.1"
-        CURRENT_PROJECT_VERSION: 104
+        CURRENT_PROJECT_VERSION: 106
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios
         PRODUCT_NAME: Vamp Control iOS
         # The App Store build sets app-store; it is the only build that sells Vamp Pro.
@@ -274,7 +274,7 @@ targets:
     settings:
       base:
         MARKETING_VERSION: "4.2.1"
-        CURRENT_PROJECT_VERSION: 104
+        CURRENT_PROJECT_VERSION: 106
         PRODUCT_BUNDLE_IDENTIFIER: com.mesutcy.remotedesktop.ios.liveactivity
         PRODUCT_NAME: iOSRemoteLiveActivity
         INFOPLIST_FILE: Configuration/ClientiOSLiveActivity-Info.plist

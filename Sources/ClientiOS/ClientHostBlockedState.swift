@@ -1,6 +1,7 @@
 import Foundation
 import SharedModels
 import SharedProtocol
+import SharedUtilities
 
 struct ClientHostBlockedState: Equatable {
     var title: String
@@ -41,6 +42,28 @@ struct ClientHostBlockedState: Equatable {
         } else {
             self.message = "Vamp Sync needs approval for \(names) before streaming or control can start."
         }
+    }
+}
+
+/// Which app to update when this app and Vamp Sync speak different protocol versions.
+/// Only shown when a connection has failed: different versions normally work together.
+enum ClientUpdateGuidance {
+    static var appName: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Vamp Control"
+    }
+
+    /// Nil when both sides are on the same version, or the Mac never said which it is on.
+    static func message(
+        hostVersion: Int?,
+        hostName: String,
+        appVersion: Int = RemoteDesktopConstants.protocolVersion,
+        appName: String = ClientUpdateGuidance.appName
+    ) -> String? {
+        guard let hostVersion, hostVersion != appVersion else { return nil }
+        if hostVersion < appVersion {
+            return String(localized: "Update Vamp Sync on \(hostName). It’s older than \(appName) on this device, and they couldn’t connect. On the Mac, open Vamp Sync from the menu bar and check for updates, then try again.")
+        }
+        return String(localized: "Update \(appName) on this device. It’s older than Vamp Sync on \(hostName), and they couldn’t connect. Install the latest version, then try again.")
     }
 }
 

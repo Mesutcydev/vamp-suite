@@ -239,6 +239,10 @@ struct ControlDesk: View {
         var apps: [ControlAppShelf.App] = []
         var openApp: ((ControlAppShelf.App?) -> Void)?
         var menu = AnyView(EmptyView())
+        /// What the order of Macs is remembered by; see `ControlMacOrder`.
+        var key = ""
+        /// Asks, then takes the Mac off Home. Nil while it is live.
+        var remove: (() -> Void)?
         var usesSync: Bool { openApp != nil }
     }
 

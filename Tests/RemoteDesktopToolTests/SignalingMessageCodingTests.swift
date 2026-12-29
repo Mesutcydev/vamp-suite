@@ -113,6 +113,30 @@ final class SignalingMessageCodingTests: XCTestCase {
         XCTAssertEqual(decoded, envelope)
     }
 
+    /// Shipped apps check a signature by re-encoding what they decoded, so a key they do not know
+    /// makes them reject the message and never connect. If this fails because you added a field:
+    /// raise `RemoteDesktopConstants.protocolVersion` and send the field only to peers on it.
+    func testSignedMessageShapesStayReadableByOlderPeers() throws {
+        func encoded(_ value: some Encodable) throws -> String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return String(decoding: try encoder.encode(value), as: UTF8.self)
+        }
+        let id = "44444444-4444-4444-4444-444444444444"
+        let base = #""supportsAppStreaming":true,"supportsAudio":false,"#
+        let older = "{" + base + #""supportsCursorlessCapture":true,"supportsHDR10":false,"supportsMacClient":false,"supportsMultiDisplay":false,"supportsMultipleTerminals":false,"supportsTaskPlans":false,"supportsTerminal":false,"supportsTerminalChat":false,"supportsWorkspaces":false,"videoCodec":"hevc"}"#
+        let newer = "{" + #""supportsAV1":false,"# + base + #""supportsBinaryFraming":true,"supportsControlAuthV2":true,"supportsCursorShape":true,"supportsCursorlessCapture":true,"supportsHDR10":false,"supportsMacClient":false,"supportsMultiDisplay":false,"supportsMultipleTerminals":false,"supportsQUICTransport":true,"supportsTaskPlans":false,"supportsTerminal":false,"supportsTerminalChat":false,"supportsTextSharpness":false,"supportsVirtualDisplayProfiles":false,"supportsWorkspaces":false,"videoCodec":"hevc"}"#
+        for shape in [older, newer] {
+            let capabilities = try JSONDecoder().decode(NegotiatedCapabilities.self, from: Data(shape.utf8))
+            XCTAssertEqual(try encoded(capabilities), shape)
+            let ready = SessionReadyMessage(
+                sessionID: UUID(uuidString: id)!, selectedDisplayID: nil,
+                negotiatedCapabilities: capabilities, lockState: .unlockedActiveSession
+            )
+            XCTAssertEqual(try encoded(ready), #"{"lockState":"unlockedActiveSession","negotiatedCapabilities":"# + shape + #","sessionID":""# + id + #""}"#)
+        }
+    }
+
     func testLegacySessionReadyDecodesWithoutLockState() throws {
         let data = Data(#"{"sessionID":"44444444-4444-4444-4444-444444444444","negotiatedCapabilities":{"videoCodec":"h264","supportsMultiDisplay":false,"supportsAudio":false,"supportsMacClient":false}}"#.utf8)
 

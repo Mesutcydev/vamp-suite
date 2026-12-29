@@ -137,13 +137,22 @@ public struct NegotiatedCapabilities: Codable, Hashable, Sendable {
         try container.encode(supportsWorkspaces, forKey: .supportsWorkspaces)
         try container.encode(supportsAppStreaming, forKey: .supportsAppStreaming)
         try container.encode(supportsCursorlessCapture, forKey: .supportsCursorlessCapture)
-        try container.encode(supportsAV1, forKey: .supportsAV1)
-        try container.encode(supportsBinaryFraming, forKey: .supportsBinaryFraming)
-        try container.encode(supportsQUICTransport, forKey: .supportsQUICTransport)
-        try container.encode(supportsCursorShape, forKey: .supportsCursorShape)
-        try container.encode(supportsVirtualDisplayProfiles, forKey: .supportsVirtualDisplayProfiles)
-        try container.encode(supportsTextSharpness, forKey: .supportsTextSharpness)
-        try container.encode(supportsControlAuthV2, forKey: .supportsControlAuthV2)
+        // Peers from before Vamp Sync 4.0.6 / Vamp Control 4.1.5 do not know these keys, and they
+        // re-encode this value to check the signature around it, so a key they drop makes them
+        // reject the message. Every peer that does know the keys negotiates at least one of them,
+        // and always sends all seven.
+        let added: [(Bool, CodingKeys)] = [
+            (supportsAV1, .supportsAV1),
+            (supportsBinaryFraming, .supportsBinaryFraming),
+            (supportsQUICTransport, .supportsQUICTransport),
+            (supportsCursorShape, .supportsCursorShape),
+            (supportsVirtualDisplayProfiles, .supportsVirtualDisplayProfiles),
+            (supportsTextSharpness, .supportsTextSharpness),
+            (supportsControlAuthV2, .supportsControlAuthV2)
+        ]
+        if added.contains(where: \.0) {
+            for (value, key) in added { try container.encode(value, forKey: key) }
+        }
     }
 }
 

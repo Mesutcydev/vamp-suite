@@ -117,27 +117,29 @@ struct StreamDesignPreview: View {
             .padding(.top, 24)
         }
         .safeAreaInset(edge: .bottom) {
-            if controlsHidden {
-                AppStreamChromeRevealButton(bottomInset: 0) { controlsHidden = false }
-            } else {
-                AppStreamChromePill {
-                    AppStreamChromeButton(systemName: "square.grid.2x2", accessibilityLabel: "Back to apps") { showsPlayer = false }
-                    AppStreamChromeButton(systemName: "pencil.tip", isActive: markup, accessibilityLabel: "Markup") { markup.toggle() }
-                    AppStreamChromeButton(systemName: "keyboard", isActive: keyboard, accessibilityLabel: "Keyboard") { keyboard.toggle() }
-                    AppStreamChromeButton(systemName: "viewfinder", isActive: adjustsView, accessibilityLabel: "Adjust view") { adjustsView.toggle() }
-                    AppStreamChromeMenu(systemName: "aspectratio", accessibilityLabel: "Window size") {
-                        Button("Adaptive resize") {}
-                        Button("Original size") {}
+            Group {
+                if controlsHidden {
+                    AppStreamChromeRevealButton { controlsHidden = false }
+                } else {
+                    AppStreamChromePill(onHide: { controlsHidden = true }) {
+                        AppStreamChromeButton(title: "Apps", systemName: "square.grid.2x2", isRound: true) { showsPlayer = false }
+                    } content: {
+                        AppStreamChromeButton(title: "Keyboard", systemName: "keyboard", isActive: keyboard) { keyboard.toggle() }
+                        AppStreamChromeButton(title: "Markup", systemName: "pencil.tip", isActive: markup) { markup.toggle() }
+                        AppStreamChromeButton(title: "Adjust", systemName: "viewfinder", isActive: adjustsView) { adjustsView.toggle() }
+                        AppStreamChromeMenu(title: "Size", systemName: "aspectratio") {
+                            Button("Adaptive resize") {}
+                            Button("Original Size") {}
+                        }
+                    } trailing: {
+                        AppStreamChromeMenu(title: "More", systemName: "ellipsis", isRound: true) {
+                            Button("Hide controls", systemImage: "chevron.down") { controlsHidden = true }
+                            Button("Gesture help", systemImage: "hand.draw") { showsHelp = true }
+                        }
                     }
-                    AppStreamChromeMenu(systemName: "ellipsis", accessibilityLabel: "Stream options") {
-                        Button("Gesture help", systemImage: "hand.draw") { showsHelp = true }
-                    }
-                } trailing: {
-                    AppStreamChromeDivider()
-                    AppStreamChromeButton(systemName: "eye.slash", accessibilityLabel: "Hide controls") { controlsHidden = true }
                 }
-                .padding(.horizontal, 18).padding(.bottom, 12)
             }
+            .padding(.horizontal, AppStreamChromeBar.edgeInset).padding(.bottom, 8)
         }
         .vampStreamVideoSurface()
     }

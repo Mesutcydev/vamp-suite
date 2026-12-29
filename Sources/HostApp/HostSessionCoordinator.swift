@@ -122,6 +122,8 @@ enum HostSessionTokenPolicy {
         defaults.set(hasPairedDevices, forKey: legacyClientsDefaultsKey)
     }
 
+    static let appTooOldReason = "the app on that device is too old; update it, or choose Allow Older Vamp Apps in the Vamp Sync menu"
+
     enum Form: Equatable {
         case sealed(Data)
         /// Plaintext from an app that predates the signed key exchange.
@@ -144,7 +146,7 @@ enum HostSessionTokenPolicy {
         }
         if let sealed = offer.sealedSessionToken { return .sealed(sealed) }
         guard acceptsLegacyPlaintextToken else {
-            return .rejected("the app on that device is too old; update it, or choose Allow Older Vamp Apps in the Vamp Sync menu")
+            return .rejected(appTooOldReason)
         }
         guard let plain = offer.sessionToken,
               let data = ConnectionSecurity.tokenFromHex(plain),
@@ -188,6 +190,12 @@ final class HostSessionCoordinator: ObservableObject {
     }
     @Published private(set) var activeSessionID: UUID?
     @Published private(set) var connectedClientName: String?
+    /// The last device turned away because its app is too old, for the Vamp Sync menu. That app
+    /// cannot be told why, so the Mac has to say it.
+    @Published private(set) var refusedOlderAppDevice: String?
+    /// From the offer that got the session. `SessionReadyMessage` fields newer than a client's version
+    /// make that client reject the message (see `RemoteDesktopConstants.protocolVersion`).
+    private var clientProtocolVersion = 1
     /// The connected device sent its session token in plaintext (an app that predates the
     /// signed key exchange). Shown in the Sync panel so the user knows to update that app.
     @Published private(set) var activeClientUsesLegacyToken = false {
@@ -730,7 +738,7 @@ final class HostSessionCoordinator: ObservableObject {
                 phase = .signalingConnected
                 connectedClientName = message.envelope.sender.displayName
             }
-            await handleClientOffer(offer, sender: message.envelope.sender)
+            await handleClientOffer(offer, sender: message.envelope.sender, protocolVersion: message.envelope.protocolVersion)
 
         case .iceCandidate(let candidate):
             guard candidate.sessionID == activeSessionID else {
@@ -797,7 +805,7 @@ final class HostSessionCoordinator: ObservableObject {
         try await store.revokePeer(id: peer.id)
     }
 
-    private func handleClientOffer(_ offer: SessionOfferMessage, sender: SignalingPeer) async {
+    private func handleClientOffer(_ offer: SessionOfferMessage, sender: SignalingPeer, protocolVersion: Int) async {
         let revision = trustRevision
         guard !revokingFingerprints.contains(sender.publicKeyFingerprint ?? "") else { return }
 
@@ -969,6 +977,8 @@ final class HostSessionCoordinator: ObservableObject {
         // Set only now that this offer owns the session: releasing the previous device's session
         // above clears the flag, and an offer declined above must not change it for that device.
         activeClientUsesLegacyToken = sessionToken.isLegacyPlaintext
+        clientProtocolVersion = protocolVersion
+        refusedOlderAppDevice = nil
 
         // Proceed with session
         phase = .negotiating
@@ -1136,6 +1146,7 @@ final class HostSessionCoordinator: ObservableObject {
             return (plain, true)
         case .rejected(let reason):
             logger.warning("Rejected offer from \(clientName): \(reason, privacy: .public)")
+            if reason == HostSessionTokenPolicy.appTooOldReason { refusedOlderAppDevice = clientName }
             await eventLogStore.append(EventLogItem(
                 severity: .warning,
                 category: "Trust",
@@ -2465,8 +2476,8 @@ final class HostSessionCoordinator: ObservableObject {
                             selectedDisplayID: nil,
                             negotiatedCapabilities: negotiatedCapabilities,
                             lockState: lockStateProvider(),
-                            sessionMode: sessionModeController.currentMode,
-                            supportsRemoteUnlock: false
+                            sessionMode: clientProtocolVersion >= 2 ? sessionModeController.currentMode : nil,
+                            supportsRemoteUnlock: clientProtocolVersion >= 2 ? false : nil
                         )
                     ),
                     sessionID: sessionID,
@@ -2484,8 +2495,8 @@ final class HostSessionCoordinator: ObservableObject {
                             selectedDisplayID: nil,
                             negotiatedCapabilities: negotiatedCapabilities,
                             lockState: lockStateProvider(),
-                            sessionMode: sessionModeController.currentMode,
-                            supportsRemoteUnlock: effectiveSupportsRemoteUnlock
+                            sessionMode: clientProtocolVersion >= 2 ? sessionModeController.currentMode : nil,
+                            supportsRemoteUnlock: clientProtocolVersion >= 2 ? effectiveSupportsRemoteUnlock : nil
                         )
                     ),
                     sessionID: sessionID,
@@ -2515,8 +2526,8 @@ final class HostSessionCoordinator: ObservableObject {
                         selectedDisplayID: selectedDisplayID,
                         negotiatedCapabilities: negotiated,
                         lockState: lockStateProvider(),
-                        sessionMode: sessionModeController.currentMode,
-                        supportsRemoteUnlock: effectiveSupportsRemoteUnlock
+                        sessionMode: clientProtocolVersion >= 2 ? sessionModeController.currentMode : nil,
+                        supportsRemoteUnlock: clientProtocolVersion >= 2 ? effectiveSupportsRemoteUnlock : nil
                     )
                 ),
                 sessionID: sessionID,

@@ -446,6 +446,8 @@ final class ClientSessionCoordinator: ObservableObject {
     /// Nonce of the key request in flight; a bundle answering any other nonce is ignored.
     private var pendingHostKeyNonce: Data?
     private var receivedHostKeyBundle: SignedHostKeyBundle?
+    /// From the Mac's signed messages, so the app can tell which side is older.
+    private var hostProtocolVersion: Int?
     /// The host proved its key-agreement key on this connection.
     private var hostKeyExchangeVerified = false
     private var hostConfirmationAccepted = false
@@ -963,7 +965,7 @@ final class ClientSessionCoordinator: ObservableObject {
                         )
                     }
                     throw RemoteDesktopError.timeout(
-                        "No answer from the Mac. Make sure Vamp Sync is running and that your firewall isn't blocking it."
+                        addingUpdateGuidance(to: "No answer from the Mac. Make sure Vamp Sync is running and that your firewall isn't blocking it.")
                     )
                 }
                 try await Task.sleep(nanoseconds: 500_000_000)
@@ -1140,6 +1142,16 @@ final class ClientSessionCoordinator: ObservableObject {
         if (error as? URLError)?.code == .cancelled { return true }
         let nsError = error as NSError
         return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
+    /// Set only when the Mac runs a different protocol version than this app.
+    private var updateGuidance: String? {
+        ClientUpdateGuidance.message(hostVersion: hostProtocolVersion, hostName: connectedHostName ?? String(localized: "your Mac"))
+    }
+
+    /// For failures that usually have another cause, such as nobody approving the device.
+    private func addingUpdateGuidance(to message: String) -> String {
+        updateGuidance.map { String(localized: "\(message) If that doesn’t help: \($0)") } ?? message
     }
 
     private func userFacingConnectionError(_ error: Error, endpoint: ResolvedHostEndpoint) -> String {
@@ -1531,6 +1543,7 @@ final class ClientSessionCoordinator: ObservableObject {
         self.hostUsesLegacyHandshake = false
         self.hostKeyExchangeVerified = false
         self.receivedHostKeyBundle = nil
+        self.hostProtocolVersion = nil
         self.offerSentForSessionID = nil
         self.webRTCSessionManager.configureControlChannelAuth(sessionTokenHex: nil)
         self.webRTCSessionManager.usesControlChannelAuthV2 = false
@@ -1583,7 +1596,7 @@ final class ClientSessionCoordinator: ObservableObject {
                 if self.activeSessionID == sessionID,
                    (self.phase == .negotiating || self.phase == .signalingConnected) {
                     self.phase = .error
-                    self.errorMessage = "The Mac closed the pairing request. Click Vamp Sync in the Mac's menu bar, approve this device, then connect again."
+                    self.errorMessage = self.addingUpdateGuidance(to: "The Mac closed the pairing request. Click Vamp Sync in the Mac's menu bar, approve this device, then connect again.")
                 }
             } catch {
                 self.logger.warning("Signaling receive ended: \(error.localizedDescription)")
@@ -1591,10 +1604,13 @@ final class ClientSessionCoordinator: ObservableObject {
                    (self.phase == .negotiating || self.phase == .signalingConnected) {
                     self.phase = .error
                     let elapsed = Date().timeIntervalSince(listenStartedAt)
-                    if elapsed >= 15 {
+                    if case BonjourSignalingService.SignalingError.newerAppRequired = error {
+                        self.hostProtocolVersion = .max
+                        self.errorMessage = self.updateGuidance
+                    } else if elapsed >= 15 {
                         self.errorMessage = "Approval timed out. Click Vamp Sync in the Mac's menu bar, approve this device, then connect again."
                     } else {
-                        self.errorMessage = "The Mac closed the connection before it finished connecting. Check Vamp Sync in the Mac's menu bar (or wait a minute if you retried several times), then try again."
+                        self.errorMessage = self.addingUpdateGuidance(to: "The Mac closed the connection before it finished connecting. Check Vamp Sync in the Mac's menu bar (or wait a minute if you retried several times), then try again.")
                     }
                 }
             }
@@ -1612,6 +1628,7 @@ final class ClientSessionCoordinator: ObservableObject {
         }
 
         let event = message.envelope.event
+        if message.envelope.sender.role == .host { hostProtocolVersion = message.envelope.protocolVersion }
 
         guard offerSentForSessionID == sessionID || HostKeyExchangePolicy.acceptsBeforeOffer(event.kind) else {
             logger.warning("Ignoring \(event.kind.rawValue, privacy: .public) from the host before the offer was sent")
@@ -2006,6 +2023,22 @@ final class ClientSessionCoordinator: ObservableObject {
                     ))
                 }
 
+                // The Mac approved this device and answered, but its session details never
+                // arrived in a form this app could verify. Between different versions that is
+                // the mismatch itself, and controls would stay dead even if video plays.
+                if self.negotiatedCapabilities == nil,
+                   elapsed >= Self.mediaArrivalTimeoutSeconds,
+                   let guidance = self.updateGuidance {
+                    self.phase = .error
+                    self.errorMessage = guidance
+                    await self.eventLogStore.append(EventLogItem(
+                        severity: .error,
+                        category: "Session",
+                        message: "No readable session details from the Mac; it runs protocol v\(self.hostProtocolVersion ?? 0), this app v\(RemoteDesktopConstants.protocolVersion)"
+                    ))
+                    break
+                }
+
                 // Media-arrival watchdog. The negotiation timeout only covers
                 // .negotiating/.signalingConnected; once the host answer is applied we sit in
                 // .waitingForMedia with no deadline, so a wedged encoder / never-opened video
@@ -2061,7 +2094,8 @@ final class ClientSessionCoordinator: ObservableObject {
                 }
 
                 // Exit once we have confirmed the decoder is healthy (keyframe received).
-                if keyframesReceived > 0, diag.firstFrameReceivedAt != nil {
+                if keyframesReceived > 0, diag.firstFrameReceivedAt != nil,
+                   self.negotiatedCapabilities != nil || self.updateGuidance == nil {
                     break
                 }
 
@@ -2945,3 +2979,13 @@ extension ClientSessionCoordinator: RemoteSessionControlling {
         await endSession()
     }
 }
+
+#if SCREENSHOTS
+extension ClientSessionCoordinator {
+    /// Screenshot builds only: the connected Mac reports it is locked.
+    func showSampleLock(offersUnlock: Bool) {
+        canOfferRemoteUnlock = offersUnlock
+        hostLockState = .lockedOrLoginWindow
+    }
+}
+#endif
