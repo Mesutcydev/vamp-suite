@@ -7,7 +7,7 @@ their original product names. The format follows
 
 ## [Unreleased]
 
-### Vamp Sync 4.0.12 (build 109), Vamp Control iOS 4.2.1 (build 106), next App Stream
+### Vamp Sync 4.0.12 (build 109), Vamp Control macOS 2.1.10 (build 90), Vamp Control iOS 4.2.1 (build 106), next App Stream
 
 - App and Mac on different versions: a connection that fails because one side is older now
   says which one to update (the app on this device, or Vamp Sync on the Mac) and how. Vamp
