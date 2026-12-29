@@ -569,12 +569,35 @@ final class ClientSessionCoordinator: ObservableObject {
 
     #if os(iOS)
     private func refreshLiveActivity() {
+        guard LiveActivityPreferences.isEnabled else {
+            liveActivity.end()
+            return
+        }
         guard activeSessionID != nil, let startedAt = sessionStartedAt else { return }
         liveActivity.update(
             hostDisplayName: connectedHostName ?? "Mac",
             quality: networkQuality,
             startedAt: startedAt,
             isReconnecting: isReconnectInProgress,
+            agentSummary: controlRoomModel.liveActivitySummary,
+            pendingApprovalCount: controlRoomModel.pendingApprovals.count
+        )
+    }
+
+    func syncLiveActivityPreference() {
+        if !LiveActivityPreferences.isEnabled {
+            liveActivity.end()
+            return
+        }
+        guard let sessionID = activeSessionID,
+              phase == .receiving || phase == .waitingForMedia else {
+            return
+        }
+        liveActivity.start(
+            sessionID: sessionID,
+            hostDisplayName: connectedHostName ?? "Mac",
+            quality: networkQuality,
+            startedAt: sessionStartedAt ?? Date(),
             agentSummary: controlRoomModel.liveActivitySummary,
             pendingApprovalCount: controlRoomModel.pendingApprovals.count
         )
@@ -1679,6 +1702,13 @@ final class ClientSessionCoordinator: ObservableObject {
             if let lockState = ready.lockState {
                 hostLockState = lockState
             }
+            if let mode = ready.sessionMode {
+                sessionMode = mode
+            }
+            if let allowsUnlock = ready.allowsRemoteUnlockEntry {
+                canOfferRemoteUnlock = allowsUnlock
+                    && hostKeyExchangeVerified && !hostUsesLegacyHandshake
+            }
             terminalOnlySession = ready.negotiatedCapabilities.supportsTerminal
                 && ready.negotiatedCapabilities.supportsMultipleTerminals
                 && !ready.negotiatedCapabilities.supportsMultiDisplay
@@ -1916,12 +1946,21 @@ final class ClientSessionCoordinator: ObservableObject {
         videoObserverTask = Task { [weak self] in
             guard let self else { return }
             let startedWaiting = Date()
+            var lastUnlockedCheck = startedWaiting
+            var unlockedWaitSeconds: TimeInterval = 0
             var diagnosticFiredAt5s = false
             var keyframeRequestSentAt: Date?
             var hasReportedFirstFrame = false
 
             while !Task.isCancelled {
                 guard self.activeSessionID == sessionID else { break }
+                let now = Date()
+                if self.hostLockState == .lockedOrLoginWindow {
+                    lastUnlockedCheck = now
+                } else {
+                    unlockedWaitSeconds += max(0, now.timeIntervalSince(lastUnlockedCheck))
+                    lastUnlockedCheck = now
+                }
                 let diag = self.webRTCSessionManager.streamDiagnostics
 
                 if diag.firstFrameReceivedAt != nil, !hasReportedFirstFrame {
@@ -1978,7 +2017,8 @@ final class ClientSessionCoordinator: ObservableObject {
                 // Vamp Sync session on a Screen-Recording error 15s after connecting.
                 if diag.firstFrameReceivedAt == nil,
                    !self.appStreamingOnlySession,
-                   elapsed >= Self.mediaArrivalTimeoutSeconds,
+                   self.hostLockState != .lockedOrLoginWindow,
+                   unlockedWaitSeconds >= Self.mediaArrivalTimeoutSeconds,
                    self.phase == .waitingForMedia {
                     self.logger.error("No video after \(String(format: "%.0f", elapsed))s in waitingForMedia — surfacing error")
                     self.phase = .error

@@ -251,6 +251,16 @@ final class HostSessionCoordinator: ObservableObject {
     /// terminal/audio when actually enabled on this Mac.
     var isTerminalModeEnabled: () -> Bool = { false }
     var isAudioStreamingEnabled: () -> Bool = { false }
+    var isRemoteUnlockEnabled: () -> Bool = { true }
+    private var needsCaptureRestartAfterUnlock = false
+    private var pendingLockedOfferQualityPreset: StreamQualityPreset?
+    private var pendingLockedRequestedDisplayID: String?
+
+    private var effectiveSupportsRemoteUnlock: Bool {
+        runtimePolicy.supportsRemoteUnlock
+            && !sessionModeController.currentMode.blocksRemoteInput
+            && isRemoteUnlockEnabled()
+    }
     /// Notifies the host environment when an active client session starts or ends
     /// (used to gate Store `LockStateMonitor` polling and sleep assertions).
     var onSessionActivityChanged: ((Bool) -> Void)?
@@ -633,6 +643,9 @@ final class HostSessionCoordinator: ObservableObject {
         activeClientUsesLegacyToken = false
         latestObservedLayout = nil
         activeStreamDisplayRestartKey = nil
+        needsCaptureRestartAfterUnlock = false
+        pendingLockedOfferQualityPreset = nil
+        pendingLockedRequestedDisplayID = nil
         lastDesktopDisplayID = nil
         isApplyingPerformanceProfile = false
         needsPerformanceProfileReapply = false
@@ -1161,6 +1174,11 @@ final class HostSessionCoordinator: ObservableObject {
         inputCommandRouter.onSetActiveDisplays = { [weak self] message in
             await self?.handleSetActiveDisplays(message)
         }
+        inputCommandRouter.onControlChannelAuthenticated = { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.publishHostStatusUpdate()
+            }
+        }
         inputCommandRouter.startListening(
             sessionID: sessionID,
             expectedSessionTokenHex: sessionTokenHex,
@@ -1174,6 +1192,9 @@ final class HostSessionCoordinator: ObservableObject {
         terminalOnly: Bool
     ) async {
         guard activeSessionID == sessionID else { return }
+        needsCaptureRestartAfterUnlock = false
+        pendingLockedOfferQualityPreset = nil
+        pendingLockedRequestedDisplayID = nil
         phase = .pipelineStarting
         onSessionActivityChanged?(true)
         #if os(macOS)
@@ -1196,7 +1217,12 @@ final class HostSessionCoordinator: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] newState in
                 guard let self else { return }
-                Task { await self.publishHostStatusUpdate() }
+                Task {
+                    if newState == .unlockedActiveSession, self.needsCaptureRestartAfterUnlock {
+                        await self.restartCaptureAfterUnlockIfNeeded()
+                    }
+                    await self.publishHostStatusUpdate()
+                }
                 self.logger.info("Host lock state changed: \(newState.statusLabel, privacy: .public)")
             }
 
@@ -1287,6 +1313,24 @@ final class HostSessionCoordinator: ObservableObject {
             }
 
         } catch {
+            if let captureError = error as? CaptureEngineError,
+               case .streamFailed = captureError,
+               lockStateProvider() == .lockedOrLoginWindow,
+               activeSessionID == sessionID {
+                logger.warning("Capture yielded no frames while Mac is locked — keeping session alive for Remote Unlock")
+                needsCaptureRestartAfterUnlock = true
+                pendingLockedOfferQualityPreset = offer.qualityPreset
+                pendingLockedRequestedDisplayID = offer.requestedDisplayID
+                await eventLogStore.append(EventLogItem(
+                    severity: .warning,
+                    category: "Session",
+                    message: "Mac is locked and capture is waiting for unlock; Remote Unlock remains available"
+                ))
+                if !hasPublishedInitialSessionState {
+                    await publishInitialSessionState(sessionID: sessionID)
+                }
+                return
+            }
             logger.error("Pipeline start failed: \(error.localizedDescription)")
             let isPermissionError: Bool
             if let captureError = error as? CaptureEngineError,
@@ -1914,7 +1958,7 @@ final class HostSessionCoordinator: ObservableObject {
                     thermalState: performanceStateController.thermalState,
                     lowPowerModeEnabled: performanceStateController.lowPowerModeEnabled,
                     lockState: lockStateProvider(),
-                    supportsRemoteUnlock: runtimePolicy.supportsRemoteUnlock
+                    supportsRemoteUnlock: effectiveSupportsRemoteUnlock
                 )
             )
             try webRTCSessionManager.sendDataMessage(statusEnvelope)
@@ -2181,6 +2225,9 @@ final class HostSessionCoordinator: ObservableObject {
         requestedDynamicRange = .sdr
         hasPublishedInitialSessionState = false
         hasSentInitialDataChannelState = false
+        needsCaptureRestartAfterUnlock = false
+        pendingLockedOfferQualityPreset = nil
+        pendingLockedRequestedDisplayID = nil
         pendingDisplayLayoutChangeTask?.cancel()
         pendingDisplayLayoutChangeTask = nil
         initialDataChannelRetryTask?.cancel()
@@ -2417,7 +2464,9 @@ final class HostSessionCoordinator: ObservableObject {
                             sessionID: sessionID,
                             selectedDisplayID: nil,
                             negotiatedCapabilities: negotiatedCapabilities,
-                            lockState: lockStateProvider()
+                            lockState: lockStateProvider(),
+                            sessionMode: sessionModeController.currentMode,
+                            supportsRemoteUnlock: false
                         )
                     ),
                     sessionID: sessionID,
@@ -2434,7 +2483,9 @@ final class HostSessionCoordinator: ObservableObject {
                             sessionID: sessionID,
                             selectedDisplayID: nil,
                             negotiatedCapabilities: negotiatedCapabilities,
-                            lockState: lockStateProvider()
+                            lockState: lockStateProvider(),
+                            sessionMode: sessionModeController.currentMode,
+                            supportsRemoteUnlock: effectiveSupportsRemoteUnlock
                         )
                     ),
                     sessionID: sessionID,
@@ -2450,8 +2501,8 @@ final class HostSessionCoordinator: ObservableObject {
                 return
             }
 
-            let layout = try await displayLayoutProvider.currentDisplayLayout()
-            let selectedDisplayID = captureEngine.diagnostics.currentDisplayID ?? layout.primaryDisplayID
+            let layout = try? await displayLayoutProvider.currentDisplayLayout()
+            let selectedDisplayID = captureEngine.diagnostics.currentDisplayID ?? layout?.primaryDisplayID ?? lastDesktopDisplayID
 
             // Use real capability negotiation
             let negotiated = negotiatedCapabilities
@@ -2463,17 +2514,23 @@ final class HostSessionCoordinator: ObservableObject {
                         sessionID: sessionID,
                         selectedDisplayID: selectedDisplayID,
                         negotiatedCapabilities: negotiated,
-                        lockState: lockStateProvider()
+                        lockState: lockStateProvider(),
+                        sessionMode: sessionModeController.currentMode,
+                        supportsRemoteUnlock: effectiveSupportsRemoteUnlock
                     )
                 ),
                 sessionID: sessionID,
                 recipient: nil
             )
 
-            let sentImmediately = sendInitialDataChannelState(layout: layout, sessionID: sessionID)
-            if !sentImmediately {
-                logger.info("Data channel messages deferred (channels not yet open). Scheduling retry.")
-                scheduleInitialDataChannelStateRetry(layout: layout, sessionID: sessionID)
+            if let layout {
+                let sentImmediately = sendInitialDataChannelState(layout: layout, sessionID: sessionID)
+                if !sentImmediately {
+                    logger.info("Data channel messages deferred (channels not yet open). Scheduling retry.")
+                    scheduleInitialDataChannelStateRetry(layout: layout, sessionID: sessionID)
+                }
+            } else {
+                await publishHostStatusUpdate()
             }
 
             phase = .streaming
@@ -2509,7 +2566,7 @@ final class HostSessionCoordinator: ObservableObject {
                         thermalState: performanceStateController.thermalState,
                         lowPowerModeEnabled: performanceStateController.lowPowerModeEnabled,
                         lockState: lockStateProvider(),
-                        supportsRemoteUnlock: runtimePolicy.supportsRemoteUnlock
+                        supportsRemoteUnlock: effectiveSupportsRemoteUnlock
                     )
                 )
             )
@@ -2587,10 +2644,10 @@ final class HostSessionCoordinator: ObservableObject {
     func publishHostStatusUpdate() async {
         guard let sessionID = activeSessionID else { return }
         do {
-            let displayLayout = try await displayLayoutProvider.currentDisplayLayout()
+            let displayLayout = try? await displayLayoutProvider.currentDisplayLayout()
             #if os(macOS)
             let activeWindow = activeWindowTarget
-            let layout: DisplayLayout
+            let layout: DisplayLayout?
             let selectedDisplayID: String?
             if sessionStartsWithAppBrowser, let activeWindow {
                 // Dedicated app-streaming sessions expose only the active window descriptor.
@@ -2603,11 +2660,12 @@ final class HostSessionCoordinator: ObservableObject {
             } else {
                 layout = displayLayout
                 selectedDisplayID = (activeWindow != nil ? lastDesktopDisplayID : captureEngine.diagnostics.currentDisplayID)
-                    ?? displayLayout.primaryDisplayID
+                    ?? displayLayout?.primaryDisplayID
+                    ?? lastDesktopDisplayID
             }
             #else
             let layout = displayLayout
-            let selectedDisplayID = captureEngine.diagnostics.currentDisplayID ?? layout.primaryDisplayID
+            let selectedDisplayID = captureEngine.diagnostics.currentDisplayID ?? layout?.primaryDisplayID ?? lastDesktopDisplayID
             #endif
             let statusEnvelope = try DataChannelEnvelope.hostStatus(
                 HostStatusMessage(
@@ -2621,12 +2679,52 @@ final class HostSessionCoordinator: ObservableObject {
                     thermalState: performanceStateController.thermalState,
                     lowPowerModeEnabled: performanceStateController.lowPowerModeEnabled,
                     lockState: lockStateProvider(),
-                    supportsRemoteUnlock: runtimePolicy.supportsRemoteUnlock
+                    supportsRemoteUnlock: effectiveSupportsRemoteUnlock
                 )
             )
             try webRTCSessionManager.sendDataMessage(statusEnvelope)
         } catch {
             logger.info("Host status update deferred: \(error.localizedDescription)")
+        }
+    }
+
+    private func restartCaptureAfterUnlockIfNeeded() async {
+        guard needsCaptureRestartAfterUnlock,
+              let sessionID = activeSessionID,
+              !activeSessionIsTerminalOnly,
+              !sessionStartsWithAppBrowser else {
+            return
+        }
+        needsCaptureRestartAfterUnlock = false
+        let requestedPreset = pendingLockedOfferQualityPreset ?? currentQualityPreset
+        let requestedDisplayID = pendingLockedRequestedDisplayID
+        pendingLockedOfferQualityPreset = nil
+        pendingLockedRequestedDisplayID = nil
+        do {
+            let layout = try await displayLayoutProvider.currentDisplayLayout()
+            let qualityPreset = performanceStateController.setActivePreset(requestedPreset)
+            guard let display = requestedDisplayID.flatMap({ layout.display(withID: $0) })
+                ?? layout.primaryDisplayID.flatMap({ layout.display(withID: $0) })
+                ?? layout.displays.first else {
+                return
+            }
+            await captureEngine.stopCapture()
+            await encoderPipeline.stopEncoding()
+            try await encoderPipeline.configure(
+                for: display,
+                qualityPreset: qualityPreset,
+                codec: negotiatedEncoderCodec,
+                dynamicRange: negotiatedDynamicRange
+            )
+            try await encoderPipeline.startEncoding()
+            try await startCaptureAndWaitForFirstFrame(
+                displayID: display.id,
+                qualityPreset: qualityPreset
+            )
+            markActiveStreamDisplay(display)
+            _ = sendDisplayStateMessages(layout: layout, sessionID: sessionID, reason: "unlocked_restart", overrideDisplay: display)
+        } catch {
+            logger.warning("Capture restart after unlock failed: \(error.localizedDescription)")
         }
     }
 

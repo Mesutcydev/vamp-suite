@@ -662,5 +662,191 @@ final class QUICAndBinaryFramingTests: XCTestCase {
         }
         XCTAssertEqual(receivedFallback?.command, fallbackInput.command)
     }
+
+    // MARK: - 6. Early Host -> Client Control Frame Buffering (Remote Unlock Regression)
+
+    func testHostImmediateHostStatusUponConnectIsNotDroppedBeforeClientDelegateAttached() async throws {
+        for iteration in 1...5 {
+            let tokenHex = makeSessionTokenHex(seed: 40 + iteration)
+            let sessionID = UUID()
+            let hostID = UUID()
+            let display = DisplayDescriptor(
+                id: "1",
+                name: "Built-in Display",
+                frame: DesktopRect(origin: DesktopPoint(x: 0, y: 0), size: DesktopSize(width: 1440, height: 900)),
+                pixelSize: DesktopSize(width: 2880, height: 1800),
+                scaleFactor: 2.0,
+                isPrimary: true
+            )
+            let layout = DisplayLayout(displays: [display], primaryDisplayID: display.id, virtualBounds: display.frame)
+            let config = DisplayStreamConfiguration(display: display, streamWidth: 2880, streamHeight: 1800)
+
+            let hostProvider = QUICPeerConnectionProvider()
+            hostProvider.preferQUIC = true
+            hostProvider.configureTransportSecurity(sessionTokenHex: tokenHex)
+
+            let clientProvider = QUICPeerConnectionProvider()
+            clientProvider.preferQUIC = true
+            clientProvider.setRemoteHost("127.0.0.1")
+            clientProvider.configureTransportSecurity(sessionTokenHex: tokenHex)
+
+            let hostManager = WebRTCSessionManager(peerConnectionProvider: hostProvider)
+            let clientManager = WebRTCSessionManager(peerConnectionProvider: clientProvider)
+            hostManager.configureControlChannelAuth(sessionTokenHex: tokenHex)
+            clientManager.configureControlChannelAuth(sessionTokenHex: tokenHex)
+            hostManager.usesControlChannelAuthV2 = true
+            clientManager.usesControlChannelAuthV2 = true
+
+            defer {
+                Task {
+                    await clientManager.closeSession()
+                    await hostManager.closeSession()
+                }
+            }
+
+            try await hostManager.prepareSession(id: sessionID, role: .host)
+            try await clientManager.prepareSession(id: sessionID, role: .client)
+
+            let offer = try await clientManager.createOffer(
+                sessionID: sessionID,
+                qualityPreset: .balanced,
+                displayID: nil
+            )
+            let answer = try await hostManager.applyRemoteOffer(offer)
+
+            let clientMessages = clientManager.receiveDataMessages()
+            let hostConnUpdates = hostManager.connectionStateUpdates()
+
+            // Mirror HostSessionCoordinator: push displayLayout, displayConfigurationChanged,
+            // and hostStatus IMMEDIATELY when host reaches .connected — before client finishes
+            // processing its auth ack and attaching channel delegates.
+            let hostSendTask = Task {
+                for await state in hostConnUpdates {
+                    if state == .connected {
+                        if let e1 = try? DataChannelEnvelope.displayLayout(DisplayLayoutMessage(layout: layout)) {
+                            try? hostManager.sendDataMessage(e1)
+                        }
+                        if let e2 = try? DataChannelEnvelope.displayConfigurationChanged(
+                            DisplayConfigurationChangedMessage(sessionID: sessionID, configuration: config, layout: layout, reason: "initial")
+                        ) {
+                            try? hostManager.sendDataMessage(e2)
+                        }
+                        if let e3 = try? DataChannelEnvelope.hostStatus(
+                            HostStatusMessage(
+                                hostID: hostID,
+                                connectionState: .connected,
+                                activeSessionID: sessionID,
+                                displayLayout: layout,
+                                selectedDisplayID: display.id,
+                                sessionMode: .fullControl,
+                                lockState: .lockedOrLoginWindow,
+                                supportsRemoteUnlock: true
+                            )
+                        ) {
+                            try? hostManager.sendDataMessage(e3)
+                        }
+                        break
+                    }
+                }
+            }
+
+            try await clientManager.applyRemoteAnswer(answer)
+
+            let collected = await awaitWithTimeout(seconds: 4.0) { () -> [DataChannelEnvelope]? in
+                var received: [DataChannelEnvelope] = []
+                for await env in clientMessages {
+                    received.append(env)
+                    if received.count == 3 { return received }
+                }
+                return received
+            } ?? []
+            hostSendTask.cancel()
+
+            XCTAssertEqual(
+                collected.map(\.kind),
+                [.displayLayout, .displayConfigurationChanged, .hostStatus],
+                "Iteration \(iteration): client dropped or reordered early control messages over QUIC"
+            )
+            if let statusEnv = collected.last, let status = try? statusEnv.decodeHostStatus() {
+                XCTAssertEqual(status.activeSessionID, sessionID, "Iteration \(iteration)")
+                XCTAssertEqual(status.lockState, .lockedOrLoginWindow, "Iteration \(iteration)")
+                XCTAssertEqual(status.supportsRemoteUnlock, true, "Iteration \(iteration)")
+                XCTAssertEqual(status.allowsRemoteUnlockEntry, true, "Iteration \(iteration)")
+            } else {
+                XCTFail("Iteration \(iteration): missing decoded HostStatusMessage")
+            }
+
+            await clientManager.closeSession()
+            await hostManager.closeSession()
+        }
+    }
+
+    func testQUICAndLANDataChannelBufferEarlyInboundFramesInFIFOOrder() {
+        final class ReentrantRecordingDelegate: DataChannelDelegate, @unchecked Sendable {
+            private let lock = NSLock()
+            var received: [String] = []
+            private let onFirst: (any DataChannelProtocol) -> Void
+
+            init(onFirst: @escaping (any DataChannelProtocol) -> Void) {
+                self.onFirst = onFirst
+            }
+
+            func dataChannel(_ channel: any DataChannelProtocol, didChangeState state: DataChannelState) {}
+
+            func dataChannel(_ channel: any DataChannelProtocol, didReceiveData data: Data) {
+                let text = String(decoding: data, as: UTF8.self)
+                let isFirst: Bool = lock.withLock {
+                    received.append(text)
+                    return received.count == 1
+                }
+                if isFirst {
+                    onFirst(channel)
+                }
+            }
+        }
+
+        // QUICDataChannel FIFO + reentrant receive during drain
+        let dummyQUICConn = QUICPeerConnection(
+            remoteHost: nil,
+            fixedQUICPort: nil,
+            sessionTokenHex: nil,
+            enableDatagrams: false,
+            allowZeroRTT: false,
+            localIdentity: nil,
+            fallbackProvider: LANPeerConnectionProvider(),
+            fallbackConfiguration: WebRTCConfiguration(),
+            delegate: DummyPeerConnectionDelegate()
+        )
+        let quicChannel = QUICDataChannel(label: "control", channelTag: 0, preferDatagram: false, connection: dummyQUICConn)
+        quicChannel.receiveData(Data("first".utf8))
+        quicChannel.receiveData(Data("second".utf8))
+        let quicDelegate = ReentrantRecordingDelegate { ch in
+            (ch as? QUICDataChannel)?.receiveData(Data("third".utf8))
+        }
+        quicChannel.setDelegate(quicDelegate)
+        XCTAssertEqual(quicDelegate.received, ["first", "second", "third"])
+
+        // LANDataChannel FIFO + reentrant receive during drain
+        let dummyLANConn = LANPeerConnection(
+            remoteHost: nil,
+            delegate: DummyPeerConnectionDelegate()
+        )
+        let lanChannel = LANDataChannel(label: "control", channelTag: 0, connection: dummyLANConn)
+        lanChannel.receiveData(Data("first".utf8))
+        lanChannel.receiveData(Data("second".utf8))
+        let lanDelegate = ReentrantRecordingDelegate { ch in
+            (ch as? LANDataChannel)?.receiveData(Data("third".utf8))
+        }
+        lanChannel.setDelegate(lanDelegate)
+        XCTAssertEqual(lanDelegate.received, ["first", "second", "third"])
+    }
+
+    private final class DummyPeerConnectionDelegate: PeerConnectionDelegate, @unchecked Sendable {
+        func peerConnection(_ pc: any PeerConnectionProtocol, didChangeConnectionState state: PeerConnectionState) {}
+        func peerConnection(_ pc: any PeerConnectionProtocol, didChangeICEConnectionState state: ICEConnectionState) {}
+        func peerConnection(_ pc: any PeerConnectionProtocol, didChangeICEGatheringState state: ICEGatheringState) {}
+        func peerConnection(_ pc: any PeerConnectionProtocol, didGenerateICECandidate candidate: ICECandidate) {}
+        func peerConnection(_ pc: any PeerConnectionProtocol, didOpenDataChannel channel: any DataChannelProtocol) {}
+    }
 }
 #endif

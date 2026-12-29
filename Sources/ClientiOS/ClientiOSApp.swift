@@ -248,6 +248,11 @@ struct ClientiOSApp: App {
                 }
                 #endif
                 CrashSafeStartupDiagnostics.mark("app.scene.task.started")
+                #if os(iOS)
+                if !LiveActivityPreferences.isEnabled {
+                    environment.sessionCoordinator.syncLiveActivityPreference()
+                }
+                #endif
                 if appLock.isLocked { launchIsVisible = false }
                 if !observersInstalled {
                     observersInstalled = true

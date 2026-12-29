@@ -108,6 +108,8 @@ final class HostInputCommandRouter: @unchecked Sendable {
     var onWorkspaceAccessRequest: (@Sendable (WorkspaceAccessRequestMessage) -> Void)?
     /// Called from `stopListening` so per-session services (terminal, etc.) can clean up.
     var onSessionStarted: (@Sendable (UUID) -> Void)?
+    /// Fired once per session when the client completes the control-channel auth handshake.
+    var onControlChannelAuthenticated: (@Sendable () -> Void)?
     /// Fired when listening stops because the transport session ended, with
     /// the session ID that was active. Terminals are deliberately NOT torn
     /// down here — the terminal service detaches them so a reconnect can
@@ -1448,6 +1450,7 @@ final class HostInputCommandRouter: @unchecked Sendable {
             category: "Trust",
             message: "Control channel authentication established"
         ))
+        onControlChannelAuthenticated?()
     }
 
     private func validateControlEnvelopeAuth(_ envelope: DataChannelEnvelope) -> Bool {

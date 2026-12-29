@@ -22,7 +22,7 @@ struct ControlSettingsView: View {
     @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
     @AppStorage(ControlKeyboardTheme.storageKey) private var keyboardTheme = ControlKeyboardTheme.vampStudio
     @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
-    @AppStorage("client.liveActivity.enabled") private var liveActivityEnabled = true
+    @AppStorage(LiveActivityPreferences.enabledKey) private var liveActivityEnabled = false
     @AppStorage(PictureInPicturePreferences.autoStartKey) private var autoStartPiP = true
     @AppStorage("client.clipboard.enabled") private var clipboardEnabled = true
     @AppStorage(ClientFileTransferPreference.storageKey) private var fileTransferEnabled = true
@@ -142,10 +142,14 @@ struct ControlSettingsView: View {
                     )
                     ControlRule()
                     explainedToggle(
-                        "Live Activity",
+                        "Live Activity & Dynamic Island",
                         detail: "Shows your active Mac session on the Lock Screen and Dynamic Island.",
                         isOn: $liveActivityEnabled
                     )
+                    .accessibilityIdentifier("control.liveActivity")
+                    .onChange(of: liveActivityEnabled) { _, _ in
+                        environment.sessionCoordinator.syncLiveActivityPreference()
+                    }
                 }
             } trailing: {
                 ControlConfigSection(command: "config privacy", label: "Privacy and trust",

@@ -1,6 +1,20 @@
 import Foundation
 import SharedModels
 
+/// User preference for Live Activity and Dynamic Island session cards.
+/// Defaults to `false` (off) until the user opts in from Settings.
+enum LiveActivityPreferences {
+    static let enabledKey = "client.liveActivity.enabled"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: enabledKey)
+    }
+
+    static var isEnabled: Bool {
+        isEnabled(defaults: .standard)
+    }
+}
+
 #if canImport(AppIntents) && os(iOS)
 import AppIntents
 #endif
@@ -25,6 +39,10 @@ final class LiveActivityService {
         agentSummary: String? = nil,
         pendingApprovalCount: Int = 0
     ) {
+        guard LiveActivityPreferences.isEnabled else {
+            end()
+            return
+        }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         cleanupStaleActivities(keeping: sessionID)
 
@@ -70,6 +88,10 @@ final class LiveActivityService {
         agentSummary: String? = nil,
         pendingApprovalCount: Int = 0
     ) {
+        guard LiveActivityPreferences.isEnabled else {
+            end()
+            return
+        }
         guard let activity else { return }
         let state = RemoteSessionActivityAttributes.ContentState(
             hostDisplayName: hostDisplayName,
@@ -99,9 +121,16 @@ final class LiveActivityService {
                 await Self.endActivity(trackedActivity)
             }
 
-            guard let currentSessionID else { return }
-            for existing in Activity<RemoteSessionActivityAttributes>.activities where existing.attributes.sessionID == currentSessionID {
-                await Self.endActivity(existing)
+            if let currentSessionID {
+                for existing in Activity<RemoteSessionActivityAttributes>.activities where existing.attributes.sessionID == currentSessionID {
+                    await Self.endActivity(existing)
+                }
+            } else {
+                // No tracked session ID: dismiss all remaining activities so orphaned
+                // Live Activities / Dynamic Island cards are cleared immediately.
+                for existing in Activity<RemoteSessionActivityAttributes>.activities {
+                    await Self.endActivity(existing)
+                }
             }
         }
     }

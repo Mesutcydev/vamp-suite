@@ -1299,6 +1299,21 @@ private struct AppStreamLockedStateView: View {
                 didAutoPrompt = false
             }
         }
+        .onChange(of: sessionCoordinator.canOfferRemoteUnlock) { _, allowed in
+            guard allowed else { return }
+            if let key = unlockHostKey {
+                hasSavedPassword = MacUnlockCredentialStore.hasSavedPassword(for: key)
+            } else {
+                hasSavedPassword = false
+            }
+            if hasSavedPassword,
+               !showsManualEntry,
+               !didAutoPrompt,
+               MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                didAutoPrompt = true
+                Task { await submitBiometricUnlock() }
+            }
+        }
     }
 
     @MainActor

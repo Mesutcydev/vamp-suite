@@ -1464,6 +1464,9 @@ private struct VampSyncCompanionPopover: View {
                     detail: Text("Let a paired device unlock this Mac with your login password. Passwords are never stored on this Mac."),
                     isOn: $remoteUnlockEnabled
                 )
+                .vampSyncOnChange(of: remoteUnlockEnabled) { _ in
+                    Task { await sessionCoordinator.publishHostStatusUpdate() }
+                }
             }
 
             if ClamshellVirtualDisplayService.isSupported {

@@ -122,7 +122,9 @@ struct HostLockedUnlockView: View {
                             }
 
                             if !canUnlock {
-                                Text("Unlock your Mac directly to resume this session.")
+                                Text(isViewOnly
+                                     ? "Unlock your Mac directly to resume this session."
+                                     : "Unlock your Mac directly, or enable Remote Unlock in Vamp Sync settings on your Mac.")
                                     .font(.subheadline)
                                     .foregroundStyle(secondaryInk)
                                     .multilineTextAlignment(.center)
@@ -339,6 +341,17 @@ struct HostLockedUnlockView: View {
         .onChange(of: sessionCoordinator.hostLockState) { _, newState in
             if newState == .unlockedActiveSession {
                 resetUnlockState()
+            }
+        }
+        .onChange(of: sessionCoordinator.canOfferRemoteUnlock) { _, allowed in
+            guard allowed, !isViewOnly else { return }
+            refreshSavedState()
+            if hasSavedPassword,
+               !showsManualField,
+               !didAutoPrompt,
+               MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                didAutoPrompt = true
+                Task { await submitBiometricUnlock() }
             }
         }
         .onDisappear {

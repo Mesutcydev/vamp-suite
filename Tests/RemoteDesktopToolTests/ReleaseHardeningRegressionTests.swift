@@ -490,5 +490,112 @@ final class ReleaseHardeningRegressionTests: XCTestCase {
         }
         XCTAssertNil(weakService, "HostTerminalService must deallocate cleanly without leaking or crashing")
     }
+
+    // MARK: - 10. SessionReadyMessage remote unlock fields & backward compatibility
+
+    func testSessionReadyMessageRemoteUnlockBackwardCompatibility() throws {
+        let sessionID = UUID()
+        let caps = NegotiatedCapabilities(videoCodec: .hevc, supportsMultiDisplay: true, supportsAudio: true, supportsMacClient: false)
+
+        // New host carrying explicit sessionMode and supportsRemoteUnlock.
+        let full = SessionReadyMessage(
+            sessionID: sessionID,
+            selectedDisplayID: "1",
+            negotiatedCapabilities: caps,
+            lockState: .lockedOrLoginWindow,
+            sessionMode: .fullControl,
+            supportsRemoteUnlock: true
+        )
+        let fullDecoded = try JSONDecoder().decode(SessionReadyMessage.self, from: JSONEncoder().encode(full))
+        XCTAssertEqual(fullDecoded.lockState, .lockedOrLoginWindow)
+        XCTAssertEqual(fullDecoded.sessionMode, .fullControl)
+        XCTAssertEqual(fullDecoded.supportsRemoteUnlock, true)
+        XCTAssertEqual(fullDecoded.allowsRemoteUnlockEntry, true)
+
+        // Disabled setting in fullControl must still advertise false.
+        let disabled = SessionReadyMessage(
+            sessionID: sessionID,
+            negotiatedCapabilities: caps,
+            lockState: .lockedOrLoginWindow,
+            sessionMode: .fullControl,
+            supportsRemoteUnlock: false
+        )
+        let disabledDecoded = try JSONDecoder().decode(SessionReadyMessage.self, from: JSONEncoder().encode(disabled))
+        XCTAssertEqual(disabledDecoded.supportsRemoteUnlock, false)
+        XCTAssertEqual(disabledDecoded.allowsRemoteUnlockEntry, false)
+
+        // Legacy payload omitting sessionMode and supportsRemoteUnlock decodes cleanly.
+        let legacyJSON = try JSONEncoder().encode(
+            SessionReadyMessage(
+                sessionID: sessionID,
+                selectedDisplayID: "1",
+                negotiatedCapabilities: caps,
+                lockState: .lockedOrLoginWindow
+            )
+        )
+        let legacyDecoded = try JSONDecoder().decode(SessionReadyMessage.self, from: legacyJSON)
+        XCTAssertNil(legacyDecoded.sessionMode)
+        XCTAssertNil(legacyDecoded.supportsRemoteUnlock)
+        XCTAssertNil(legacyDecoded.allowsRemoteUnlockEntry)
+
+        // Mode-only payload falls back cleanly.
+        let modeOnly = SessionReadyMessage(
+            sessionID: sessionID,
+            negotiatedCapabilities: caps,
+            sessionMode: .viewOnly
+        )
+        XCTAssertEqual(modeOnly.allowsRemoteUnlockEntry, false)
+    }
+
+    // MARK: - 11. HostInputCommandRouter invokes onControlChannelAuthenticated exactly once
+
+    @MainActor
+    func testHostInputCommandRouterFiresControlChannelAuthenticatedOnce() async throws {
+        let sessionManager = RecordingSessionManager()
+        let router = HostInputCommandRouter(
+            inputService: RecordingInputInjectionService(),
+            webRTCSessionManager: sessionManager,
+            eventLogStore: RecordingEventLogStore(),
+            modeProvider: HostSessionModeController(mode: .fullControl)
+        )
+        defer { router.stopListening() }
+
+        let sessionID = UUID()
+        let token = makeTokenHex()
+        let wrongToken = String(repeating: "ff", count: 32)
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var value = 0
+            func increment() { lock.withLock { value += 1 } }
+        }
+        let counter = Counter()
+        let firstAuth = expectation(description: "Valid controlAuth fires callback once")
+        router.onControlChannelAuthenticated = {
+            counter.increment()
+            if counter.value == 1 {
+                firstAuth.fulfill()
+            }
+        }
+
+        router.startListening(sessionID: sessionID, expectedSessionTokenHex: token)
+
+        // Invalid token must NOT fire callback.
+        sessionManager.emit(try DataChannelEnvelope.controlAuth(
+            ControlChannelAuthMessage(sessionID: sessionID, sessionToken: wrongToken)
+        ))
+        // First valid token fires callback.
+        sessionManager.emit(try DataChannelEnvelope.controlAuth(
+            ControlChannelAuthMessage(sessionID: sessionID, sessionToken: token)
+        ))
+        // Repeated valid token must NOT fire callback again.
+        sessionManager.emit(try DataChannelEnvelope.controlAuth(
+            ControlChannelAuthMessage(sessionID: sessionID, sessionToken: token)
+        ))
+
+        await fulfillment(of: [firstAuth], timeout: 2.0)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(counter.value, 1, "onControlChannelAuthenticated must fire exactly once per session")
+    }
 }
 #endif

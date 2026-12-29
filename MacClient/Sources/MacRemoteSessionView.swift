@@ -1330,9 +1330,6 @@ struct MacRemoteSessionView: View {
         if let id = coordinator.lastEndpoint?.id {
             return "sync:\(id.uuidString)"
         }
-        if let name = coordinator.connectedHostName, !name.isEmpty {
-            return "sync:\(name)"
-        }
         return nil
     }
 
@@ -1516,6 +1513,17 @@ struct MacRemoteSessionView: View {
                 didAutoPromptBiometricUnlock = true
                 await submitBiometricUnlock()
             } else if canUnlock {
+                focusUnlockPasswordField()
+            }
+        }
+        .onChange(of: coordinator.canOfferRemoteUnlock) { allowed in
+            guard allowed, MacDistributionPolicy.allowsRemoteChanges else { return }
+            refreshSavedUnlockState()
+            if hasSavedUnlockPassword, !showsManualUnlockField, !didAutoPromptBiometricUnlock,
+               MacUnlockCredentialStore.canAuthenticateDeviceOwner {
+                didAutoPromptBiometricUnlock = true
+                Task { await submitBiometricUnlock() }
+            } else {
                 focusUnlockPasswordField()
             }
         }

@@ -141,17 +141,31 @@ public struct SessionReadyMessage: Codable, Hashable, Sendable {
     /// Initial host lock state carried on the reliable signaling path.
     /// Older hosts omit it; clients retain their unlocked-compatible default.
     public var lockState: HostLockState?
+    /// Initial host session mode carried on the reliable signaling path.
+    public var sessionMode: SessionControlMode?
+    /// Edition and settings support for optional Remote Unlock, carried on the
+    /// reliable signaling path so clients don't depend on an early data-channel packet.
+    public var supportsRemoteUnlock: Bool?
+
+    /// Mirrors `HostStatusMessage.allowsRemoteUnlockEntry`.
+    public var allowsRemoteUnlockEntry: Bool? {
+        supportsRemoteUnlock ?? sessionMode.map { $0 != .viewOnly }
+    }
 
     public init(
         sessionID: UUID,
         selectedDisplayID: String? = nil,
         negotiatedCapabilities: NegotiatedCapabilities,
-        lockState: HostLockState? = nil
+        lockState: HostLockState? = nil,
+        sessionMode: SessionControlMode? = nil,
+        supportsRemoteUnlock: Bool? = nil
     ) {
         self.sessionID = sessionID
         self.selectedDisplayID = selectedDisplayID
         self.negotiatedCapabilities = negotiatedCapabilities
         self.lockState = lockState
+        self.sessionMode = sessionMode
+        self.supportsRemoteUnlock = supportsRemoteUnlock
     }
 }
 

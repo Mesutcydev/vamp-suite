@@ -427,9 +427,11 @@ final class HostAppEnvironment: ObservableObject {
         // normal control, so it stays unavailable in sandboxed builds.
         #if os(macOS) && !VAMP_APP_STORE
         if runtimePolicy.supportsRemoteUnlock {
-            self.inputCommandRouter.remoteUnlockEnabled = {
+            let remoteUnlockSetting: @Sendable () -> Bool = {
                 UserDefaults.standard.object(forKey: "host.remoteUnlock.enabled") as? Bool ?? false
             }
+            self.inputCommandRouter.remoteUnlockEnabled = remoteUnlockSetting
+            self.sessionCoordinator.isRemoteUnlockEnabled = remoteUnlockSetting
             let loginWindowInput = LoginWindowInputService(isLocked: { [weak monitor = self.lockStateMonitor] in
                 guard let monitor else { return false }
                 // Recheck before every stroke, including after each paced wait.
@@ -454,7 +456,11 @@ final class HostAppEnvironment: ObservableObject {
                     ))
                 }
             }
+        } else {
+            self.sessionCoordinator.isRemoteUnlockEnabled = { false }
         }
+        #else
+        self.sessionCoordinator.isRemoteUnlockEnabled = { false }
         #endif
         self.inputCommandRouter.onClipboardSync = { text in
             #if os(macOS)

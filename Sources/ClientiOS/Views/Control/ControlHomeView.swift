@@ -589,6 +589,19 @@ struct ControlHomeView: View {
         .onChange(of: coordinator.activeSessionID) { _, id in
             if id != nil { renderer.startReceiving() }
         }
+        .onChange(of: coordinator.hostLockState) { _, newState in
+            if newState == .lockedOrLoginWindow,
+               coordinator.phase == .waitingForMedia,
+               destination == nil,
+               !coordinator.appStreamingOnlySession {
+                connectingHost = nil
+                notice = nil
+                usage.startSession()
+                restoresDesktop = false
+                destination = .sync
+                AppHaptics.selection()
+            }
+        }
         .onChange(of: coordinator.phase) { _, phase in
             switch phase {
             case .receiving:
@@ -660,6 +673,15 @@ struct ControlHomeView: View {
                 notice = nil
                 usage.startSession()
                 destination = .apps
+                AppHaptics.selection()
+            case .waitingForMedia where coordinator.hostLockState == .lockedOrLoginWindow && !coordinator.appStreamingOnlySession:
+                // Connecting directly to a locked Mac: open the session view right away so the
+                // Remote Unlock overlay appears even before capture delivers a first frame.
+                connectingHost = nil
+                notice = nil
+                usage.startSession()
+                restoresDesktop = false
+                destination = .sync
                 AppHaptics.selection()
             case .idle:
                 connectingHost = nil

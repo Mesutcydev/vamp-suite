@@ -7,6 +7,22 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.11 (build 108), Vamp Control macOS 2.1.9 (build 89), Vamp Control iOS 4.2.1 (build 104)
+
+- Remote Unlock Fix: fixed a regression over QUIC where Face ID and password entry were
+  hidden when connecting to a locked Mac. Added bounded FIFO early-inbound buffering to
+  `QUICDataChannel` and `LANDataChannel`, fixed `WebRTCSessionManager` delegate-attachment
+  ordering, included `sessionMode` and `supportsRemoteUnlock` in `SessionReadyMessage`,
+  republished `HostStatusMessage` after control-channel auth and Remote Unlock setting
+  toggles, kept locked sessions alive when sleeping displays yield zero capture frames,
+  and opened the unlock overlay immediately on `.waitingForMedia`. Also refreshed
+  biometric auto-prompt when unlock capability arrives and dropped the mutable hostname
+  Keychain fallback on macOS.
+- Live Activity & Dynamic Island: made Live Activity and Dynamic Island optional in
+  Vamp Control iOS Settings (defaulting to OFF), wired immediate dismissal/start on
+  toggle, added startup cleanup for stale activities, and localized all new strings
+  across all 19 locales.
+
 ### Vamp Sync 4.0.10 (build 107), Vamp Control macOS 2.1.8 (build 88), Vamp Control iOS 4.2.0 (build 102)
 
 - Transport & Security: fixed client `.ping` handling so `.pong`, RTT measurement,

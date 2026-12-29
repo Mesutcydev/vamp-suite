@@ -1476,6 +1476,9 @@ private struct HostSettingsView: View {
 
             Section("Remote Unlock") {
                 Toggle("Enabled", isOn: $remoteUnlockEnabled)
+                    .onChange(of: remoteUnlockEnabled) { _ in
+                        Task { await environment.sessionCoordinator.publishHostStatusUpdate() }
+                    }
                 Text("Off by default. When on, a paired client can type your Mac login password at the login window (rate-limited, never logged).")
                     .font(.caption)
                     .foregroundStyle(.secondary)

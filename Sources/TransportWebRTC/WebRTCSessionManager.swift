@@ -1199,20 +1199,20 @@ private final class PeerConnectionDelegateAdapter: PeerConnectionDelegate, @unch
 
         if channel.label == "video" {
             let videoDelegate = VideoChannelDelegateAdapter(manager: manager)
-            channel.setDelegate(videoDelegate)
             manager.lock.lock()
             manager._videoChannel = channel
             manager._videoChannelDelegateAdapter = videoDelegate
             manager.lock.unlock()
+            channel.setDelegate(videoDelegate)
             manager.logger.info("Remote video data channel opened (state=\(channel.readyState.rawValue))")
             manager.updateVideoChannelState(channel.readyState)
         } else {
             let channelDelegate = DataChannelDelegateAdapter(manager: manager)
-            channel.setDelegate(channelDelegate)
             manager.lock.lock()
             manager._controlChannel = channel
             manager._channelDelegateAdapter = channelDelegate
             manager.lock.unlock()
+            channel.setDelegate(channelDelegate)
             manager.updateDataChannelState(channel.readyState)
             manager.logger.info("Remote data channel opened: \(channel.label)")
         }

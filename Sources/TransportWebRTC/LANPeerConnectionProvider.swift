@@ -983,6 +983,9 @@ extension LANPeerConnection: PeerConnectionProtocol {
 
 /// Logical data channel multiplexed over a `LANPeerConnection`'s TCP connection.
 public final class LANDataChannel: @unchecked Sendable {
+    private static let maxPendingInboundFrames = 128
+    private static let maxPendingInboundBytes = 8 * 1024 * 1024
+
     public let label: String
     let channelTag: UInt8
     private weak var connection: LANPeerConnection?
@@ -990,6 +993,9 @@ public final class LANDataChannel: @unchecked Sendable {
     private var _readyState: DataChannelState = .connecting
     private var _bufferedAmount: UInt64 = 0
     private weak var _delegate: (any DataChannelDelegate)?
+    private var pendingInboundPayloads: [Data] = []
+    private var pendingInboundBytes = 0
+    private var isDrainingPending = false
 
     init(label: String, channelTag: UInt8, connection: LANPeerConnection) {
         self.label = label
@@ -1006,7 +1012,18 @@ public final class LANDataChannel: @unchecked Sendable {
     }
 
     func receiveData(_ data: Data) {
-        let del = lock.withLock { _delegate }
+        lock.lock()
+        if _delegate == nil || isDrainingPending {
+            if pendingInboundPayloads.count < Self.maxPendingInboundFrames,
+               pendingInboundBytes + data.count <= Self.maxPendingInboundBytes {
+                pendingInboundPayloads.append(data)
+                pendingInboundBytes += data.count
+            }
+            lock.unlock()
+            return
+        }
+        let del = _delegate
+        lock.unlock()
         del?.dataChannel(self, didReceiveData: data)
     }
 }
@@ -1047,11 +1064,42 @@ extension LANDataChannel: DataChannelProtocol {
     }
 
     public func close() {
+        lock.lock()
+        pendingInboundPayloads.removeAll()
+        pendingInboundBytes = 0
+        isDrainingPending = false
+        lock.unlock()
         transitionState(.closed)
     }
 
     public func setDelegate(_ delegate: any DataChannelDelegate) {
-        lock.withLock { _delegate = delegate }
+        lock.lock()
+        _delegate = delegate
+        if isDrainingPending || pendingInboundPayloads.isEmpty {
+            lock.unlock()
+            return
+        }
+        isDrainingPending = true
+        lock.unlock()
+
+        while true {
+            lock.lock()
+            guard !pendingInboundPayloads.isEmpty else {
+                isDrainingPending = false
+                lock.unlock()
+                return
+            }
+            let batch = pendingInboundPayloads
+            pendingInboundPayloads.removeAll(keepingCapacity: false)
+            pendingInboundBytes = 0
+            let currentDelegate = _delegate
+            lock.unlock()
+            if let currentDelegate {
+                for payload in batch {
+                    currentDelegate.dataChannel(self, didReceiveData: payload)
+                }
+            }
+        }
     }
 }
 #endif
