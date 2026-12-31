@@ -150,19 +150,29 @@
     }
   });
 
+  const safeHttpsUrl = (value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'https:' ? parsed.href : null;
+    } catch {
+      return null;
+    }
+  };
   const applyRelease = (release) => {
     if (!release || !release.assets) return;
     document.querySelectorAll('[data-release-link], [data-release-asset]').forEach((link) => {
       const asset = release.assets[link.dataset.releaseLink || link.dataset.releaseAsset];
-      if (!asset) return;
-      link.href = asset.url;
+      const href = asset ? safeHttpsUrl(asset.url) : null;
+      if (!href) return;
+      link.href = href;
       link.hidden = false;
       link.removeAttribute('aria-disabled');
     });
     document.querySelectorAll('[data-release-sha256]').forEach((link) => {
       const asset = release.assets[link.dataset.releaseSha256];
-      link.hidden = !asset?.sha256Url;
-      if (asset?.sha256Url) link.href = asset.sha256Url;
+      const href = asset?.sha256Url ? safeHttpsUrl(asset.sha256Url) : null;
+      link.hidden = !href;
+      if (href) link.href = href;
       else link.removeAttribute('href');
     });
     document.querySelectorAll('[data-release-version]').forEach((element) => {

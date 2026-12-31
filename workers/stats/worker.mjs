@@ -1,7 +1,6 @@
 // Vamp site counters: aggregate page views + download clicks, plus GitHub
 // download counts. No cookies, no IP addresses, no identifiers are stored.
 const ALLOWED_ORIGINS = new Set(["https://thevamp.app", "https://www.thevamp.app"]);
-const KEY_RE = /^[a-z0-9-]{1,64}$/;
 
 const PRODUCTS = {
   "vamp-mini-host-dmg": ["Mesutcydev/vamp-suite", /^(?:VampSync|VampMiniHost)-macOS-.+-build-\d+-(?:adhoc|notarized)\.dmg$/],
@@ -16,9 +15,19 @@ const json = (data, status = 200, origin = null) => new Response(JSON.stringify(
   headers: {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
-    ...(origin && ALLOWED_ORIGINS.has(origin) ? { "access-control-allow-origin": origin } : {}),
+    "x-content-type-options": "nosniff",
+    ...(origin && ALLOWED_ORIGINS.has(origin) ? { "access-control-allow-origin": origin, vary: "Origin" } : {}),
   },
 });
+
+const enc = new TextEncoder();
+const shaHex = async (value) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(value)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function timingSafeEqual(a, b) {
+  const [x, y] = await Promise.all([shaHex(a), shaHex(b)]);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return diff === 0;
+}
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -36,8 +45,9 @@ async function handlePing(request, env) {
     return new Response(null, {
       status: 204,
       headers: {
-        "access-control-allow-origin": ALLOWED_ORIGINS.has(origin ?? "") ? origin : "",
+        ...(origin && ALLOWED_ORIGINS.has(origin) ? { "access-control-allow-origin": origin, vary: "Origin" } : {}),
         "access-control-allow-methods": "POST",
+        "x-content-type-options": "nosniff",
       },
     });
   }
@@ -57,7 +67,7 @@ async function handlePing(request, env) {
   if (type === "view") {
     await bump(env, "v", "total");
     await bump(env, "v", today());
-  } else if (type === "download" && typeof id === "string" && KEY_RE.test(id)) {
+  } else if (type === "download" && typeof id === "string" && Object.hasOwn(PRODUCTS, id)) {
     await bump(env, "d", id, "total");
     await bump(env, "d", id, today());
   } else {
@@ -87,6 +97,7 @@ async function fetchCounts(env) {
           "user-agent": "vamp-stats",
           ...(env.GITHUB_TOKEN ? { authorization: `Bearer ${env.GITHUB_TOKEN}` } : {}),
         },
+        signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) throw new Error(`github ${response.status}`);
       const releases = await response.json();
@@ -134,9 +145,21 @@ function statsTable(title, rows) {
 }
 
 async function handleStats(request, env, url) {
-  const key = url.searchParams.get("key") ?? "";
+  const auth = request.headers.get("authorization") ?? "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  const key = bearer || (url.searchParams.get("key") ?? "");
   const secret = env.STATS_KEY ?? "";
-  if (!secret || key.length !== secret.length || key !== secret) return new Response("Forbidden", { status: 403 });
+  if (!secret || !key || !(await timingSafeEqual(key, secret))) {
+    return new Response("Forbidden", {
+      status: 403,
+      headers: {
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "x-robots-tag": "noindex",
+      },
+    });
+  }
 
   const days = daysBack(14);
   const viewsTotal = parseInt((await env.VAMP_STATS.get("v:total")) ?? "0", 10);
@@ -179,7 +202,18 @@ ${statsTable("Page views per day (UTC)", viewRows)}
 ${statsTable("Download clicks (total · today · GitHub downloads)", productRows)}
 ${statsTable("Download clicks per day (UTC)", dailyRows)}
 <footer>Counts are aggregate: no cookies, no IP addresses, no identifiers. GitHub columns come from the public release API. Generated ${esc(new Date().toISOString())}.</footer>
-</body></html>`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex" } });
+</body></html>`, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-robots-tag": "noindex",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    },
+  });
 }
 
 export default {
