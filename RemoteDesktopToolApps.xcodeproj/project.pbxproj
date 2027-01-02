@@ -261,6 +261,7 @@
 		87D2F2E53E1A0E4B57B878D8 /* AppSpacing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C50760A00157C86AEA33BB7 /* AppSpacing.swift */; };
 		87E65153B4AD205EA6A71546 /* Diagnostics in Frameworks */ = {isa = PBXBuildFile; productRef = 2A5B218CE5A898B20BDAEEF1 /* Diagnostics */; };
 		887498001FBDF4AA542435D2 /* AppColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57CD0C93C03C960EF1F7718 /* AppColors.swift */; };
+		89322645717D61C524747AB2 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 4F5CAE569F8CA914DB74786F /* InfoPlist.xcstrings */; };
 		89445DEDE988D6932AE02D8A /* HostProductMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8252824D3BE0BD75DC3BB254 /* HostProductMode.swift */; };
 		8990DE7659F927DC0FE3085F /* SecondaryButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED6AC629CF7B759902865DB1 /* SecondaryButton.swift */; };
 		8A4BCD7778AB5202EE06E18D /* ThirdPartyLicenses in Resources */ = {isa = PBXBuildFile; fileRef = 7EED62E221C95DFF2938D8FE /* ThirdPartyLicenses */; };
@@ -549,6 +550,7 @@
 		4B89B81630ED41788E1371C1 /* DeviceCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCard.swift; sourceTree = "<group>"; };
 		4C12D6881A99AE9F89FE8CAB /* VampTerminalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampTerminalApp.swift; sourceTree = "<group>"; };
 		4CF517FC3CBBE72919EC7B3E /* HostWakeReadiness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostWakeReadiness.swift; sourceTree = "<group>"; };
+		4F5CAE569F8CA914DB74786F /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		51303A5041E789AE1703D96E /* PRStatPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRStatPill.swift; sourceTree = "<group>"; };
 		51BBEA20583A662C7C4CF280 /* StatusPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusPill.swift; sourceTree = "<group>"; };
 		52279A7EE4E5024D9FDCEC5F /* VampStreamDistributionInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VampStreamDistributionInfo.swift; sourceTree = "<group>"; };
@@ -813,6 +815,7 @@
 		0695FFFE09E883963030B42B /* Resources */ = {
 			isa = PBXGroup;
 			children = (
+				C49F6A8D0CB592C585BD721C /* ClientiOS */,
 				1995B18B2EA5AD0031EA39EA /* VampSync */,
 			);
 			path = Resources;
@@ -1058,6 +1061,14 @@
 				BEA5614F9E18F7C45AFB9BFF /* New project 2 */,
 			);
 			name = Packages;
+			sourceTree = "<group>";
+		};
+		C49F6A8D0CB592C585BD721C /* ClientiOS */ = {
+			isa = PBXGroup;
+			children = (
+				4F5CAE569F8CA914DB74786F /* InfoPlist.xcstrings */,
+			);
+			path = ClientiOS;
 			sourceTree = "<group>";
 		};
 		C7217FD03E23D9EA05922E14 /* Components */ = {
@@ -1441,6 +1452,7 @@
 			files = (
 				17E9FEE224D252978E25549E /* Assets.xcassets in Resources */,
 				37B7C251919D5E321F00C394 /* ControlNight.xcassets in Resources */,
+				89322645717D61C524747AB2 /* InfoPlist.xcstrings in Resources */,
 				3F352AB23ED67B108647D5E0 /* Localizable.xcstrings in Resources */,
 				3D54EB8F75DBA41CEAECE299 /* PrivacyInfo.xcprivacy in Resources */,
 			);

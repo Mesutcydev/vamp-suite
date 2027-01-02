@@ -149,6 +149,7 @@ targets:
       - path: Sources/VampStream/VampStreamDistributionInfo.swift
       # Stream's reading colors, used by the notice above.
       - path: Sources/VampStream/VampStreamBackdropArt.swift
+      - path: Resources/ClientiOS/InfoPlist.xcstrings
     info:
       path: Configuration/ClientiOS-Info.plist
       properties:

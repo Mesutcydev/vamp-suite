@@ -1,0 +1,596 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSLocalNetworkUsageDescription": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يكتشف Vamp Control أجهزة Mac ويتصل بها بشكل خاص عبر مشاركة شاشة macOS المدمجة أو Vamp Sync أو Vamp Companion."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control erkennt deine Macs im lokalen Netzwerk und verbindet sich privat über die integrierte macOS-Bildschirmfreigabe, Vamp Sync oder Vamp Companion."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control discovers and connects privately to your Macs via built-in macOS Screen Sharing, Vamp Sync, or Vamp Companion."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control descubre tus Mac y se conecta de forma privada mediante Compartir pantalla de macOS, Vamp Sync o Vamp Companion."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control découvre vos Mac et s’y connecte en privé via le partage d’écran intégré de macOS, Vamp Sync ou Vamp Companion."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control अंतर्निर्मित macOS स्क्रीन शेयरिंग, Vamp Sync या Vamp Companion के ज़रिए आपके Mac को खोजता है और निजी रूप से कनेक्ट होता है।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control individua i tuoi Mac e si connette in privato tramite Condivisione schermo di macOS, Vamp Sync o Vamp Companion."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control は、macOS 標準の画面共有、Vamp Sync、または Vamp Companion 経由でローカルネットワーク上の Mac を検出して安全に接続します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control은 macOS 기본 화면 공유, Vamp Sync 또는 Vamp Companion을 통해 로컬 네트워크에서 Mac을 찾고 안전하게 연결합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control vindt je Macs in het lokale netwerk en maakt privé verbinding via macOS-schermdeling, Vamp Sync of Vamp Companion."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control wykrywa Twoje Maki w sieci lokalnej i łączy się z nimi prywatnie przez Udostępnianie ekranu macOS, Vamp Sync lub Vamp Companion."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Vamp Control descobre e conecta-se de forma privada aos seus Macs pelo Compartilhamento de Tela do macOS, Vamp Sync ou Vamp Companion."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control обнаруживает ваши Mac в локальной сети и подключается к ним приватно через Общий экран macOS, Vamp Sync или Vamp Companion."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control hittar och ansluter privat till dina Mac-datorer via inbyggd skärmdelning i macOS, Vamp Sync eller Vamp Companion."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control ค้นหาและเชื่อมต่อกับ Mac ของคุณแบบส่วนตัวผ่านการแชร์หน้าจอของ macOS, Vamp Sync หรือ Vamp Companion"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control; yerleşik macOS Ekran Paylaşımı, Vamp Sync veya Vamp Companion üzerinden Mac’lerinizi yerel ağda bulur ve özel olarak bağlanır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control tìm và kết nối riêng tư với máy Mac của bạn qua Chia sẻ Màn hình macOS, Vamp Sync hoặc Vamp Companion."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control 通过本地网络发现并私密连接到你的 Mac（支持 macOS 内置屏幕共享、Vamp Sync 或 Vamp Companion）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control 透過區域網路探索並私密連線至你的 Mac（支援 macOS 內建螢幕共享、Vamp Sync 或 Vamp Companion）。"
+          }
+        }
+      }
+    },
+    "NSCameraUsageDescription": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يستخدم Vamp Control الكاميرا لمسح رمز الاقتران الذي يعرضه Sync أو Companion على جهاز Mac."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control verwendet die Kamera, um den Kopplungscode zu scannen, den Sync oder Companion auf deinem Mac anzeigt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control uses the camera to scan the pairing code shown by Sync or Companion on your Mac."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control usa la cámara para escanear el código de enlace que muestran Sync o Companion en tu Mac."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control utilise l’appareil photo pour scanner le code de jumelage affiché par Sync ou Companion sur votre Mac."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control आपके Mac पर Sync या Companion द्वारा दिखाए गए पेयरिंग कोड को स्कैन करने के लिए कैमरे का उपयोग करता है।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control usa la fotocamera per scansionare il codice di abbinamento mostrato da Sync o Companion sul tuo Mac."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control は、Mac 上の Sync または Companion が表示するペアリングコードをスキャンするためにカメラを使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control은 Mac의 Sync 또는 Companion에 표시된 페어링 코드를 스캔하기 위해 카메라를 사용합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control gebruikt de camera om de koppelcode te scannen die Sync of Companion op je Mac toont."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control używa aparatu do skanowania kodu parowania wyświetlanego przez Sync lub Companion na Macu."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Vamp Control usa a câmera para escanear o código de pareamento exibido pelo Sync ou Companion no seu Mac."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control использует камеру для сканирования кода сопряжения, показанного в Sync или Companion на вашем Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control använder kameran för att skanna parkopplingskoden som visas av Sync eller Companion på din Mac."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control ใช้กล้องเพื่อสแกนรหัสจับคู่ที่แสดงโดย Sync หรือ Companion บน Mac ของคุณ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control, Mac’inizde Sync veya Companion tarafından gösterilen eşleştirme kodunu taramak için kamerayı kullanır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control sử dụng camera để quét mã ghép nối do Sync hoặc Companion hiển thị trên máy Mac của bạn."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control 使用相机扫描 Mac 上 Vamp Sync 或 Vamp Companion 显示的配对码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control 使用相機掃描 Mac 上 Vamp Sync 或 Vamp Companion 顯示的配對碼。"
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استخدم Face ID لفتح قفل Vamp Control وحماية الوصول إلى أجهزة Mac المقترنة."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwende Face ID, um Vamp Control zu entsperren und den Zugriff auf deine gekoppelten Macs zu schützen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock Vamp Control and protect access to your paired Macs."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa Face ID para desbloquear Vamp Control y proteger el acceso a tus Mac enlazados."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilisez Face ID pour déverrouiller Vamp Control et protéger l’accès à vos Mac jumelés."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control अनलॉक करने और अपने पेयर किए गए Mac की सुरक्षा के लिए Face ID का उपयोग करें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa Face ID per sbloccare Vamp Control e proteggere l’accesso ai tuoi Mac abbinati."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Face ID を使用して Vamp Control のロックを解除し、ペアリング済みの Mac へのアクセスを保護します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Face ID를 사용하여 Vamp Control의 잠금을 해제하고 페어링된 Mac에 대한 접근을 보호합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gebruik Face ID om Vamp Control te ontgrendelen en de toegang tot je gekoppelde Macs te beschermen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Użyj Face ID, aby odblokować Vamp Control i chronić dostęp do sparowanych Maków."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use o Face ID para desbloquear o Vamp Control e proteger o acesso aos seus Macs pareados."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте Face ID для разблокировки Vamp Control и защиты доступа к сопряжённым Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Använd Face ID för att låsa upp Vamp Control och skydda åtkomsten till dina parkopplade Mac-datorer."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ใช้ Face ID เพื่อปลดล็อก Vamp Control และปกป้องการเข้าถึง Mac ที่จับคู่ไว้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vamp Control kilidini açmak ve eşleştirilmiş Mac’lerinize erişimi korumak için Face ID kullanın."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dùng Face ID để mở khóa Vamp Control và bảo vệ quyền truy cập vào các máy Mac đã ghép nối."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用面容 ID 解锁 Vamp Control，保护已配对 Mac 的访问安全。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 Face ID 解鎖 Vamp Control，保護已配對 Mac 的存取安全。"
+          }
+        }
+      }
+    },
+    "NSMicrophoneUsageDescription": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يلتقط صوتك للإملاء على الجهاز وإدخال النص في جهاز Mac البعيد."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erfasst deine Stimme für das lokale Diktieren auf dem entfernten Mac."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Captures your voice for on-device dictation into the remote Mac."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Captura tu voz para dictar texto en el dispositivo y enviarlo al Mac remoto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Capture votre voix pour la dictée sur l’appareil vers le Mac distant."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रिमोट Mac में ऑन-डिवाइस डिक्टेशन के लिए आपकी आवाज़ रिकॉर्ड करता है।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acquisisce la tua voce per la dettatura sul dispositivo verso il Mac remoto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リモート Mac へのオンデバイス音声入力のために音声を録音します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원격 Mac으로 온디바이스 받아쓰기를 수행하기 위해 음성을 녹음합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neemt je stem op voor dicteren op het apparaat naar de externe Mac."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rejestruje Twój głos do dyktowania na urządzeniu i wprowadzania tekstu na zdalnym Macu."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Captura sua voz para ditado no dispositivo e envio ao Mac remoto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Записывает ваш голос для диктовки на устройстве с вводом на удалённый Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spelar in din röst för diktering på enheten till fjärr-Macen."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "บันทึกเสียงของคุณเพื่อพิมพ์ตามคำบอกบนอุปกรณ์ไปยัง Mac ระยะไกล"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uzak Mac’e cihaz içi dikte ile metin yazmak için sesinizi kaydeder."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thu giọng nói của bạn để đọc chính tả ngay trên thiết bị và nhập vào máy Mac từ xa."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "采集你的语音以在设备端进行听写，并将文字输入到远程 Mac。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "擷取你的語音以在裝置端進行聽寫，並將文字輸入到遠端 Mac。"
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يحوّل صوتك إلى نص على الجهاز حتى تتمكن من الإملاء في جهاز Mac البعيد."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkribiert deine Stimme direkt auf dem Gerät, damit du Text auf dem entfernten Mac diktieren kannst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribes your voice on-device so you can dictate text into the remote Mac."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe tu voz en el dispositivo para que puedas dictar texto en el Mac remoto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcrit votre voix sur l’appareil afin que vous puissiez dicter du texte sur le Mac distant."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "आपकी आवाज़ को डिवाइस पर ही टेक्स्ट में बदलता है ताकि आप रिमोट Mac में बोलकर लिख सकें।"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trascrive la tua voce sul dispositivo per consentirti di dettare testo sul Mac remoto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声をデバイス上でテキストに変換し、リモート Mac に音声入力できるようにします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성을 기기에서 텍스트로 변환하여 원격 Mac에 받아쓰기로 입력할 수 있게 합니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zet je stem op het apparaat om in tekst zodat je kunt dicteren naar de externe Mac."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkrybuje Twój głos na urządzeniu, aby umożliwić dyktowanie tekstu na zdalnym Macu."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcreve sua voz no dispositivo para que você possa ditar texto no Mac remoto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Распознаёт вашу речь на устройстве для голосового ввода текста на удалённый Mac."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkriberar din röst på enheten så att du kan diktera text på fjärr-Macen."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ถอดเสียงพูดของคุณเป็นข้อความบนอุปกรณ์เพื่อให้คุณพิมพ์ตามคำบอกไปยัง Mac ระยะไกลได้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uzak Mac’e sesli yazabilmeniz için sesinizi cihaz üzerinde metne dönüştürür."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chuyển giọng nói thành văn bản ngay trên thiết bị để bạn đọc chính tả vào máy Mac từ xa."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在设备端将你的语音转录为文字，以便向远程 Mac 进行听写输入。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在裝置端將你的語音轉錄為文字，以便向遠端 Mac 進行聽寫輸入。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

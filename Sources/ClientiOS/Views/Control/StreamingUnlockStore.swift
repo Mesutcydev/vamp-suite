@@ -95,7 +95,7 @@ final class StreamingUnlockStore: ObservableObject {
         do {
             product = try await Product.products(for: [Self.productID]).first
         } catch {
-            purchaseError = "Couldn’t load the Pro price. Check your connection and try again."
+            purchaseError = String(localized: "Couldn’t load the Pro price. Check your connection and try again.")
         }
         await refreshEntitlements()
     }
@@ -107,7 +107,7 @@ final class StreamingUnlockStore: ObservableObject {
 
     func purchase() async {
         guard let product else {
-            purchaseError = "Pro isn’t available right now. Try again in a moment."
+            purchaseError = String(localized: "Pro isn’t available right now. Try again in a moment.")
             return
         }
         isLoading = true
@@ -118,7 +118,7 @@ final class StreamingUnlockStore: ObservableObject {
             switch try await product.purchase() {
             case .success(let verification):
                 guard case .verified(let transaction) = verification else {
-                    purchaseError = "The purchase couldn’t be verified."
+                    purchaseError = String(localized: "The purchase couldn’t be verified.")
                     return
                 }
                 await transaction.finish()
@@ -126,12 +126,12 @@ final class StreamingUnlockStore: ObservableObject {
             case .userCancelled:
                 break
             case .pending:
-                purchaseNotice = "Purchase is waiting for approval."
+                purchaseNotice = String(localized: "Purchase is waiting for approval.")
             @unknown default:
                 break
             }
         } catch {
-            purchaseError = "The purchase didn’t complete. Try again."
+            purchaseError = String(localized: "The purchase didn’t complete. Try again.")
         }
     }
 
@@ -142,9 +142,9 @@ final class StreamingUnlockStore: ObservableObject {
         do {
             try await AppStore.sync()
             await refreshEntitlements()
-            purchaseNotice = isPurchased ? nil : "No Pro purchase was found for this Apple ID."
+            purchaseNotice = isPurchased ? nil : String(localized: "No Pro purchase was found for this Apple ID.")
         } catch {
-            purchaseError = "Couldn’t restore purchases. Try again."
+            purchaseError = String(localized: "Couldn’t restore purchases. Try again.")
         }
     }
 
