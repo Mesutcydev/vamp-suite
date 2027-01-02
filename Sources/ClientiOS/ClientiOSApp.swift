@@ -81,8 +81,8 @@ private final class AppLockShield {
         let window = windows[id] ?? UIWindow(windowScene: scene)
         window.windowLevel = .alert + 1
         // A separate window does not inherit the appearance chosen in Settings.
-        let appearance = UserDefaults.standard.string(forKey: ControlAppearance.storageKey).flatMap(ControlAppearance.init)
-        window.overrideUserInterfaceStyle = UIUserInterfaceStyle(appearance?.colorScheme)
+        let appearance = ControlAppearance.current()
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyle(appearance.colorScheme)
         window.rootViewController = locked
             ? UIHostingController(rootView: ControlLockView(lockService: appLock))
             : UIHostingController(rootView: AppLockPrivacyCover())
@@ -151,8 +151,8 @@ private final class AgeGateShield {
         }
         let window = windows[id] ?? UIWindow(windowScene: scene)
         window.windowLevel = .alert + 2
-        let appearance = UserDefaults.standard.string(forKey: ControlAppearance.storageKey).flatMap(ControlAppearance.init)
-        window.overrideUserInterfaceStyle = UIUserInterfaceStyle(appearance?.colorScheme)
+        let appearance = ControlAppearance.current()
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyle(appearance.colorScheme)
         window.rootViewController = UIHostingController(
             rootView: AgeGateShieldRootView(
                 ageGate: ageGate,

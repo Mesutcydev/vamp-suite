@@ -15,7 +15,7 @@ struct RootTabView: View {
     @ObservedObject var environment: ClientAppEnvironment
     let appLock: AppLockService
     @ObservedObject private var paletteManager = PaletteManager.shared
-    @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
+    @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.default
     @AppStorage("control.appearance.migrated") private var migratedAppearance = false
     /// One copy each for every tab: Home, Trusted and Settings read the same pairing and Pro state.
     @StateObject private var companion = BeetCodeRemoteSessionViewModel()
@@ -81,7 +81,8 @@ struct RootTabView: View {
             TabView(selection: $selectedTab) {
                 Tab("Macs", systemImage: "display", value: TabID.macs) {
                     ControlHomeView(environment: environment, appLock: appLock, companion: companion,
-                                    screenSharing: screenSharing, usage: usage, unlock: unlock)
+                                    screenSharing: screenSharing, usage: usage, unlock: unlock,
+                                    isTabVisible: selectedTab == .macs)
                 }
                 Tab("Trusted", systemImage: "checkmark.shield", value: TabID.trusted) {
                     ControlTrustedTab(environment: environment, companion: companion, screenSharing: screenSharing)
@@ -96,7 +97,8 @@ struct RootTabView: View {
         } else {
             TabView(selection: $selectedTab) {
                 ControlHomeView(environment: environment, appLock: appLock, companion: companion,
-                                screenSharing: screenSharing, usage: usage, unlock: unlock)
+                                screenSharing: screenSharing, usage: usage, unlock: unlock,
+                                isTabVisible: selectedTab == .macs)
                     .tabItem { Label("Macs", systemImage: "display") }
                     .tag(TabID.macs)
                 ControlTrustedTab(environment: environment, companion: companion, screenSharing: screenSharing)

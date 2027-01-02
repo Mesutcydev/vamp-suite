@@ -41,10 +41,12 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
     private var streamConfiguration: SCStreamConfiguration?
     private var streamOutput: StreamOutputHandler?
     private var baseMinimumFrameInterval: CMTime = CMTime(value: 1, timescale: 30)
-    private var isIdleThrottled = false
     private var desiredMinimumFrameInterval: CMTime = CMTime(value: 1, timescale: 30)
+    private var appliedMinimumFrameInterval: CMTime?
     private var desiredWidth: Int?
     private var desiredHeight: Int?
+    private var appliedWidth: Int?
+    private var appliedHeight: Int?
     private var configUpdateGeneration: UInt64 = 0
     private var configUpdateTask: Task<Void, Never>?
     private var pendingConfigWaiters: [(generation: UInt64, continuation: CheckedContinuation<Error?, Never>)] = []
@@ -170,6 +172,12 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         updateCaptureRequestDiagnostics(displayID: displayID, qualityPreset: qualityPreset)
 
         do {
+            // Never call SCShareableContent when TCC preflight already says denied:
+            // ScreenCaptureKit can present the macOS permission prompt unexpectedly.
+            guard CGPreflightScreenCaptureAccess() else {
+                transitionState(.permissionBlocked)
+                throw CaptureEngineError.permissionDenied
+            }
             let content: SCShareableContent
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -253,6 +261,10 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         updateCaptureRequestDiagnostics(displayID: windowID, qualityPreset: qualityPreset)
 
         do {
+            guard CGPreflightScreenCaptureAccess() else {
+                transitionState(.permissionBlocked)
+                throw CaptureEngineError.permissionDenied
+            }
             let content: SCShareableContent
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -377,10 +389,12 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
             streamConfiguration = streamConfig
             baseMinimumFrameInterval = config.minimumFrameInterval
             desiredMinimumFrameInterval = config.minimumFrameInterval
+            appliedMinimumFrameInterval = config.minimumFrameInterval
             desiredWidth = config.width
             desiredHeight = config.height
+            appliedWidth = config.width
+            appliedHeight = config.height
             configUpdateGeneration &+= 1
-            isIdleThrottled = false
         }
 
         do {
@@ -418,7 +432,6 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         let error = await enqueueConfigurationUpdate {
             baseMinimumFrameInterval = newInterval
             desiredMinimumFrameInterval = newInterval
-            isIdleThrottled = false
             return stream != nil && streamConfiguration != nil
         }
         if let error {
@@ -463,36 +476,36 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         }
     }
 
-    private func scheduleIdleStateUpdateLocked(interval: CMTime) {
-        desiredMinimumFrameInterval = interval
-        configUpdateGeneration &+= 1
-        startConfigUpdateLoopLocked()
-    }
-
     /// Must be called while holding `lock`. Launches a single draining task that
     /// applies only the latest desired configuration sequentially to `SCStream`,
-    /// preventing concurrent mutation of `SCStreamConfiguration` and stale idle
-    /// frame-rate overwrites after active resume.
+    /// preventing concurrent mutation of `SCStreamConfiguration` and skipping
+    /// redundant `updateConfiguration` IPCs that can fail with transient TCC errors.
     private func startConfigUpdateLoopLocked() {
         guard configUpdateTask == nil else { return }
         configUpdateTask = Task { [weak self] in
             while let self {
-                let step = self.lock.withLock { () -> (SCStream, SCStreamConfiguration, CMTime, Int?, Int?, UInt64)? in
+                let step = self.lock.withLock { () -> (SCStream, SCStreamConfiguration, CMTime, Int?, Int?, UInt64, Bool)? in
                     guard let activeStream = self.stream,
                           let configuration = self.streamConfiguration else {
                         self.configUpdateTask = nil
                         return nil
                     }
+                    let intervalChanged = self.appliedMinimumFrameInterval.map {
+                        CMTimeCompare($0, self.desiredMinimumFrameInterval) != 0
+                    } ?? true
+                    let widthChanged = self.desiredWidth != self.appliedWidth
+                    let heightChanged = self.desiredHeight != self.appliedHeight
                     return (
                         activeStream,
                         configuration,
                         self.desiredMinimumFrameInterval,
                         self.desiredWidth,
                         self.desiredHeight,
-                        self.configUpdateGeneration
+                        self.configUpdateGeneration,
+                        intervalChanged || widthChanged || heightChanged
                     )
                 }
-                guard let (activeStream, configuration, targetInterval, targetWidth, targetHeight, targetGeneration) = step else {
+                guard let (activeStream, configuration, targetInterval, targetWidth, targetHeight, targetGeneration, needsUpdate) = step else {
                     let waiters = self.lock.withLock { () -> [(generation: UInt64, continuation: CheckedContinuation<Error?, Never>)] in
                         let current = self.pendingConfigWaiters
                         self.pendingConfigWaiters.removeAll()
@@ -504,15 +517,21 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
                     return
                 }
 
-                configuration.minimumFrameInterval = targetInterval
-                if let targetWidth { configuration.width = targetWidth }
-                if let targetHeight { configuration.height = targetHeight }
-
                 var updateError: Error?
-                do {
-                    try await activeStream.updateConfiguration(configuration)
-                } catch {
-                    updateError = error
+                if needsUpdate {
+                    configuration.minimumFrameInterval = targetInterval
+                    if let targetWidth { configuration.width = targetWidth }
+                    if let targetHeight { configuration.height = targetHeight }
+                    do {
+                        try await activeStream.updateConfiguration(configuration)
+                        self.lock.withLock {
+                            self.appliedMinimumFrameInterval = targetInterval
+                            self.appliedWidth = targetWidth
+                            self.appliedHeight = targetHeight
+                        }
+                    } catch {
+                        updateError = error
+                    }
                 }
 
                 let finishedWaiters = self.lock.withLock { () -> [(generation: UInt64, continuation: CheckedContinuation<Error?, Never>)] in
@@ -546,26 +565,17 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         lock.withLock {
             _diagnostics.capturedFrames += 1
             _diagnostics.lastFrameTimestamp = Date()
-            guard isIdleThrottled, stream != nil, streamConfiguration != nil else { return }
-            isIdleThrottled = false
-            scheduleIdleStateUpdateLocked(interval: baseMinimumFrameInterval)
         }
         let receiver = lock.withLock { _frameReceiver }
         receiver?.didCaptureFrame(sampleBuffer, displayID: displayID)
     }
 
-    func handleIdleFrame() {
-        lock.withLock {
-            guard !isIdleThrottled, _captureState == .running,
-                  stream != nil, streamConfiguration != nil else { return }
-            // Gently throttle to 5 fps while ScreenCaptureKit explicitly reports idle content.
-            isIdleThrottled = true
-            let idleInterval = CMTime(value: 1, timescale: 5)
-            if baseMinimumFrameInterval.seconds < idleInterval.seconds {
-                scheduleIdleStateUpdateLocked(interval: idleInterval)
-            }
-        }
-    }
+    /// ScreenCaptureKit already withholds pixel frames while content is static and only emits
+    /// zero-pixel `.idle` markers. Never call `SCStream.updateConfiguration` here: toggling
+    /// `minimumFrameInterval` on every `.idle`/`.complete` boundary spams `RPDaemonProxy`
+    /// 20–30×/sec, cuts interactive FPS, and triggers spurious Screen Recording prompts
+    /// (`SCStreamErrorDomain -3801`) on macOS even while Screen Recording is already granted.
+    func handleIdleFrame() {}
 
     /// A valid screen buffer whose frame-status attachment could not be read.
     /// Count it and pass it on instead of discarding every frame: some macOS
@@ -721,8 +731,11 @@ public final class ScreenCaptureEngine: NSObject, CaptureEngineProtocol, @unchec
         stream = nil
         streamOutput = nil
         streamConfiguration = nil
+        appliedMinimumFrameInterval = nil
         desiredWidth = nil
         desiredHeight = nil
+        appliedWidth = nil
+        appliedHeight = nil
         configUpdateGeneration &+= 1
         let taskToCancel = configUpdateTask
         configUpdateTask = nil

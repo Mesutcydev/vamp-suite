@@ -199,10 +199,11 @@ public final class HostApplicationRegistry {
     /// can actually be captured. Vamp Assistant performs the same check before
     /// returning a launch result.
     public func isShareableWindow(_ windowID: CGWindowID) async -> Bool {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(
-            false,
-            onScreenWindowsOnly: true
-        ) else { return false }
+        guard CGPreflightScreenCaptureAccess(),
+              let content = try? await SCShareableContent.excludingDesktopWindows(
+                  false,
+                  onScreenWindowsOnly: true
+              ) else { return false }
         return content.windows.contains { $0.windowID == windowID && $0.isOnScreen }
     }
 

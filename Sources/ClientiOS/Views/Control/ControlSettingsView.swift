@@ -19,7 +19,7 @@ struct ControlSettingsView: View {
     @State private var copiedSSHKey = false
     @State private var copiedSSHKeyTask: Task<Void, Never>?
     @StateObject private var trusted: ClientTrustedHostsViewModel
-    @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
+    @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.default
     @AppStorage(ControlKeyboardTheme.storageKey) private var keyboardTheme = ControlKeyboardTheme.vampStudio
     @AppStorage(ControlTrackpadSpeed.storageKey) private var trackpadSpeed = ControlTrackpadSpeed.normal
     @AppStorage(LiveActivityPreferences.enabledKey) private var liveActivityEnabled = false
@@ -39,6 +39,13 @@ struct ControlSettingsView: View {
         _trusted = StateObject(wrappedValue: ClientTrustedHostsViewModel(peerStore: environment.trustedPeerStore))
     }
 
+    private var appearanceNote: LocalizedStringKey? {
+        guard appearance.active == .night else { return nil }
+        return UIDevice.current.userInterfaceIdiom == .pad
+            ? "Night uses the moonlit room backdrop and dark glass."
+            : "Night puts your Macs on a moonlit desk."
+    }
+
     private var version: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "—"
@@ -52,9 +59,9 @@ struct ControlSettingsView: View {
                 header
 
                 ControlConfigSection(command: "config look", label: "Appearance",
-                                     note: appearance == .night ? "Night puts your Macs on a moonlit desk." : nil) {
+                                     note: appearanceNote) {
                     ControlChoiceRow(key: "Theme", selection: Binding { appearance.active } set: { appearance = $0 },
-                                     options: [(.system, "Auto"), (.light, "Light"), (.dark, "Dark"), (.night, "Night")])
+                                     options: [(.night, "Night"), (.system, "Auto"), (.light, "Light"), (.dark, "Dark")])
                         .accessibilityIdentifier("control.appearance")
                 }
 

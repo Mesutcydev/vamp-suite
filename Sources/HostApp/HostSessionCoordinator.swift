@@ -1284,9 +1284,9 @@ final class HostSessionCoordinator: ObservableObject {
             )
             try await encoderPipeline.startEncoding()
 
-            // Wire audio pipeline before starting capture so it receives frames from the first buffer
+            // Wire audio pipeline only when both host and client negotiated audio support.
             #if os(macOS)
-            if let pipeline = audioPipeline {
+            if negotiatedCapabilities.supportsAudio, let pipeline = audioPipeline {
                 captureEngine.setAudioReceiver(pipeline)
                 let sid = sessionID
                 let sendFn: (DataChannelEnvelope) throws -> Void = { [weak webRTCSessionManager = self.webRTCSessionManager] env in
@@ -1294,6 +1294,8 @@ final class HostSessionCoordinator: ObservableObject {
                 }
                 let preferOpus = advertisedClientCapabilities?.contains(.supportsOpusAudio) == true
                 await pipeline.activate(sessionID: sid, preferOpus: preferOpus, send: sendFn)
+            } else {
+                captureEngine.setAudioReceiver(nil)
             }
             #endif
 
@@ -1391,6 +1393,14 @@ final class HostSessionCoordinator: ObservableObject {
     /// pipeline; now the first zero-frame attempt gets ONE clean stream restart
     /// before the failure surfaces. A startCapture error (e.g. permission denied)
     /// is rethrown immediately — restarting cannot fix a denied grant.
+    private var captureIncludesAudio: Bool {
+        #if os(macOS)
+        return negotiatedCapabilities.supportsAudio && audioPipeline != nil
+        #else
+        return false
+        #endif
+    }
+
     private func startCaptureAndWaitForFirstFrame(
         displayID: String,
         qualityPreset: StreamQualityPreset
@@ -1400,7 +1410,8 @@ final class HostSessionCoordinator: ObservableObject {
                 displayID: displayID,
                 qualityPreset: qualityPreset,
                 allowsHighResolution: captureAllowsHighResolution,
-                dynamicRange: captureDynamicRange
+                dynamicRange: captureDynamicRange,
+                capturesAudio: captureIncludesAudio
             )
             encoderPipeline.forceKeyframe()
             startAdaptiveStreamingControl(for: qualityPreset)
@@ -1418,7 +1429,8 @@ final class HostSessionCoordinator: ObservableObject {
             displayID: displayID,
             qualityPreset: qualityPreset,
             allowsHighResolution: captureAllowsHighResolution,
-            dynamicRange: captureDynamicRange
+            dynamicRange: captureDynamicRange,
+            capturesAudio: captureIncludesAudio
         )
         encoderPipeline.forceKeyframe()
         try await waitForFirstFrame(timeoutSeconds: startupFirstFrameTimeoutSeconds)
@@ -2014,7 +2026,8 @@ final class HostSessionCoordinator: ObservableObject {
             displayID: display.id,
             qualityPreset: qualityPreset,
             allowsHighResolution: captureAllowsHighResolution,
-            dynamicRange: captureDynamicRange
+            dynamicRange: captureDynamicRange,
+            capturesAudio: captureIncludesAudio
         )
         encoderPipeline.forceKeyframe()
         startAdaptiveStreamingControl(for: qualityPreset)
@@ -2121,7 +2134,8 @@ final class HostSessionCoordinator: ObservableObject {
             displayID: displayID,
             qualityPreset: qualityPreset,
             allowsHighResolution: captureAllowsHighResolution,
-            dynamicRange: captureDynamicRange
+            dynamicRange: captureDynamicRange,
+            capturesAudio: captureIncludesAudio
         )
         encoderPipeline.forceKeyframe()
         startAdaptiveStreamingControl(for: qualityPreset)
@@ -3025,7 +3039,8 @@ final class HostSessionCoordinator: ObservableObject {
                     displayID: fallbackID,
                     qualityPreset: qualityPreset,
                     allowsHighResolution: captureAllowsHighResolution,
-                    dynamicRange: captureDynamicRange
+                    dynamicRange: captureDynamicRange,
+                    capturesAudio: captureIncludesAudio
                 )
                 encoderPipeline.forceKeyframe()
                 startAdaptiveStreamingControl(for: qualityPreset)
@@ -3049,7 +3064,8 @@ final class HostSessionCoordinator: ObservableObject {
                     displayID: fallbackID,
                     qualityPreset: qualityPreset,
                     allowsHighResolution: captureAllowsHighResolution,
-                    dynamicRange: captureDynamicRange
+                    dynamicRange: captureDynamicRange,
+                    capturesAudio: captureIncludesAudio
                 )
                 encoderPipeline.forceKeyframe()
                 startAdaptiveStreamingControl(for: qualityPreset)
@@ -4163,6 +4179,7 @@ extension HostSessionCoordinator {
         fallbackScale: Double
     ) async -> (width: Int, height: Int, scale: Double) {
         if #available(macOS 14.0, *),
+           CGPreflightScreenCaptureAccess(),
            let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
            let scWindow = content.windows.first(where: { $0.windowID == windowID }) {
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)

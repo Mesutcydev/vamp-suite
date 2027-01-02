@@ -77,11 +77,17 @@ enum ControlExperiments {
 
 enum ControlAppearance: String, CaseIterable, Identifiable {
     case system, light, dark, night, paper
+    /// The app's primary default appearance for new installs and unset preferences.
+    static let `default`: Self = .night
     /// The themes on offer. Paper is hidden for now: add it here, and to the row in Settings, to bring it back.
-    static let offered: [Self] = [.system, .light, .dark, .night]
+    static let offered: [Self] = [.night, .system, .light, .dark]
     /// The theme to draw. A saved theme that is hidden looks Light until it returns, and stays saved.
     var active: Self { Self.offered.contains(self) ? self : .light }
     static let storageKey = "control.appearance"
+    /// Resolved preference from UserDefaults, falling back to `.default` when unset.
+    static func current(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: storageKey).flatMap(Self.init) ?? .default
+    }
     var id: String { rawValue }
     var title: LocalizedStringKey {
         switch self {
@@ -279,31 +285,34 @@ enum ControlGlassEmphasis {
 struct ControlEdgeFade: View {
     let edge: VerticalEdge
     @Environment(\.isPaper) private var isPaper
+    @Environment(\.isNight) private var isNight
 
     var body: some View {
         if isPaper {
             // The squares run on under the docked controls.
-            ControlPaper().padding(edge == .bottom ? .top : .bottom, -24).mask { fade }
+            ControlPaper().padding(edge == .bottom ? .top : .bottom, -24).mask { fade(Color.black) }
+        } else if isNight {
+            // Soft dark veil over the moonlit backdrop instead of a hard opaque canvas seam.
+            fade(Color.black.opacity(0.72))
         } else {
-            fade
+            fade(ControlDesign.canvas)
         }
     }
 
-    private var fade: some View {
-        let canvas = ControlDesign.canvas
-        return VStack(spacing: 0) {
+    private func fade(_ ground: Color) -> some View {
+        VStack(spacing: 0) {
             if edge == .bottom {
                 LinearGradient(
-                    colors: [canvas.opacity(0), canvas],
+                    colors: [ground.opacity(0), ground],
                     startPoint: .top,
                     endPoint: .bottom
                 )
                 .frame(height: 24)
-                canvas
+                ground
             } else {
-                canvas
+                ground
                 LinearGradient(
-                    colors: [canvas, canvas.opacity(0)],
+                    colors: [ground, ground.opacity(0)],
                     startPoint: .top,
                     endPoint: .bottom
                 )

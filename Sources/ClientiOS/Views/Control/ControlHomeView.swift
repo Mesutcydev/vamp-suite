@@ -26,6 +26,7 @@ struct ControlHomeView: View {
     /// Free 15-minute daily allowance and the Pro unlock that removes it.
     @ObservedObject var usage: DailyStreamingUsage
     @ObservedObject var unlock: StreamingUnlockStore
+    let isTabVisible: Bool
     @ObservedObject private var thumbnails = ControlHostThumbnails.shared
     @ObservedObject private var appShelf = ControlAppShelf.shared
     @AppStorage(AppStreamAppShortlists.recentsKey) private var recentApps = "[]"
@@ -83,6 +84,8 @@ struct ControlHomeView: View {
     @AppStorage("control.macs.hidden") private var hiddenMacs = ""
     /// A found or paired Mac about to leave Home.
     @State private var pendingRemoval: (name: String, remove: () -> Void)?
+    /// Measured height of Night Desk's top-left status header so notice banners never collide with it.
+    @State private var nightHeaderHeight: CGFloat = 0
     /// Unfolded iPhone Duo (951 pt) and iPad regular-height layouts get two pages.
     /// Requiring regular vertical size class prevents Plus/Max iPhones in landscape (compact height) from cramping two columns.
     private var isWide: Bool {
@@ -115,13 +118,15 @@ struct ControlHomeView: View {
     }
 
     init(environment: ClientAppEnvironment, appLock: AppLockService, companion: BeetCodeRemoteSessionViewModel,
-         screenSharing: ScreenSharingLibraryViewModel, usage: DailyStreamingUsage, unlock: StreamingUnlockStore) {
+         screenSharing: ScreenSharingLibraryViewModel, usage: DailyStreamingUsage, unlock: StreamingUnlockStore,
+         isTabVisible: Bool = true) {
         self.environment = environment
         self.appLock = appLock
         self.companion = companion
         self.screenSharing = screenSharing
         self.usage = usage
         self.unlock = unlock
+        self.isTabVisible = isTabVisible
         hosts = environment.sharedHostsViewModel
         coordinator = environment.sessionCoordinator
         _renderer = StateObject(wrappedValue: VideoRendererViewModel(webRTCSessionManager: environment.webRTCSessionManager))
@@ -182,10 +187,13 @@ struct ControlHomeView: View {
         !checklistDismissed && !isLive && !hasPairedMac
     }
 
-    /// The Vamp Sync logo stands in for the wordmark in the Night theme.
+    /// The Vamp mascot stands in for the wordmark while the moonlit Night desk is active.
     @ViewBuilder private var homeTitle: some View {
-        if isNight {
-            ControlSyncLogo(isAwake: isEmpty || deskSelection.map { $0.isLive || $0.status != .offline } ?? true)
+        if showsNightDesk || showsNightEmptyDesk {
+            ControlSyncLogo(
+                isAwake: isEmpty || deskSelection.map { $0.isLive || $0.status != .offline } ?? true,
+                accessibilityName: "Vamp Control"
+            )
         } else {
             ControlSerifWordmark()
         }
@@ -215,6 +223,8 @@ struct ControlHomeView: View {
             Group {
                 if showsNightDesk {
                     nightDesk
+                } else if showsNightEmptyDesk {
+                    nightEmptyDesk
                 } else {
                     ScrollView {
                         content
@@ -297,11 +307,13 @@ struct ControlHomeView: View {
                 wordmarkToolbarItem
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if showsNightDesk {
-                        // The desk keeps its corner clear; Settings has the guides.
-                        if isLive {
-                            Button("End", action: closeSession).accessibilityLabel("End session")
+                    if showsNightDesk && isLive {
+                        Button(action: closeSession) {
+                            Text("End")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(ControlDesign.endInk)
                         }
+                        .accessibilityLabel(Text("End session on \(liveHost?.title ?? coordinator.connectedHostName ?? String(localized: "your Mac"))"))
                     } else {
                         Button {
                             AppHaptics.selection()
@@ -1124,36 +1136,99 @@ struct ControlHomeView: View {
 
     // MARK: The desk (Night theme)
 
-    /// One Mac at a time needs a tall phone screen. Wide, folded, first-run and accessibility-size
-    /// layouts keep the lists, on the same moonlit wall.
+    /// Portrait phone (and standard split widths >= 350 pt) below xxLarge Dynamic Type use the
+    /// moonlit desk. Wide iPad, Slide Over (< 350 pt), landscape, folded, and larger Dynamic Type
+    /// sizes keep the full-width lists on the same moonlit wall.
+    private var supportsNightDeskLayout: Bool {
+        isNight
+            && dynamicTypeSize < .xxLarge
+            && !hasPages
+            && !isLaptop
+            && verticalSizeClass != .compact
+            && (layoutSize.width == 0 || layoutSize.width >= 350)
+    }
+
     private var showsNightDesk: Bool {
-        isNight && !dynamicTypeSize.isAccessibilitySize && !hasPages && !isLaptop && verticalSizeClass != .compact
-            && !(isEmpty && !isLive) && !showsChecklist
+        supportsNightDeskLayout && !(isEmpty && !isLive)
+    }
+
+    private var showsNightEmptyDesk: Bool {
+        supportsNightDeskLayout && isEmpty && !isLive
+    }
+
+    private var isNightRoomVisible: Bool {
+        isTabVisible && destination == nil && !showsAddMac && !showsOnboarding && guideTopic == nil
+    }
+
+    private var nightEmptyDesk: some View {
+        ControlNightEmptyDesk(
+            isVisible: isNightRoomVisible,
+            isSearching: isRefreshing,
+            onAdd: { addMac($0) },
+            onRefresh: { Task { await refresh() } },
+            onOpenGuide: { guideTopic = $0 }
+        )
+        .disabled(isBusy)
+        .overlay(alignment: .top) {
+            VStack(spacing: ControlDesign.gap) { notices }
+                .padding(.horizontal, ControlDesign.gutter)
+                .padding(.top, 38)
+        }
     }
 
     private var nightDesk: some View {
-        Group {
+        let macs = deskMacs
+        let liveName = liveHost?.title ?? coordinator.connectedHostName
+        return Group {
             if let mac = deskSelection {
-                ControlNightDesk(macs: deskMacs, selected: mac, line: nightLine(mac), isConnecting: isShowingConnectionProgress,
-                                 environment: environment, renderer: renderer,
-                                 onSelect: { deskMacKey = $0.key },
-                                 onMove: { moved, target in
-                                     // The first Mac is picked by default; moving another there must not pick it.
-                                     deskMacKey = mac.key
-                                     macOrder = ControlMacOrder.moving(moved, to: target, shown: deskMacs.map(\.key),
-                                                                       order: macOrder.components(separatedBy: "\n").filter { !$0.isEmpty })
-                                         .joined(separator: "\n")
-                                 }, onAdd: { addMac() })
-                    .onChange(of: deskMacs.map(\.key), initial: true) { _, keys in rememberOrder(of: keys) }
+                let editScreenSharingAction: (() -> Void)? = {
+                    guard let saved = savedScreenSharingHosts.first(where: { $0.id.uuidString == mac.id }) else { return nil }
+                    return {
+                        let target = screenSharing.resolvedConnectTarget(for: saved)
+                        pendingScreenSharingAuth = PendingScreenSharingAuth(
+                            host: saved,
+                            hostname: target.hostname,
+                            port: target.port,
+                            initialPassword: screenSharing.savedPassword(for: saved.id) ?? "",
+                            isEditingSaved: true
+                        )
+                    }
+                }()
+                let otherLiveName: String? = (isLive && !mac.isLive) ? (liveName ?? String(localized: "your Mac")) : nil
+                ControlNightDesk(
+                    macs: macs,
+                    selected: mac,
+                    line: nightLine(mac),
+                    isConnecting: isShowingConnectionProgress,
+                    isVisible: isNightRoomVisible,
+                    isRefreshing: isRefreshing,
+                    otherLiveMacName: otherLiveName,
+                    environment: environment,
+                    renderer: renderer,
+                    onSelect: { deskMacKey = $0.key },
+                    onMove: { moved, target in
+                        // The first Mac is picked by default; moving another there must not pick it.
+                        deskMacKey = mac.key
+                        macOrder = ControlMacOrder.moving(moved, to: target, shown: macs.map(\.key),
+                                                          order: macOrder.components(separatedBy: "\n").filter { !$0.isEmpty })
+                            .joined(separator: "\n")
+                    },
+                    onAdd: { addMac() },
+                    onRefresh: { Task { await refresh() } },
+                    onOpenGuide: { guideTopic = !hasPairedMac ? .setup : .controls },
+                    onEditScreenSharing: editScreenSharingAction,
+                    onHeaderHeightChange: { nightHeaderHeight = $0 }
+                )
+                .onChange(of: macs.map(\.key), initial: true) { _, keys in rememberOrder(of: keys) }
             }
         }
-            .disabled(isBusy)
-            .overlay(alignment: .top) {
-                VStack(spacing: ControlDesign.gap) { notices }
-                    .padding(.horizontal, ControlDesign.gutter)
-                    .padding(.top, 36)
-            }
-            .onChange(of: isLive) { _, live in if live { deskMacKey = deskMacs.first(where: \.isLive)?.key ?? "" } }
+        .disabled(isBusy)
+        .overlay(alignment: .top) {
+            VStack(spacing: ControlDesign.gap) { notices }
+                .padding(.horizontal, ControlDesign.gutter)
+                .padding(.top, max(nightHeaderHeight, macs.count > 1 ? 52 : 34) + 12)
+        }
+        .onChange(of: isLive) { _, live in if live { deskMacKey = deskMacs.first(where: \.isLive)?.key ?? "" } }
     }
 
     private func nightLine(_ mac: ControlDesk.Mac) -> LocalizedStringKey {

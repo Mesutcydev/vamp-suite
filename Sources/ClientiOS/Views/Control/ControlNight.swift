@@ -41,9 +41,10 @@ struct ControlNightBackground: View {
     }
 }
 
-/// The Vamp Sync logo. Its eyes blink now and then, and stay shut while the Mac is away.
+/// The Vamp mascot logo. Its eyes blink now and then, and stay shut while the Mac is away.
 struct ControlSyncLogo: View {
     var isAwake = true
+    var accessibilityName: LocalizedStringKey = "Vamp Control"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -62,7 +63,7 @@ struct ControlSyncLogo: View {
         }
         .frame(width: 42, height: 36)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Vamp Sync")
+        .accessibilityLabel(accessibilityName)
         .accessibilityAddTraits(.isHeader)
     }
 
@@ -168,6 +169,40 @@ enum ControlNightScene {
         return zip(spots, zip(shown, shapes)).sorted { $0.0 < $1.0 }.map { spot, mac in
             Place(mac: mac.0, picture: together["\(assetName(mac.1))\(spot.assetName)"] ?? back(mac.1))
         }
+    }
+
+    /// Macs ordered left-to-right as drawn on the desk, followed by any off-desk Macs,
+    /// so horizontal swipes always move in the visual direction of the gesture.
+    static func swipeOrder(for macs: [ControlDesk.Mac], places: [Place]) -> [ControlDesk.Mac] {
+        let onDesk = places.sorted { $0.picture.touch.midX < $1.picture.touch.midX }.map(\.mac)
+        let onDeskIDs = Set(onDesk.map(\.id))
+        return onDesk + macs.filter { !onDeskIDs.contains($0.id) }
+    }
+
+    /// Clamps the floating Connect/Open/Retry pill inside safe horizontal and vertical bounds
+    /// so outer 3-display Macs, long localizations, and Split View never clip off-screen or collide with the drawer.
+    static func clampedButtonPosition(
+        _ point: CGPoint,
+        buttonWidth: CGFloat,
+        pageSize: CGSize,
+        safe: EdgeInsets,
+        closedTop: CGFloat
+    ) -> CGPoint {
+        let halfW = buttonWidth / 2
+        let minX = safe.leading + halfW + 12
+        let maxX = max(minX, pageSize.width - safe.trailing - halfW - 12)
+        let minY = safe.top + 36
+        let maxY = max(minY, closedTop - 32)
+        return CGPoint(
+            x: min(maxX, max(minX, point.x)),
+            y: min(maxY, max(minY, point.y))
+        )
+    }
+
+    /// Progressive rubber-band resistance past a drag boundary (Apple Fluid Interfaces curve).
+    static func rubberband(_ overshoot: CGFloat, dimension: CGFloat = 140, constant: CGFloat = 0.55) -> CGFloat {
+        guard overshoot != 0, dimension > 0 else { return 0 }
+        return (overshoot * dimension * constant) / (dimension + constant * abs(overshoot))
     }
 
     private static func assetName(_ shape: ControlMacShape) -> String {
@@ -300,33 +335,44 @@ private struct NightGlassModifier: ViewModifier {
     let shade: Double
     let interactive: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let isHighContrast = contrast == .increased
+        let effectiveShade = isHighContrast ? max(shade, 0.56) : shade
         if reduceTransparency {
             content
-                .background(Color(white: 0.12), in: shape)
-                .overlay { shape.strokeBorder(.white.opacity(0.28), lineWidth: 0.8).allowsHitTesting(false) }
+                .background(Color(white: isHighContrast ? 0.10 : 0.12), in: shape)
+                .overlay { shape.strokeBorder(.white.opacity(isHighContrast ? 0.55 : 0.28), lineWidth: isHighContrast ? 1.2 : 0.8).allowsHitTesting(false) }
         } else {
             #if os(iOS) && compiler(>=6.2)
             if #available(iOS 26, *) {
                 content
-                    .background(.black.opacity(shade), in: shape)
+                    .background(.black.opacity(effectiveShade), in: shape)
                     .glassEffect(.clear.interactive(interactive), in: shape)
+                    .overlay {
+                        if isHighContrast {
+                            shape.strokeBorder(.white.opacity(0.52), lineWidth: 1.2).allowsHitTesting(false)
+                        }
+                    }
             } else {
-                legacyGlass(content: content, shape: shape)
+                legacyGlass(content: content, shape: shape, shade: effectiveShade, isHighContrast: isHighContrast)
             }
             #else
-            legacyGlass(content: content, shape: shape)
+            legacyGlass(content: content, shape: shape, shade: effectiveShade, isHighContrast: isHighContrast)
             #endif
         }
     }
 
-    private func legacyGlass(content: Content, shape: RoundedRectangle) -> some View {
+    private func legacyGlass(content: Content, shape: RoundedRectangle, shade: Double, isHighContrast: Bool) -> some View {
         content
             .background(.black.opacity(shade), in: shape)
             .background(.ultraThinMaterial, in: shape)
-            .overlay { shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.6).allowsHitTesting(false) }
+            .overlay {
+                shape.strokeBorder(.white.opacity(isHighContrast ? 0.52 : 0.22), lineWidth: isHighContrast ? 1.2 : 0.6)
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -348,72 +394,110 @@ struct ControlNightDesk: View {
     let selected: ControlDesk.Mac
     let line: LocalizedStringKey
     let isConnecting: Bool
+    let isVisible: Bool
+    let isRefreshing: Bool
+    /// Name of another Mac that currently owns the active live session, when the user is inspecting a different Mac.
+    let otherLiveMacName: String?
     @ObservedObject var environment: ClientAppEnvironment
     let renderer: VideoRendererViewModel
     let onSelect: (ControlDesk.Mac) -> Void
     /// The first key's Mac takes the second one's place in the row.
     let onMove: (String, String) -> Void
     let onAdd: () -> Void
+    let onRefresh: () -> Void
+    let onOpenGuide: () -> Void
+    let onEditScreenSharing: (() -> Void)?
+    let onHeaderHeightChange: (CGFloat) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var isOpen = false
     /// The row of Macs is being arranged: they move and can be removed.
     @State private var isArranging = false
     /// The drawer's top edge while a finger holds it.
     @State private var heldTop: CGFloat?
+    /// Live top edge captured when a drag starts so mid-flight grabs stay continuous.
+    @State private var dragOriginTop: CGFloat?
     /// Nil until a drag has shown which way it goes; false means it is not the drawer's.
     @State private var dragIsDrawers: Bool?
     @State private var buttonWidth: CGFloat = 116
+    @State private var headerHeight: CGFloat = 0
+    @State private var didTriggerPullRefresh = false
 
     private static let grip: CGFloat = 30
     private static let appsHeight: CGFloat = 92
-    /// Slider, labels, the row of Macs, and the space between them.
-    private static let belowPreview: CGFloat = 250
+    /// Slider + labels + Mac row + spacing for Sync; compact (no quality slider) for Screen Sharing / Companion.
+    private static let belowPreviewSync: CGFloat = 258
+    private static let belowPreviewOther: CGFloat = 176
 
     /// Every distance the drawer needs, from the page's size and safe areas.
     private struct Metrics {
-        let page: CGSize, closedTop: CGFloat, openTop: CGFloat, previewHeight: CGFloat
-        init(page: CGSize, safe: EdgeInsets) {
+        let page: CGSize, closedTop: CGFloat, openTop: CGFloat, previewHeight: CGFloat, drawerRadius: CGFloat
+        init(page: CGSize, safe: EdgeInsets, headerClearance: CGFloat, belowPreview: CGFloat) {
             self.page = page
             let floor = page.height - safe.bottom
             closedTop = floor - grip - appsHeight
-            // Below the logo and status line; a short phone gets a shorter preview.
-            let room = floor - (safe.top + 34) - grip - appsHeight - belowPreview
+            // Stay below the logo + live measured status block; a short phone gets a shorter preview.
+            let room = floor - (safe.top + headerClearance) - grip - appsHeight - belowPreview
             previewHeight = min(200, max(110, room))
             openTop = floor - grip - appsHeight - belowPreview - previewHeight
+            // Square-cornered / classic tab bar screens get a modest card radius instead of 40 pt display-corner rounding.
+            drawerRadius = safe.bottom < 60 ? 24 : 40
         }
     }
 
     var body: some View {
+        let isRTL = layoutDirection == .rightToLeft
+        let belowPreview = selected.usesSync ? Self.belowPreviewSync : Self.belowPreviewOther
+        let fallbackHeader: CGFloat = (macs.count > 1 || otherLiveMacName != nil) ? 50 : 30
+        let headerClearance = max(headerHeight, fallbackHeader) + 8
+
         GeometryReader { proxy in
             let safe = proxy.safeAreaInsets
-            let metrics = Metrics(page: CGSize(width: proxy.size.width + safe.leading + safe.trailing,
-                                               height: proxy.size.height + safe.top + safe.bottom), safe: safe)
+            let metrics = Metrics(
+                page: CGSize(width: proxy.size.width + safe.leading + safe.trailing,
+                             height: proxy.size.height + safe.top + safe.bottom),
+                safe: safe,
+                headerClearance: headerClearance,
+                belowPreview: belowPreview
+            )
             let top = heldTop ?? (isOpen ? metrics.openTop : metrics.closedTop)
-            let open = min(1, max(0, (metrics.closedTop - top) / (metrics.closedTop - metrics.openTop)))
+            let span = max(metrics.closedTop - metrics.openTop, 1)
+            let open = min(1, max(0, (metrics.closedTop - top) / span))
             let places = ControlNightScene.places(for: macs, picked: selected.id)
             let camera = Camera(page: metrics.page, aim: places.first { $0.id == selected.id }?.picture.aim, open: open, isWide: places.count > 1)
+            let drawerWidth = metrics.page.width - 12
 
             ZStack(alignment: .topLeading) {
-                desk(places, camera: camera, showsLive: open < 0.5)
-                    .overlay { Color.black.opacity(isConnecting ? 0.55 : 0.38 * open).allowsHitTesting(false) }
+                desk(places, camera: camera, showsLive: !(selected.isLive && open > 0.5))
+                    .overlay { Color.black.opacity(isConnecting ? 0.55 : 0.42 * open).allowsHitTesting(false) }
                     // Ahead of the Macs' own buttons, which still get their taps.
-                    .highPriorityGesture(swipe)
+                    .highPriorityGesture(deskGesture(places: places, isRTL: isRTL))
                 if !isConnecting {
-                    drawer(metrics, open: open)
-                        .frame(width: metrics.page.width - 12, height: metrics.page.height - 6 - top, alignment: .top)
-                        .clipShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+                    drawer(metrics, drawerWidth: drawerWidth, open: open)
+                        .frame(width: drawerWidth, height: max(metrics.page.height - 6 - top, 0), alignment: .top)
+                        .clipShape(RoundedRectangle(cornerRadius: metrics.drawerRadius, style: .continuous))
                         // Open, it lies over the Mac's bright screen.
-                        .nightGlass(40, shade: 0.12 + 0.3 * open)
+                        .nightGlass(metrics.drawerRadius, shade: 0.12 + 0.38 * open)
                         .offset(x: 6, y: top)
-                        .simultaneousGesture(pull(metrics), including: isArranging ? .subviews : .all)
+                        .simultaneousGesture(pull(metrics, currentTop: top), including: isArranging ? .subviews : .all)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     if let place = places.first(where: { $0.id == selected.id }) {
-                        let start = camera.point(place.picture.button)
-                        let end = CGPoint(x: metrics.page.width - 6 - 16 - 14 - buttonWidth / 2,
-                                          y: top + Self.grip + Self.appsHeight + metrics.previewHeight - 38)
+                        let start = ControlNightScene.clampedButtonPosition(
+                            camera.point(place.picture.button),
+                            buttonWidth: buttonWidth,
+                            pageSize: metrics.page,
+                            safe: safe,
+                            closedTop: metrics.closedTop
+                        )
+                        let endX = isRTL
+                            ? (6 + 16 + 14 + buttonWidth / 2)
+                            : (metrics.page.width - 6 - 16 - 14 - buttonWidth / 2)
+                        let end = CGPoint(x: endX, y: top + Self.grip + Self.appsHeight + metrics.previewHeight - 38)
                         let ease = open * open * (3 - 2 * open)
-                        button.position(x: start.x + (end.x - start.x) * ease, y: start.y + (end.y - start.y) * ease)
+                        button
+                            .position(x: start.x + (end.x - start.x) * ease, y: start.y + (end.y - start.y) * ease)
+                            .accessibilitySortPriority(1)
                     }
                 }
             }
@@ -422,19 +506,32 @@ struct ControlNightDesk: View {
             .ignoresSafeArea()
         }
         .overlay(alignment: .topLeading) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 // Several displays look alike, so say which one is picked.
                 if macs.count > 1 { Text(verbatim: selected.name).fontWeight(.semibold).lineLimit(1) }
-                Text(line).lineLimit(2)
+                Text(isRefreshing ? LocalizedStringKey("Looking nearby…") : line).lineLimit(2)
+                if let otherLiveMacName {
+                    HStack(spacing: 6) {
+                        ControlPulseDot(color: ControlDesign.available, isLive: true, size: 6)
+                        Text("Live on \(otherLiveMacName)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(ControlDesign.ink.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                    .padding(.top, 2)
+                }
             }
-                .font(.callout).foregroundStyle(ControlDesign.ink)
-                .minimumScaleFactor(0.85)
-                .id(selected.id)
-                .transition(.opacity)
-                .padding(.horizontal, ControlDesign.gutter).padding(.top, 2)
+            .font(.callout).foregroundStyle(ControlDesign.ink)
+            .minimumScaleFactor(0.85)
+            .id(selected.id)
+            .transition(.opacity)
+            .padding(.horizontal, ControlDesign.gutter).padding(.top, 2)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                headerHeight = newHeight
+                onHeaderHeightChange(newHeight)
+            }
         }
-        .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .controlAnimation(.smooth(duration: 0.6), value: selected.id)
+        .controlAnimation(.spring(duration: 0.32, bounce: 0), value: selected.id)
         .controlAnimation(.smooth, value: isConnecting)
         .sensoryFeedback(.selection, trigger: isOpen)
         .sensoryFeedback(.impact, trigger: isArranging) { _, new in new }
@@ -442,6 +539,7 @@ struct ControlNightDesk: View {
         .onChange(of: isArranging) {
             // Lifting a Mac takes the finger away from the drawer's pull without ending it.
             dragIsDrawers = nil
+            dragOriginTop = nil
             heldTop = nil
         }
     }
@@ -470,24 +568,38 @@ struct ControlNightDesk: View {
     private func desk(_ places: [ControlNightScene.Place], camera: Camera, showsLive: Bool) -> some View {
         let k = camera.k, scene = ControlNightScene.size
         return ZStack(alignment: .topLeading) {
-            ControlNightRoom(sways: true).accessibilityHidden(true)
+            ControlNightRoom(sways: isVisible && !isConnecting).accessibilityHidden(true)
             ForEach(places) { place in
                 let isPicked = place.id == selected.id
-                ControlNightMac(mac: place.mac, picture: place.picture, k: k, renderer: isPicked && showsLive ? renderer : nil)
-                    .colorMultiply(Color(white: isPicked ? 1 : 0.72))
-                    .offset(y: ControlNightScene.strip.minY * k)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+                ControlNightMac(
+                    mac: place.mac,
+                    picture: place.picture,
+                    k: k,
+                    renderer: place.mac.isLive && showsLive ? renderer : nil
+                )
+                .colorMultiply(Color(white: isPicked ? 1 : 0.72))
+                .offset(y: ControlNightScene.strip.minY * k)
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
             ForEach(places) { place in
+                let isPicked = place.id == selected.id
                 let touch = place.picture.touch
-                Button { onSelect(place.mac) } label: { Color.clear.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .contextMenu { place.mac.menu }
-                    .frame(width: touch.width * k, height: touch.height * k)
-                    .offset(x: touch.minX * k, y: touch.minY * k)
-                    // The drawer's pictures say the same to VoiceOver.
-                    .accessibilityHidden(true)
+                Button {
+                    AppHaptics.selection()
+                    if isPicked { place.mac.open() } else { onSelect(place.mac) }
+                } label: {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu { place.mac.menu }
+                .frame(width: touch.width * k, height: touch.height * k)
+                .offset(x: touch.minX * k, y: touch.minY * k)
+                .accessibilityLabel(Text("\(place.mac.name), \(Text(place.mac.source))"))
+                .accessibilityValue(place.mac.isLive ? Text("live") : Text(place.mac.status.title))
+                .accessibilityHint(isPicked ? "Opens this Mac" : "Selects this Mac")
+                .accessibilityAddTraits(isPicked ? .isSelected : [])
+                .accessibilityHidden(isOpen)
             }
         }
         .frame(width: scene.width * k, height: scene.height * k, alignment: .topLeading)
@@ -495,14 +607,33 @@ struct ControlNightDesk: View {
         .offset(camera.offset)
     }
 
-    /// A sideways swipe over the desk picks the next Mac.
-    private var swipe: some Gesture {
-        DragGesture(minimumDistance: 24).onEnded { drag in
-            let x = drag.translation.width
-            guard abs(x) > abs(drag.translation.height) * 1.5, let index = macs.firstIndex(where: { $0.id == selected.id }) else { return }
-            let next = index + (x < 0 ? 1 : -1)
-            if macs.indices.contains(next) { onSelect(macs[next]) }
-        }
+    /// Sideways swipe steps along visual desk order; pulling down while closed refreshes nearby Macs.
+    private func deskGesture(places: [ControlNightScene.Place], isRTL: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { drag in
+                guard !isOpen, !isRefreshing, !didTriggerPullRefresh else { return }
+                let dx = drag.translation.width, dy = drag.translation.height
+                if dy > 60 && dy > abs(dx) * 1.5 {
+                    didTriggerPullRefresh = true
+                    AppHaptics.selection()
+                    onRefresh()
+                }
+            }
+            .onEnded { drag in
+                let pulled = didTriggerPullRefresh
+                didTriggerPullRefresh = false
+                guard !pulled else { return }
+                let x = drag.translation.width
+                guard abs(x) > abs(drag.translation.height) * 1.5 else { return }
+                let ordered = ControlNightScene.swipeOrder(for: macs, places: places)
+                guard let index = ordered.firstIndex(where: { $0.id == selected.id }) else { return }
+                let step = (x < 0 ? 1 : -1) * (isRTL ? -1 : 1)
+                let next = index + step
+                if ordered.indices.contains(next) {
+                    AppHaptics.selection()
+                    onSelect(ordered[next])
+                }
+            }
     }
 
     /// Connect, Open or Retry, on glass over the picked Mac's screen.
@@ -517,7 +648,7 @@ struct ControlNightDesk: View {
                 .frame(height: 48)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ControlPressStyle())
         .nightGlass(24, shade: 0.55, interactive: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { buttonWidth = $0 }
         .contextMenu { selected.menu }
@@ -529,74 +660,136 @@ struct ControlNightDesk: View {
 
     // MARK: The drawer
 
-    private func pull(_ metrics: Metrics) -> some Gesture {
+    private func pull(_ metrics: Metrics, currentTop: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
             .onChanged { drag in
-                if dragIsDrawers == nil { dragIsDrawers = abs(drag.translation.height) > abs(drag.translation.width) }
+                if dragIsDrawers == nil {
+                    // Require clearer vertical dominance so horizontal scrubbing on the Quality slider
+                    // or scrolling the Mac row never accidentally pulls the drawer shut.
+                    dragIsDrawers = abs(drag.translation.height) > abs(drag.translation.width) * 1.4
+                    if dragIsDrawers == true { dragOriginTop = currentTop }
+                }
                 guard dragIsDrawers == true else { return }
-                let from = isOpen ? metrics.openTop : metrics.closedTop
-                heldTop = min(metrics.closedTop + 14, max(metrics.openTop - 14, from + drag.translation.height))
+                let from = dragOriginTop ?? (isOpen ? metrics.openTop : metrics.closedTop)
+                let raw = from + drag.translation.height
+                if raw < metrics.openTop {
+                    heldTop = metrics.openTop + ControlNightScene.rubberband(raw - metrics.openTop)
+                } else if raw > metrics.closedTop {
+                    heldTop = metrics.closedTop + ControlNightScene.rubberband(raw - metrics.closedTop)
+                } else {
+                    heldTop = raw
+                }
             }
             .onEnded { drag in
                 let isDrawers = dragIsDrawers == true
+                let from = dragOriginTop ?? (isOpen ? metrics.openTop : metrics.closedTop)
+                dragOriginTop = nil
                 // The apps ignore the tap that ends a pull.
                 Task { dragIsDrawers = nil }
                 guard isDrawers else { return }
-                let from = isOpen ? metrics.openTop : metrics.closedTop
-                setOpen(from + drag.predictedEndTranslation.height < (metrics.openTop + metrics.closedTop) / 2)
+                let shouldOpen = from + drag.predictedEndTranslation.height < (metrics.openTop + metrics.closedTop) / 2
+                let target = shouldOpen ? metrics.openTop : metrics.closedTop
+                let remaining = target - (heldTop ?? from)
+                let velocity = drag.velocity.height
+                let normalizedVelocity: CGFloat = abs(remaining) > 1 ? min(max(velocity / remaining, -8), 8) : 0
+                setOpen(shouldOpen, initialVelocity: normalizedVelocity)
             }
     }
 
-    private func setOpen(_ open: Bool) {
-        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.44, dampingFraction: 0.86)) {
+    private func setOpen(_ open: Bool, initialVelocity: CGFloat = 0) {
+        let anim: Animation = reduceMotion
+            ? .easeOut(duration: 0.2)
+            : .interpolatingSpring(duration: 0.36, bounce: 0.14, initialVelocity: initialVelocity)
+        withAnimation(anim) {
             isOpen = open
             isArranging = false
             heldTop = nil
         }
     }
 
-    private func drawer(_ metrics: Metrics, open: CGFloat) -> some View {
+    private func drawer(_ metrics: Metrics, drawerWidth: CGFloat, open: CGFloat) -> some View {
         VStack(spacing: 0) {
             Button { if dragIsDrawers != true { setOpen(!isOpen) } } label: {
-                Capsule().fill(.white.opacity(0.45)).frame(width: 36, height: 5)
-                    .padding(.top, 7)
-                    .frame(width: 120, height: Self.grip, alignment: .top)
-                    .contentShape(Rectangle())
+                ZStack {
+                    Capsule().fill(.white.opacity(0.48)).frame(width: 36, height: 5)
+                    if !isOpen && macs.count > 3 {
+                        HStack {
+                            Spacer()
+                            Text("\(macs.count) Macs")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(ControlDesign.ink.opacity(0.65))
+                                .padding(.trailing, ControlDesign.inset)
+                        }
+                    }
+                }
+                .padding(.top, 7)
+                .frame(maxWidth: .infinity, minHeight: Self.grip, alignment: .top)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isOpen ? "Close details" : "Open details")
+            .accessibilityLabel(isOpen
+                                ? Text("Close details")
+                                : Text("Open details, \(macs.count) Macs and quality"))
             .accessibilityIdentifier("control.night.drawer")
 
             Group {
                 if let openApp = selected.openApp {
-                    ControlNightApps(apps: selected.apps, isEnabled: selected.status != .offline) { app in
+                    ControlNightApps(
+                        apps: selected.apps,
+                        availableWidth: drawerWidth,
+                        isEnabled: selected.status != .offline
+                    ) { app in
                         if dragIsDrawers != true { openApp(app) }
                     }
                 } else {
-                    Text("With Vamp Sync on this Mac, its apps open from here.")
-                        .font(.subheadline).foregroundStyle(ControlDesign.ink)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, ControlDesign.section)
-                        .frame(maxWidth: .infinity, maxHeight: 74)
+                    ControlNightNonSyncDock(
+                        isScreenSharing: selected.source == "screen sharing",
+                        onEdit: onEditScreenSharing,
+                        onOpenGuide: onOpenGuide
+                    )
                 }
             }
             .frame(height: Self.appsHeight, alignment: .top)
 
             VStack(spacing: 0) {
-                ControlNightPreview(mac: selected, environment: environment, renderer: open > 0.5 ? renderer : nil, isMoving: isOpen)
-                    .frame(height: metrics.previewHeight)
-                    .padding(.horizontal, ControlDesign.inset)
-                ControlNightQuality(preset: $environment.preferredQualityPreset)
-                    .disabled(!selected.usesSync).opacity(isArranging ? 0 : selected.usesSync ? 1 : 0.38)
-                    .allowsHitTesting(!isArranging)
-                    .accessibilityHidden(isArranging)
-                    // In the slider's place, so nothing below it moves.
-                    .overlay { if isArranging { arrangeBar } }
-                    .padding(.horizontal, ControlDesign.gutter)
-                    .padding(.top, ControlDesign.stack)
-                ControlNightMacRow(macs: macs, selectedKey: selected.key, isShown: isOpen, isArranging: $isArranging,
-                                   onSelect: onSelect, onMove: onMove, onAdd: onAdd)
-                    .padding(.top, 20)
+                ControlNightPreview(
+                    mac: selected,
+                    environment: environment,
+                    renderer: selected.isLive && open > 0.5 ? renderer : nil,
+                    isMoving: isOpen && isVisible,
+                    buttonWidth: buttonWidth
+                )
+                .frame(height: metrics.previewHeight)
+                .padding(.horizontal, ControlDesign.inset)
+
+                if selected.usesSync {
+                    ControlNightQuality(preset: $environment.preferredQualityPreset)
+                        .opacity(isArranging ? 0 : 1)
+                        .allowsHitTesting(!isArranging)
+                        .accessibilityHidden(isArranging)
+                        // In the slider's place, so nothing below it moves.
+                        .overlay { if isArranging { arrangeBar } }
+                        .padding(.horizontal, ControlDesign.gutter)
+                        .padding(.top, ControlDesign.stack)
+                } else if isArranging {
+                    arrangeBar
+                        .padding(.horizontal, ControlDesign.gutter)
+                        .padding(.top, ControlDesign.stack)
+                }
+
+                ControlNightMacRow(
+                    macs: macs,
+                    selectedKey: selected.key,
+                    isShown: isOpen,
+                    isArranging: $isArranging,
+                    onSelect: onSelect,
+                    onMove: onMove,
+                    onAdd: {
+                        isArranging = false
+                        onAdd()
+                    }
+                )
+                .padding(.top, selected.usesSync ? 12 : 18)
             }
             .opacity(min(1, open * 2.4))
             .allowsHitTesting(open > 0.5)
@@ -606,13 +799,13 @@ struct ControlNightDesk: View {
 
     private var arrangeBar: some View {
         HStack {
-            Text("Drag to reorder").font(.subheadline).foregroundStyle(ControlDesign.ink.opacity(0.8))
+            Text("Drag to reorder").font(.subheadline).foregroundStyle(ControlDesign.ink.opacity(0.85))
             Spacer()
             Button { withAnimation(.smooth(duration: 0.25)) { isArranging = false } } label: {
                 Text("Done").font(.subheadline.weight(.semibold)).foregroundStyle(ControlDesign.ink)
                     .padding(.horizontal, 18).frame(height: 36).contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ControlPressStyle())
             .nightGlass(18, interactive: true)
             .accessibilityIdentifier("control.night.arrangeDone")
         }
@@ -620,20 +813,156 @@ struct ControlNightDesk: View {
     }
 }
 
+/// First-run / empty-library Home in the Night theme: the same moonlit room, ready for your first Mac.
+struct ControlNightEmptyDesk: View {
+    let isVisible: Bool
+    let isSearching: Bool
+    let onAdd: (ControlMacSource?) -> Void
+    let onRefresh: () -> Void
+    let onOpenGuide: (ControlGuideTopic) -> Void
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            GeometryReader { proxy in
+                let safe = proxy.safeAreaInsets
+                let page = CGSize(
+                    width: proxy.size.width + safe.leading + safe.trailing,
+                    height: proxy.size.height + safe.top + safe.bottom
+                )
+                let k = max(page.width / ControlNightScene.size.width, page.height / ControlNightScene.size.height)
+                ControlNightRoom(sways: isVisible)
+                    .frame(width: ControlNightScene.size.width * k, height: ControlNightScene.size.height * k)
+                    .frame(width: page.width, height: page.height, alignment: .top)
+                    .clipped()
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+            }
+            .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: ControlDesign.inset) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Your desk is ready")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(ControlDesign.ink)
+                    Text("Connect straight to built-in macOS Screen Sharing, or open Vamp Sync on your Mac to see it here.")
+                        .font(.subheadline)
+                        .foregroundStyle(ControlDesign.ink.opacity(0.82))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                ControlFlowLayout(spacing: ControlDesign.gap, rowSpacing: ControlDesign.gap) {
+                    ControlPrimaryButton(title: "Add your Mac", symbol: "plus", fillsWidth: false) {
+                        onAdd(nil)
+                    }
+                    .accessibilityIdentifier("control.firstMac")
+
+                    Button(action: onRefresh) {
+                        ControlCapsule(title: isSearching ? "Looking…" : "Look nearby", height: ControlDesign.minTouchTarget)
+                    }
+                    .buttonStyle(ControlPressStyle())
+                    .disabled(isSearching)
+
+                    Button {
+                        AppHaptics.selection()
+                        onOpenGuide(.setup)
+                    } label: {
+                        ControlCapsule(title: "Setup guide", symbol: "book", height: ControlDesign.minTouchTarget)
+                    }
+                    .buttonStyle(ControlPressStyle())
+                }
+            }
+            .padding(ControlDesign.gutter)
+            .frame(maxWidth: ControlDesign.readableWidth, alignment: .leading)
+            .nightGlass(28, shade: 0.36)
+            .padding(.horizontal, ControlDesign.gutter)
+            .padding(.bottom, ControlDesign.section)
+        }
+        .overlay(alignment: .topLeading) {
+            Text(isSearching ? "Looking nearby…" : "No Macs yet")
+                .font(.callout)
+                .foregroundStyle(ControlDesign.ink)
+                .padding(.horizontal, ControlDesign.gutter)
+                .padding(.top, 2)
+        }
+    }
+}
+
+/// Actionable dock shown for built-in Screen Sharing / Companion Macs instead of a dead text notice.
+private struct ControlNightNonSyncDock: View {
+    let isScreenSharing: Bool
+    let onEdit: (() -> Void)?
+    let onOpenGuide: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: ControlDesign.gap) {
+                if isScreenSharing, let onEdit {
+                    Button {
+                        AppHaptics.selection()
+                        onEdit()
+                    } label: {
+                        Label("Edit", systemImage: "slider.horizontal.3")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(ControlDesign.ink)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .nightGlass(18, shade: 0.25, interactive: true)
+                    }
+                    .buttonStyle(ControlPressStyle())
+                }
+                Button {
+                    AppHaptics.selection()
+                    onOpenGuide()
+                } label: {
+                    Label("Guide", systemImage: "book")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(ControlDesign.ink)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .nightGlass(18, shade: 0.25, interactive: true)
+                }
+                .buttonStyle(ControlPressStyle())
+                Link(destination: VampProductLinks.syncDownload) {
+                    Label("Get Vamp Sync", systemImage: "arrow.up.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(ControlDesign.ink)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .nightGlass(18, shade: 0.25, interactive: true)
+                }
+                .buttonStyle(ControlPressStyle())
+            }
+            Text("Add Vamp Sync on your Mac for apps, audio & 60 fps.")
+                .font(.caption)
+                .foregroundStyle(ControlDesign.ink.opacity(0.8))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, ControlDesign.inset)
+        }
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity)
+    }
+}
+
 /// The Mac's apps. A tap connects and goes straight to that app's window.
 private struct ControlNightApps: View {
     let apps: [ControlAppShelf.App]
+    let availableWidth: CGFloat
     let isEnabled: Bool
     let onOpen: (ControlAppShelf.App?) -> Void
 
+    private var maxApps: Int { availableWidth < 385 ? 4 : 5 }
+    private var iconBox: CGFloat { availableWidth < 385 ? 52 : (availableWidth < 410 ? 54 : 58) }
+    private var fallbackTile: CGFloat { availableWidth < 385 ? 44 : 48 }
+
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            ForEach(apps.prefix(5)) { app in
+            ForEach(apps.prefix(maxApps)) { app in
                 item(app.name) { icon(app) } action: { onOpen(app) }
             }
             item(String(localized: "All apps")) {
-                Image(systemName: "square.grid.2x2.fill").font(.system(size: 21)).foregroundStyle(ControlDesign.ink)
-                    .frame(width: 48, height: 48)
+                Image(systemName: "square.grid.2x2.fill").font(.system(size: 20)).foregroundStyle(ControlDesign.ink)
+                    .frame(width: fallbackTile, height: fallbackTile)
                     .background(.white.opacity(0.14), in: .rect(cornerRadius: 12, style: .continuous))
             } action: { onOpen(nil) }
         }
@@ -645,8 +974,13 @@ private struct ControlNightApps: View {
     private func item(_ name: String, @ViewBuilder icon: () -> some View, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                icon().frame(width: 58, height: 58)
-                Text(verbatim: name).font(.caption).foregroundStyle(ControlDesign.ink).lineLimit(1).minimumScaleFactor(0.8)
+                icon().frame(width: iconBox, height: iconBox)
+                Text(verbatim: name)
+                    .font(.caption)
+                    .foregroundStyle(ControlDesign.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 3)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -661,8 +995,8 @@ private struct ControlNightApps: View {
             // A Mac's icons carry their own margin.
             Image(uiImage: image).resizable().interpolation(.high)
         } else {
-            Image(systemName: app.symbol).font(.system(size: 23, weight: .medium)).foregroundStyle(.white)
-                .frame(width: 48, height: 48)
+            Image(systemName: app.symbol).font(.system(size: 22, weight: .medium)).foregroundStyle(.white)
+                .frame(width: fallbackTile, height: fallbackTile)
                 .background(.white.opacity(0.14), in: .rect(cornerRadius: 12, style: .continuous))
         }
     }
@@ -675,30 +1009,37 @@ private struct ControlNightPreview: View {
     /// Set while the live picture is drawn here instead of on the desk.
     let renderer: VideoRendererViewModel?
     let isMoving: Bool
+    let buttonWidth: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     private var isOff: Bool { mac.status == .offline && !mac.isLive }
-    private var preset: StreamQualityPreset { environment.preferredQualityPreset }
+    private var preset: StreamQualityPreset { environment.effectivePreferredQualityPreset }
 
     var body: some View {
         GeometryReader { proxy in
-            let isSlow = mac.usesSync && (preset == .performance || preset == .balanced)
-            TimelineView(.animation(minimumInterval: isSlow ? 1 / 30 : 1 / 60, paused: !isMoving || reduceMotion || isOff || scenePhase != .active)) { context in
-                let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
-                ZStack(alignment: .topLeading) {
-                    picture
-                        .frame(width: proxy.size.width * 1.4, height: proxy.size.width * 0.875)
-                        .blur(radius: mac.usesSync && !mac.isLive ? softness : 0)
-                        .offset(x: proxy.size.width * -0.2 + 16 * sin(t * 0.16), y: proxy.size.width * -0.13 + 7 * sin(t * 0.23))
-                    if !isOff, !mac.isLive, !(mac.usesSync && environment.prefersViewOnly) {
-                        ControlNightPointer()
-                            .offset(x: proxy.size.width * 0.52 + 80 * sin(t * 0.7) + 22 * sin(t * 1.7),
-                                    y: proxy.size.height * 0.4 + 30 * sin(t * 1.05 + 1))
+            if mac.isLive, let renderer {
+                // Live stream fits cleanly inside the preview card without synthetic zoom or sine drift.
+                VideoFrameRendererView(pixelBuffer: nil, renderer: renderer)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+            } else {
+                let isSlow = mac.usesSync && preset == .performance
+                TimelineView(.animation(minimumInterval: isSlow ? 1 / 30 : 1 / 60, paused: !isMoving || reduceMotion || isOff || scenePhase != .active)) { context in
+                    let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
+                    ZStack(alignment: .topLeading) {
+                        picture
+                            .frame(width: proxy.size.width * 1.4, height: proxy.size.width * 0.875)
+                            .blur(radius: mac.usesSync ? softness : 0)
+                            .offset(x: proxy.size.width * -0.2 + 16 * sin(t * 0.16), y: proxy.size.width * -0.13 + 7 * sin(t * 0.23))
+                        if !isOff, !(mac.usesSync && environment.prefersViewOnly) {
+                            ControlNightPointer()
+                                .offset(x: proxy.size.width * 0.52 + 80 * sin(t * 0.7) + 22 * sin(t * 1.7),
+                                        y: proxy.size.height * 0.4 + 30 * sin(t * 1.05 + 1))
+                        }
                     }
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }
         .background(Color(hex: 0x14161C))
         .overlay(alignment: .bottom) {
@@ -709,12 +1050,15 @@ private struct ControlNightPreview: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .bottomLeading) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(facts.0).font(.subheadline.weight(.semibold))
-                Text(facts.1).font(.footnote)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(facts.0).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                Text(facts.1).font(.footnote).lineLimit(2).minimumScaleFactor(0.85)
             }
             .foregroundStyle(.white)
-            .padding(.leading, ControlDesign.inset).padding(.bottom, 14)
+            .multilineTextAlignment(.leading)
+            .padding(.leading, ControlDesign.inset)
+            .padding(.trailing, buttonWidth + 28)
+            .padding(.bottom, 14)
             .accessibilityElement(children: .combine)
         }
         .overlay(alignment: .topLeading) {
@@ -724,12 +1068,14 @@ private struct ControlNightPreview: View {
                           systemImage: environment.prefersViewOnly ? "eye" : "cursorarrow")
                         .font(.footnote.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, ControlDesign.stack).frame(height: 32)
-                        .nightGlass(16, shade: 0.55)
+                        .nightGlass(16, shade: 0.55, interactive: true)
                         .padding(6)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ControlPressStyle())
                 .sensoryFeedback(.selection, trigger: environment.prefersViewOnly)
+                .accessibilityValue(environment.prefersViewOnly ? Text("View only") : Text("Full control"))
+                .accessibilityHint("Switches between full control and view-only mode")
                 .accessibilityIdentifier("control.night.viewOnly")
             }
         }
@@ -738,15 +1084,11 @@ private struct ControlNightPreview: View {
     }
 
     @ViewBuilder private var picture: some View {
-        if mac.isLive, let renderer {
-            VideoFrameRendererView(pixelBuffer: nil, renderer: renderer)
-        } else {
-            Group {
-                if let thumbnail = mac.thumbnail { Image(uiImage: thumbnail).resizable() } else { Image("NightWallpaper").resizable() }
-            }
-            .aspectRatio(contentMode: .fill)
-            .colorMultiply(Color(white: isOff ? 0.36 : 1)).saturation(isOff ? 0.6 : 1)
+        Group {
+            if let thumbnail = mac.thumbnail { Image(uiImage: thumbnail).resizable() } else { Image("NightWallpaper").resizable() }
         }
+        .aspectRatio(contentMode: .fill)
+        .colorMultiply(Color(white: isOff ? 0.36 : 1)).saturation(isOff ? 0.6 : 1)
     }
 
     /// Eco really sends half the width and height; the rest differ in how much detail the bitrate keeps.
@@ -762,6 +1104,9 @@ private struct ControlNightPreview: View {
     private var facts: (LocalizedStringKey, LocalizedStringKey) {
         if isOff { return ("Offline", "Open Vamp Sync or wake this Mac") }
         guard mac.usesSync else { return ("Screen Sharing", "Built into macOS") }
+        if environment.lowPowerModeEnabled {
+            return ("Low power · 30 fps", "Capped to save battery")
+        }
         switch preset {
         case .performance: return ("Half size at 30 fps", "Up to 8 Mbps")
         case .balanced: return ("60 fps", "Up to 24 Mbps")
@@ -790,7 +1135,7 @@ private struct ControlNightQuality: View {
     private var index: Int { Self.presets.firstIndex { $0.0 == preset } ?? 1 }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: -6) {
             Slider(value: Binding { Double(index) } set: { preset = Self.presets[Int($0.rounded())].0 }, in: 0...3, step: 1)
                 .tint(ControlDesign.ink)
                 // The first and last names stand under the ends of the track.
@@ -801,9 +1146,9 @@ private struct ControlNightQuality: View {
                 ForEach(Self.presets, id: \.0) { value, name in
                     Button { preset = value } label: {
                         Text(name).font(.subheadline.weight(value == preset ? .bold : .medium))
-                            .foregroundStyle(value == preset ? ControlDesign.ink : ControlDesign.ink.opacity(0.7))
+                            .foregroundStyle(value == preset ? ControlDesign.ink : ControlDesign.ink.opacity(0.82))
                             .lineLimit(1).minimumScaleFactor(0.75)
-                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .frame(maxWidth: .infinity, minHeight: ControlDesign.minTouchTarget)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -839,16 +1184,25 @@ private struct ControlNightMacRow: View {
                     .onChange(of: selectedKey, initial: true) { _, key in if !isShown { reader.scrollTo(key) } }
             }
         }
+        .onChange(of: isArranging) { _, arranging in
+            if !arranging { lifted = nil }
+        }
     }
 
     private var row: some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(macs, id: \.key) { mac in
+                let isMini = ControlMacShape(name: mac.name) == .mini
                 tile(mac)
                     .phaseAnimator(isArranging && !reduceMotion ? [-1.1, 1.1] : [0]) { tile, angle in
                         tile.rotationEffect(.degrees(angle))
                     } animation: { _ in .easeInOut(duration: 0.14) }
-                    .overlay(alignment: .topLeading) { if isArranging, let remove = mac.remove { removeButton(mac, remove) } }
+                    .overlay(alignment: .topLeading) {
+                        if isArranging, let remove = mac.remove {
+                            removeButton(mac, remove)
+                                .offset(y: isMini ? 28 : 0)
+                        }
+                    }
                     // Holding a Mac lifts it, like an app on the Home Screen, and starts arranging.
                     .onDrag {
                         lifted = mac.key
@@ -869,13 +1223,14 @@ private struct ControlNightMacRow: View {
                 portrait(mac).colorMultiply(Color(white: isPicked || isArranging ? 1 : 0.55))
                 Text(verbatim: mac.name).font(.subheadline.weight(isPicked ? .bold : .medium)).foregroundStyle(ControlDesign.ink)
                 Text(note(mac))
-                    .font(.footnote).foregroundStyle(ControlDesign.ink.opacity(0.7))
+                    .font(.footnote).foregroundStyle(ControlDesign.ink.opacity(0.82))
             }
             .lineLimit(1).minimumScaleFactor(0.85)
             .frame(width: 122)
             .contentShape(Rectangle())
         }
         .buttonStyle(ControlPressStyle())
+        .contextMenu { mac.menu }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isPicked ? .isSelected : [])
         .accessibilityIdentifier("control.night.mac")
@@ -899,7 +1254,7 @@ private struct ControlNightMacRow: View {
                 .frame(width: ControlDesign.minTouchTarget, height: ControlDesign.minTouchTarget)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ControlPressStyle())
         .transition(.scale.combined(with: .opacity))
         .accessibilityLabel("Remove \(mac.name)")
         .accessibilityIdentifier("control.night.remove")
@@ -951,8 +1306,9 @@ struct ControlNightPortrait: View {
             .offset(x: -(picture.portrait.midX - strip.midX) * k, y: -(picture.portrait.midY - strip.midY) * k)
             .frame(width: size.width, height: size.height)
             .clipped()
-            // The shadow on the desk runs on past the picture, so its end fades.
+            // The shadow on the desk runs toward physical right in the rendered art; keep the fade pinned right even in RTL.
             .mask { LinearGradient(stops: [.init(color: .black, location: 0.86), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing) }
+            .environment(\.layoutDirection, .leftToRight)
     }
 }
 

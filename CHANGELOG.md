@@ -7,6 +7,25 @@ their original product names. The format follows
 
 ## [Unreleased]
 
+### Vamp Sync 4.0.15 (build 112), Vamp Control iOS 4.2.4 (build 111; TestFlight build 110)
+
+- Vamp Control iOS: Night is now the default theme across new installs, with matching
+  App Lock and age-gate shields, a moonlit empty-desk welcome state, and full
+  localization across all 19 languages.
+- Vamp Control iOS, Night theme: redesigned preview header and live stream card so
+  metadata never clips and live video stays centered; fixed Balanced 60 fps and Low
+  Power preview cues; made the app dock responsive and added a direct Screen Sharing
+  fallback; improved drawer drag physics with rubber-banding and momentum, visual
+  left-to-right Mac swipe order, tap-to-open, pull-down refresh, context menus,
+  44 pt quality targets, increased-contrast support, and automatic fallback for
+  iPad Slide Over and large Dynamic Type sizes.
+- Vamp Sync: fixed an issue where macOS could show a mid-session Screen Recording
+  permission prompt while already granted and streaming by removing per-frame
+  `SCStream.updateConfiguration` idle reconfiguration, skipping no-op stream
+  reconfigurations, guarding `SCShareableContent` lookups behind
+  `CGPreflightScreenCaptureAccess()`, and only enabling capture audio when the
+  connected client negotiates audio.
+
 ### Vamp Sync 4.0.14 (build 111), Vamp Control macOS 2.1.12 (build 92), Vamp Control iOS 4.2.3 (build 108), next App Stream
 
 - Vamp Control iOS, Night theme: the desk shows up to three computers at once, none covering

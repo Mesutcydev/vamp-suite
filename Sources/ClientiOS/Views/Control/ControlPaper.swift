@@ -5,11 +5,15 @@ extension EnvironmentValues {
     @Entry var isPaper = false
 }
 
-/// Tells a window's views which drawn theme is on: Night, Paper, or neither.
+/// Tells a window's views which drawn theme is on: Night, Paper, or neither,
+/// and enforces its color scheme so Night never pairs light-mode dark ink with a black room.
 struct ControlTheme: ViewModifier {
-    @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.system
+    @AppStorage(ControlAppearance.storageKey) private var appearance = ControlAppearance.default
     func body(content: Content) -> some View {
-        content.environment(\.isPaper, appearance.active == .paper).environment(\.isNight, appearance.active == .night)
+        content
+            .environment(\.isPaper, appearance.active == .paper)
+            .environment(\.isNight, appearance.active == .night)
+            .preferredColorScheme(appearance.colorScheme)
     }
 }
 

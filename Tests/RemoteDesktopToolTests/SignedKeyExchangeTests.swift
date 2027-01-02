@@ -1,5 +1,6 @@
 import CryptoKit
 import XCTest
+@testable import CaptureEngine
 @testable import ClientiOS
 @testable import Discovery
 @testable import HostApp
@@ -920,4 +921,14 @@ final class PairingLinkFingerprintTests: XCTestCase {
         XCTAssertEqual(ControlDeskSpot.spots(large: [false, false, false]), [.frontLeft, .center, .frontRight])
         XCTAssertEqual(ControlDeskSpot.spots(large: [true, false]), [.center, .frontRight])
     }
+
+    #if os(macOS)
+    func testScreenCaptureEngineIdleFrameDoesNotMutateStateOrReconfigure() {
+        let engine = ScreenCaptureEngine()
+        XCTAssertEqual(engine.captureState, .stopped)
+        engine.handleIdleFrame()
+        XCTAssertEqual(engine.captureState, .stopped)
+        XCTAssertEqual(engine.diagnostics.streamRestarts, 0)
+    }
+    #endif
 }
