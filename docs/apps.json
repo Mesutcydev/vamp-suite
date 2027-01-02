@@ -196,6 +196,17 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "4.2.4",
+          "buildVersion": "111",
+          "marketingVersion": "4.2.4 (111)",
+          "date": "2027-01-02T10:40:07Z",
+          "localizedDescription": "Night is now the default theme, with matching App Lock and age-gate shields plus a moonlit welcome desk when no Macs are added yet. Refines the Night live preview, responsive app dock, direct Screen Sharing fallback, drawer drag physics, left-to-right Mac swipe order, tap-to-open, pull-to-refresh, context menus, 44 pt quality presets, Increased Contrast styling, and full 19-language support.",
+          "downloadURL": "https://github.com/Mesutcydev/vamp-suite/releases/download/vamp-control-ios-4.2.4-build-111/VampControl-iOS-4.2.4-build-111-altstore-unsigned.ipa",
+          "size": 22000450,
+          "minOSVersion": "17.0",
+          "sha256": "e1dc9d36109788cb3ded1b03180135612787fc223ae3615581d69571dcbc3a62"
+        },
+        {
           "version": "4.2.3",
           "buildVersion": "108",
           "marketingVersion": "4.2.3 (108)",
@@ -650,6 +661,16 @@
     }
   ],
   "news": [
+    {
+      "title": "Vamp Control 4.2.4",
+      "identifier": "vamp-control-ios-4.2.4",
+      "caption": "Night is now the default theme, with matching App Lock and age-gate shields plus a moonlit welcome desk when no Macs are added yet. Refines the Night live preview, responsive app dock, direct Screen Sharing fallback, drawer drag physics, left-to-right Mac swipe order, tap-to-open, pull-to-refresh, context menus, 44 pt quality presets, Increased Contrast styling, and full 19-language support.",
+      "date": "2027-01-02",
+      "tintColor": "#6E6E73",
+      "notify": true,
+      "url": "https://github.com/Mesutcydev/vamp-suite/releases/tag/vamp-control-ios-4.2.4-build-111",
+      "appID": "com.mesutcy.remotedesktop.ios"
+    },
     {
       "title": "Vamp Control 4.2.3",
       "identifier": "vamp-control-ios-4.2.3",
